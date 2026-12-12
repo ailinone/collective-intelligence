@@ -38,6 +38,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hasMeaningfulStreamedOutput } from '../chat-routes';
+import { readChatPathSource } from './chat-path-sources';
 
 describe('hasMeaningfulStreamedOutput (pure predicate)', () => {
   it('is false for a stream with no content and no tool calls (the incident shape)', () => {
@@ -62,7 +63,7 @@ describe('hasMeaningfulStreamedOutput (pure predicate)', () => {
 });
 
 describe('empty-stream hub-feedback wiring contract (chat-routes.ts)', () => {
-  const routesSource = readFileSync(join(__dirname, '..', 'chat-routes.ts'), 'utf8');
+  const routesSource = readChatPathSource();
 
   it('accumulates content length and tool-call presence across every streamed chunk', () => {
     expect(routesSource).toMatch(/let totalContentLength = 0;/);
@@ -92,5 +93,103 @@ describe('empty-stream hub-feedback wiring contract (chat-routes.ts)', () => {
     expect(routesSource).toMatch(
       /Streaming completed with no content and no tool calls — recording as a hub failure/
     );
+  });
+});
+
+describe('empty-stream failover + terminal signal (2026-10-31 incident, chat f32329b6)', () => {
+  // The empty branch lives inside the fast-path candidate loop. Slice the
+  // fast path from its SECOND disconnect-guard attach (first is collective —
+  // same convention as fastpath-disconnect-midstream-failover-wiring.test.ts).
+  const routesSource = readChatPathSource();
+  const ATTACH = 'attachClientDisconnectGuard(request.raw, reply.raw)';
+  let fastPathSrc = '';
+  {
+    let at = -1;
+    for (let i = 0; i < 2; i += 1) at = routesSource.indexOf(ATTACH, at + 1);
+    fastPathSrc = at === -1 ? '' : routesSource.slice(at);
+  }
+
+  it('evaluates hadMeaningfulOutput BEFORE sendSSEDone — [DONE] must not precede the guard', () => {
+    const guardAt = fastPathSrc.indexOf(
+      'const hadMeaningfulOutput = hasMeaningfulStreamedOutput(totalContentLength, sawToolCalls);'
+    );
+    expect(guardAt).toBeGreaterThan(-1);
+    // FIRST sendSSEDone in the fast-path slice: today it sits at ~3613, BEFORE
+    // the guard's old position — so this fails pre-change and passes only once
+    // the guard is relocated above it. (An abort-path sendSSEDone also exists
+    // later in the file; searching from guardAt would make this vacuous.)
+    const sendDoneAt = fastPathSrc.indexOf('sink.done();');
+    expect(sendDoneAt).toBeGreaterThan(-1);
+    expect(guardAt).toBeLessThan(sendDoneAt);
+  });
+
+  it('restarts to the next candidate with the midstream signal pair (reason=empty_stream)', () => {
+    const emptyCommentAt = fastPathSrc.indexOf('reason=empty_stream');
+    expect(emptyCommentAt).toBeGreaterThan(-1);
+    // SSE comment... (source template interpolations put the prefix ~150+
+    // chars before the marker — the slice must span that distance)
+    const commentBlock = fastPathSrc.slice(emptyCommentAt - 200, emptyCommentAt + 40);
+    expect(commentBlock).toMatch(/streaming-restart attempt=/);
+    // ...plus the zero-delta AilinErrorMetadata frame...
+    const metaAt = fastPathSrc.indexOf("code: 'empty_stream'", emptyCommentAt);
+    expect(metaAt).toBeGreaterThan(-1);
+    const metaBlock = fastPathSrc.slice(metaAt - 400, metaAt + 100);
+    expect(metaBlock).toMatch(/type: 'error'/);
+    expect(metaBlock).toMatch(/delta: \{ content: '' \}/);
+    // ...gated on candidates remaining, advancing via continue.
+    const gateAt = fastPathSrc.lastIndexOf('if (index + 1 < candidates.length) {', emptyCommentAt);
+    expect(gateAt).toBeGreaterThan(-1);
+    const continueIdx = fastPathSrc.indexOf('continue;', gateAt);
+    expect(continueIdx).toBeGreaterThan(-1);
+    expect(continueIdx).toBeLessThan(fastPathSrc.indexOf('sink.done();', gateAt));
+  });
+
+  it('terminal path: no-choices frame with top-level error code empty_stream, then [DONE]', () => {
+    // ailin_chat middleware keys its error branch on `if not choices` +
+    // data.get('error') — a choices-bearing sendSSEError frame is dropped.
+    // The frame must be written raw (NOT via sendSSEError) for that shape.
+    const frameAt = fastPathSrc.indexOf('All providers returned empty responses');
+    expect(frameAt).toBeGreaterThan(-1);
+    const frameBlock = fastPathSrc.slice(frameAt - 600, frameAt + 300);
+    expect(frameBlock).toMatch(/object: 'chat\.completion'/);
+    expect(frameBlock).toMatch(/code: 'empty_stream'/);
+    expect(frameBlock).toMatch(/type: 'upstream_stream_error'/);
+    expect(frameBlock).not.toMatch(/choices:/);
+    // [DONE] terminates AFTER the error frame.
+    const doneIdx = fastPathSrc.indexOf('sink.done();', frameAt);
+    expect(doneIdx).toBeGreaterThan(-1);
+    expect(doneIdx).toBeLessThan(fastPathSrc.length);
+  });
+
+  it('terminal path releases the wallet hold BEFORE ending the response (no TTL-dangling hold)', () => {
+    const frameAt = fastPathSrc.indexOf('All providers returned empty responses');
+    // The envelope holds the gate's hold id (holdId: walletHoldId at its
+    // construction) and releases exactly that reservation.
+    const releaseAt = fastPathSrc.lastIndexOf('await envelope.releaseHold();', frameAt);
+    expect(releaseAt).toBeGreaterThan(-1);
+    expect(fastPathSrc.slice(0, releaseAt)).toMatch(
+      /new ChatExecutionEnvelope\(\{\s*path: 'single',[\s\S]*?holdId: walletHoldId,/
+    );
+    // Release precedes the terminal frame write and the response end.
+    const writeAt = fastPathSrc.indexOf('sink.rawFrame(', releaseAt);
+    const endAt = fastPathSrc.indexOf('sink.end();', releaseAt);
+    expect(writeAt).toBeGreaterThan(releaseAt);
+    expect(endAt).toBeGreaterThan(writeAt);
+  });
+
+  it('terminal path audits an anonymous run as failed empty_stream', () => {
+    const frameAt = fastPathSrc.indexOf('All providers returned empty responses');
+    const auditAt = fastPathSrc.indexOf('envelope.recordAnonymousAudit(', frameAt);
+    expect(auditAt).toBeGreaterThan(-1);
+    const auditBlock = fastPathSrc.slice(auditAt, auditAt + 700);
+    expect(auditBlock).toMatch(/status: 'error'/);
+    expect(auditBlock).toMatch(/errorCode: 'empty_stream'/);
+  });
+
+  it('disposes the guard on the new terminal exit', () => {
+    const frameAt = fastPathSrc.indexOf('All providers returned empty responses');
+    const endAt = fastPathSrc.indexOf('sink.end();', frameAt);
+    const disposeAt = fastPathSrc.lastIndexOf('disconnectGuard.dispose()', endAt);
+    expect(disposeAt).toBeGreaterThan(fastPathSrc.indexOf('All providers returned empty responses'));
   });
 });

@@ -13,6 +13,7 @@ import {
   CommunityPriceIndexLoader,
   MAX_PLAUSIBLE_PER_1M,
   getCommunityPriceIndex,
+  sha256Hex,
 } from '@/services/pricing-enrichment/community-price-index';
 
 const TABLE = {
@@ -112,6 +113,11 @@ describe('CommunityPriceIndex.lookup', () => {
   });
 });
 
+/** A pin whose hash matches `body` as the fake server sends it (the loader requires one). */
+function pinFor(body: unknown): string {
+  return [['a', 'b'].join('').repeat(20), sha256Hex(JSON.stringify(body))].join(':');
+}
+
 function jsonResponse(body: unknown, init: { ok?: boolean; status?: number } = {}): Response {
   return {
     ok: init.ok ?? true,
@@ -126,6 +132,7 @@ describe('CommunityPriceIndexLoader', () => {
     const fetchImpl = vi.fn(async () => jsonResponse(TABLE));
     const loader = new CommunityPriceIndexLoader({
       url: 'https://example.test/prices.json',
+      pin: pinFor(TABLE),
       ttlMs: 10_000,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       now: () => clock,
@@ -145,6 +152,7 @@ describe('CommunityPriceIndexLoader', () => {
     const fetchImpl = vi.fn(async () => jsonResponse(TABLE));
     const loader = new CommunityPriceIndexLoader({
       url: 'https://example.test/prices.json',
+      pin: pinFor(TABLE),
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     await Promise.all([loader.get(), loader.get(), loader.get()]);
@@ -160,6 +168,7 @@ describe('CommunityPriceIndexLoader', () => {
     });
     const loader = new CommunityPriceIndexLoader({
       url: 'https://example.test/prices.json',
+      pin: pinFor(TABLE),
       ttlMs: 1_000,
       fetchImpl: fetchImpl as unknown as typeof fetch,
       now: () => clock,
@@ -175,6 +184,7 @@ describe('CommunityPriceIndexLoader', () => {
   it('returns undefined, never throws, when there is no good index and the fetch fails', async () => {
     const loader = new CommunityPriceIndexLoader({
       url: 'https://example.test/prices.json',
+      pin: pinFor(TABLE),
       fetchImpl: vi.fn(async () => {
         throw new Error('boom');
       }) as unknown as typeof fetch,
@@ -185,12 +195,14 @@ describe('CommunityPriceIndexLoader', () => {
   it('rejects non-2xx responses and indexes with no usable entries', async () => {
     const http500 = new CommunityPriceIndexLoader({
       url: 'https://example.test/prices.json',
+      pin: pinFor({}),
       fetchImpl: vi.fn(async () => jsonResponse({}, { ok: false, status: 500 })) as unknown as typeof fetch,
     });
     await expect(http500.get()).resolves.toBeUndefined();
 
     const empty = new CommunityPriceIndexLoader({
       url: 'https://example.test/prices.json',
+      pin: pinFor({ sample_spec: {} }),
       fetchImpl: vi.fn(async () => jsonResponse({ sample_spec: {} })) as unknown as typeof fetch,
     });
     await expect(empty.get()).resolves.toBeUndefined();

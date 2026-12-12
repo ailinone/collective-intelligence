@@ -8,6 +8,15 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 import { logger } from '@/utils/logger';
+import { extractCitedSearchOutput, WebSearchUnavailableError } from '../base/web-search-citations';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
+import {
+  readPaidJobControl,
+  resolvePaidPollWindow,
+  throwIfCancelled,
+  waitUnlessCancelled,
+  type PaidJobControl,
+} from '@/utils/paid-job-poll';
 import {
   ProviderAdapter,
   type HealthCheckResult,
@@ -46,6 +55,19 @@ import type {
 } from '@/types/model-client';
 import { getModelsByProvider } from '@/services/model-catalog-service';
 import { recordProviderPromptCacheUsage } from '@/observability/ci-metrics';
+import type { ProviderStreamUsageMode } from '@/providers/catalog/provider-catalog.types';
+import type { HubStreamUsagePolicy } from './hub-stream-usage';
+import {
+  countableUsage,
+  isStreamOptionsRejection,
+  readHubStreamUsage,
+  resolveHubStreamUsagePolicy,
+  withIncludeUsageOption,
+} from './hub-stream-usage';
+import {
+  ProviderAssetDownloadError,
+  downloadProviderAsset,
+} from '@/network/provider-asset-download';
 
 interface OpenAICompatibleHubMetadata {
   authHeaderName?: string;
@@ -57,7 +79,7 @@ interface OpenAICompatibleHubMetadata {
   embeddingsPath?: string;
   moderationsPath?: string;
   /**
-   * Cross-encoder rerank path (LOTE AP). Unlike every other path here this
+   * Cross-encoder rerank path. Unlike every other path here this
    * one has NO default: rerank is not in the OpenAI spec, so a hub that never
    * declared it must fail closed rather than blind-POST `/rerank` and burn a
    * candidate slot on a 404. The catalog plugin only populates this when the
@@ -91,6 +113,15 @@ interface OpenAICompatibleHubMetadata {
    * `validateConfig` knows whether an empty apiKey should throw.
    */
   apiKeyOptional?: boolean;
+  /**
+   * How the provider reports token usage on streamed chat completions
+   * (catalog `streamUsage`, audit 2026-11-06 P0 billing). `include_usage`
+   * makes the hub send `stream_options: { include_usage: true }` and fold
+   * the usage-only trailer into the terminal chunk; `native` and absent
+   * send nothing extra and only parse what the provider volunteers;
+   * `unsupported` documents that the stream never carries usage.
+   */
+  streamUsage?: ProviderStreamUsageMode;
 }
 
 export interface OpenAICompatibleHubAdapterConfig extends ProviderConfig {
@@ -116,7 +147,7 @@ const VIDEO_TERMINAL_FAILURE_STATUSES = new Set(['failed', 'error', 'cancelled',
 
 /**
  * Per-provider vendor field name for the video-generation audio toggle
- * (LOTE AX pt.1). Both vendors document native audio-in-video generation but
+ * Both vendors document native audio-in-video generation but
  * disagree on the request field name, so this is a declarative map rather
  * than a shared field — the same shape as `getProviderBalanceEndpoint`'s
  * per-provider URL table below.
@@ -244,6 +275,14 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
   private defaultModelCache: { modelId: string; expiresAt: number } | null = null;
   private readonly DEFAULT_MODEL_CACHE_TTL_MS = 300_000;
   private readonly AUTO_MODEL_FALLBACK_MAX_ATTEMPTS = 20;
+  /**
+   * Set when the provider rejected `stream_options` with a 400/422 naming
+   * the field (the catalog row or the env override is wrong for this
+   * host). The stream is retried once without it and later streams skip
+   * it; a restart resets the flag. Per adapter instance, never global.
+   */
+  private streamOptionsRejected = false;
+  private streamUsageMissingLogged = false;
 
   constructor(config: OpenAICompatibleHubAdapterConfig) {
     const providerName = normalizeProviderName(config.providerName);
@@ -646,6 +685,10 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
           tool_choice: request.tool_choice,
           response_format: request.response_format,
           ...(request.thinking_budget ? { thinking_budget: request.thinking_budget } : {}),
+          // DI-TR-01 (CFM v3): server-derived replay seed
+          // (CFM_REPLAY_DETERMINISM) — passed through when present; hub
+          // providers without seed support ignore it.
+          ...(request.seed !== undefined ? { seed: request.seed } : {}),
           ...this.getExtraChatPayloadFields(normalizedModel, request),
         },
       });
@@ -705,6 +748,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
             tool_choice: request.tool_choice,
             response_format: request.response_format,
             ...(request.thinking_budget ? { thinking_budget: request.thinking_budget } : {}),
+            ...(request.seed !== undefined ? { seed: request.seed } : {}),
             ...this.getExtraChatPayloadFields(candidate, request),
           },
         });
@@ -742,25 +786,66 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     const normalizedModel = await this.normalizeModelName(modelToUse);
     const path = this.metadata.chatCompletionsPath || '/chat/completions';
 
-    const response = await this.sendJsonRequestWithRetry({
-      path,
-      operation: 'streaming chat completion',
-      payload: {
-        model: normalizedModel,
-        messages: request.messages,
-        ...(await this.getTemperatureParamAsync(normalizedModel, request.temperature)),
-        ...this.getMaxTokensParam(normalizedModel, request.max_tokens),
-        top_p: request.top_p,
-        ...(request.frequency_penalty ? { frequency_penalty: request.frequency_penalty } : {}),
-        ...(request.presence_penalty ? { presence_penalty: request.presence_penalty } : {}),
-        stop: request.stop,
-        stream: true,
-        tools: request.tools,
-        tool_choice: request.tool_choice,
-        ...(request.thinking_budget ? { thinking_budget: request.thinking_budget } : {}),
-        ...this.getExtraChatPayloadFields(normalizedModel, request),
-      },
-    });
+    const basePayload: Record<string, unknown> = {
+      model: normalizedModel,
+      messages: request.messages,
+      ...(await this.getTemperatureParamAsync(normalizedModel, request.temperature)),
+      ...this.getMaxTokensParam(normalizedModel, request.max_tokens),
+      top_p: request.top_p,
+      ...(request.frequency_penalty ? { frequency_penalty: request.frequency_penalty } : {}),
+      ...(request.presence_penalty ? { presence_penalty: request.presence_penalty } : {}),
+      stop: request.stop,
+      stream: true,
+      tools: request.tools,
+      tool_choice: request.tool_choice,
+      // The non-stream payload has always carried it; a streamed `json_object` request
+      // used to come back as free text.
+      ...(request.response_format ? { response_format: request.response_format } : {}),
+      ...(request.thinking_budget ? { thinking_budget: request.thinking_budget } : {}),
+      ...(request.seed !== undefined ? { seed: request.seed } : {}),
+      ...this.getExtraChatPayloadFields(normalizedModel, request),
+    };
+
+    // Usage on streams (2026-11, audit P0 billing): providers flagged
+    // `streamUsage: 'include_usage'` in the catalog (or forced via env) get
+    // `stream_options: { include_usage: true }`; everyone else keeps the
+    // pre-existing wire and we parse whatever usage they volunteer.
+    const streamUsagePolicy = this.resolveStreamUsagePolicy();
+    let requestedIncludeUsage = streamUsagePolicy.requestIncludeUsage;
+
+    let response: Response;
+    try {
+      response = await this.sendJsonRequestWithRetry({
+        path,
+        operation: 'streaming chat completion',
+        payload: withIncludeUsageOption(basePayload, requestedIncludeUsage),
+      });
+    } catch (error) {
+      if (!requestedIncludeUsage || !isStreamOptionsRejection(error)) {
+        throw error;
+      }
+      // The host rejected the field itself (400/422 naming stream_options or
+      // include_usage): the catalog row or the env override is wrong for this
+      // deployment. Retry once without it and remember the rejection for this
+      // adapter instance so later streams do not pay the round trip again.
+      // Any other error is rethrown untouched: this must never mask a real
+      // request failure.
+      this.streamOptionsRejected = true;
+      requestedIncludeUsage = false;
+      this.providerLog.warn(
+        {
+          model: normalizedModel,
+          status: (error as HubRequestError).status,
+          policySource: streamUsagePolicy.source,
+        },
+        'Provider rejected stream_options.include_usage; retrying without it and disabling it for this adapter instance'
+      );
+      response = await this.sendJsonRequestWithRetry({
+        path,
+        operation: 'streaming chat completion',
+        payload: basePayload,
+      });
+    }
 
     if (!response.body) {
       throw new Error(`${this.providerName} streaming response body is empty`);
@@ -776,9 +861,21 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     // the id/name already seen per `index` so continuation fragments can be
     // correctly tagged instead of dropped by `convertStreamChunk`. It is a
     // plain local variable scoped to this single generator invocation (one
-    // per request) — never stored on `this`, so concurrent requests never
+    // per request), never stored on `this`, so concurrent requests never
     // share or leak state through it.
     const toolCallState = new Map<number, { id: string; name: string }>();
+
+    // Usage trailer handling (same contract as the OpenAI adapter): with
+    // include_usage the provider sends one trailing chunk carrying `usage`
+    // and `choices: []`. Fold that usage into the terminal (finish_reason)
+    // chunk instead of forwarding an empty-choices chunk: chat-routes reads
+    // the usage off the chunks it forwards and several consumers index
+    // `choices[0]` unguarded. Only the terminal chunk is ever held back
+    // (until the trailer or the end of the stream), so first-chunk latency
+    // is unchanged. A usage-only chunk with no terminal chunk to fold into
+    // (the provider never sent finish_reason) is forwarded as before.
+    let heldTerminal: ChatResponse | null = null;
+    let lastUsage: NonNullable<ChatResponse['usage']> | undefined;
 
     try {
       while (true) {
@@ -806,17 +903,101 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
             continue;
           }
 
+          let converted: ChatResponse;
           try {
             const payload = JSON.parse(line.slice(6)) as Record<string, unknown>;
-            yield this.convertStreamChunk(payload, normalizedModel, toolCallState);
+            converted = this.convertStreamChunk(payload, normalizedModel, toolCallState);
           } catch {
             continue;
           }
+
+          const usage = countableUsage(converted.usage);
+          if (usage) {
+            lastUsage = usage;
+          }
+
+          if (converted.choices.length === 0) {
+            if (!usage) {
+              // Empty keep-alive: nothing to render.
+              continue;
+            }
+            if (heldTerminal) {
+              heldTerminal.usage = usage;
+              continue;
+            }
+            yield converted;
+            continue;
+          }
+
+          if (heldTerminal) {
+            // A content chunk after a finish chunk (non-standard): release
+            // the held chunk first so ordering is preserved.
+            yield heldTerminal;
+            heldTerminal = null;
+          }
+
+          if (converted.choices.some((choice) => choice.finish_reason !== null)) {
+            heldTerminal = converted;
+            continue;
+          }
+
+          yield converted;
         }
+      }
+
+      if (heldTerminal) {
+        yield heldTerminal;
+      }
+
+      if (!lastUsage) {
+        this.logStreamUsageMissing(normalizedModel, streamUsagePolicy, requestedIncludeUsage);
       }
     } finally {
       reader.releaseLock();
     }
+  }
+
+  /**
+   * Catalog/env policy for `stream_options.include_usage`, short-circuited
+   * once this instance saw the provider reject the field.
+   */
+  private resolveStreamUsagePolicy(): HubStreamUsagePolicy {
+    if (this.streamOptionsRejected) {
+      return { requestIncludeUsage: false, source: 'rejected' };
+    }
+    return resolveHubStreamUsagePolicy({
+      providerId: this.providerName,
+      catalogMode: this.metadata.streamUsage,
+      env: process.env,
+    });
+  }
+
+  /**
+   * A stream that ended without usage is billed from the estimate. Warn once
+   * per adapter instance (debug afterwards) unless the catalog already
+   * documents the provider as `unsupported`, so a wrong catalog row surfaces
+   * in the logs without flooding them.
+   */
+  private logStreamUsageMissing(
+    model: string,
+    policy: HubStreamUsagePolicy,
+    requestedIncludeUsage: boolean
+  ): void {
+    const fields = {
+      model,
+      streamUsageMode: this.metadata.streamUsage ?? 'unknown',
+      requestedIncludeUsage,
+      policySource: policy.source,
+    };
+    if (this.metadata.streamUsage === 'unsupported' || this.streamUsageMissingLogged) {
+      this.providerLog.debug(fields, 'Hub stream ended without usage');
+      return;
+    }
+    this.streamUsageMissingLogged = true;
+    this.providerLog.warn(
+      fields,
+      'Hub stream ended without usage; the request is billed from the estimate (check the catalog streamUsage for this provider)'
+    );
   }
 
   async generateEmbeddings(request: EmbeddingRequest): Promise<EmbeddingResponse> {
@@ -1145,86 +1326,6 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     return trimmed;
   }
 
-  private parseStructuredSearchOutput(content: string): {
-    answer?: string;
-    results: Array<{
-      title: string;
-      url: string;
-      content: string;
-      rawContent?: string;
-      score: number;
-      publishedDate?: string;
-    }>;
-    images?: string[];
-  } {
-    try {
-      const parsed = JSON.parse(content) as {
-        answer?: unknown;
-        results?: unknown;
-        images?: unknown;
-      };
-
-      const results = Array.isArray(parsed.results)
-        ? parsed.results.reduce<
-            Array<{
-              title: string;
-              url: string;
-              content: string;
-              rawContent?: string;
-              score: number;
-              publishedDate?: string;
-            }>
-          >((acc, entry) => {
-            if (!entry || typeof entry !== 'object') return acc;
-            const obj = entry as Record<string, unknown>;
-            const normalized: {
-              title: string;
-              url: string;
-              content: string;
-              rawContent?: string;
-              score: number;
-              publishedDate?: string;
-            } = {
-              title: typeof obj.title === 'string' ? obj.title : 'Result',
-              url: typeof obj.url === 'string' ? obj.url : '',
-              content: typeof obj.content === 'string' ? obj.content : '',
-              score: typeof obj.score === 'number' ? obj.score : 0.5,
-            };
-            if (typeof obj.rawContent === 'string') {
-              normalized.rawContent = obj.rawContent;
-            }
-            if (typeof obj.publishedDate === 'string') {
-              normalized.publishedDate = obj.publishedDate;
-            }
-            acc.push(normalized);
-            return acc;
-          }, [])
-        : [];
-
-      const images = Array.isArray(parsed.images)
-        ? parsed.images.filter((entry): entry is string => typeof entry === 'string')
-        : undefined;
-
-      return {
-        answer: typeof parsed.answer === 'string' ? parsed.answer : undefined,
-        results,
-        images,
-      };
-    } catch {
-      return {
-        answer: content,
-        results: [
-          {
-            title: 'Search summary',
-            url: '',
-            content,
-            score: 0.5,
-          },
-        ],
-      };
-    }
-  }
-
   private resolveFormDataFile(buffer: Buffer, fileName: string, mimeType: string): File {
     return new File([new Blob([new Uint8Array(buffer)], { type: mimeType })], fileName, {
       type: mimeType,
@@ -1252,23 +1353,23 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     image: Buffer;
     format: string;
   }> {
-    const imageResponse = await this.withRetry(async () => {
-      const response = await fetch(url, {
-        method: 'GET',
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!response.ok) {
-        const err = new Error(
-          `${this.providerName} ${operation} image download failed: HTTP ${response.status}`
-        ) as HubRequestError;
-        err.status = response.status;
-        throw err;
+    const imageAsset = await this.withRetry(async () => {
+      try {
+        return await downloadProviderAsset(url, 'image');
+      } catch (error) {
+        if (error instanceof ProviderAssetDownloadError) {
+          const err = new Error(
+            `${this.providerName} ${operation} image download failed: HTTP ${error.status}`
+          ) as HubRequestError;
+          err.status = error.status;
+          throw err;
+        }
+        throw error;
       }
-      return response;
     }, `${operation} image download`);
 
-    const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
-    const contentType = imageResponse.headers.get('content-type') || '';
+    const imageBuffer = imageAsset.body;
+    const contentType = imageAsset.contentType || '';
     const format = contentType.includes('jpeg')
       ? 'jpg'
       : contentType.includes('webp')
@@ -1366,64 +1467,29 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
         operation: 'web search',
         payload: responsesPayload,
       });
-      const rawResponses = (await responses.json()) as {
-        output_text?: unknown;
-        output?: unknown;
-      };
-
-      let text = '';
-      if (typeof rawResponses.output_text === 'string') {
-        text = rawResponses.output_text;
-      } else if (Array.isArray(rawResponses.output)) {
-        text = rawResponses.output
-          .map((entry) => {
-            if (!entry || typeof entry !== 'object') return '';
-            const obj = entry as Record<string, unknown>;
-            const content = Array.isArray(obj.content) ? obj.content : [];
-            return content
-              .map((item) => {
-                if (!item || typeof item !== 'object') return '';
-                const maybeText = (item as Record<string, unknown>).text;
-                return typeof maybeText === 'string' ? maybeText : '';
-              })
-              .filter((value) => value.length > 0)
-              .join('\n');
-          })
-          .filter((value) => value.length > 0)
-          .join('\n');
-      }
-
-      const parsed = this.parseStructuredSearchOutput(text);
+      const rawResponses: unknown = await responses.json();
+      // The sources are the ones the hub's search tool cited (url_citation
+      // annotations), never a list a model was asked to write.
+      const { text, results } = extractCitedSearchOutput(rawResponses);
       return {
-        text: parsed.answer || text,
-        raw: parsed,
+        text,
+        raw: { answer: text || undefined, results },
       };
-    } catch {
-      // Fallback to chat completions when /responses web_search is unavailable on this hub.
-      const response = await this.chatCompletion({
-        model: normalizedModel,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'Return strict JSON: {"answer":"string","results":[{"title":"string","url":"string","content":"string","score":0.0}],"images":["url"]}.',
-          },
-          {
-            role: 'user',
-            content: request.query,
-          },
-        ],
-        temperature: 0.2,
-        max_tokens: 1500,
-      });
-
-      const content = this.extractTextFromMessageContent(response.choices?.[0]?.message?.content);
-      const parsed = this.parseStructuredSearchOutput(content);
-
-      return {
-        text: parsed.answer || content,
-        raw: parsed,
-      };
+    } catch (error: unknown) {
+      // No chat-completions fallback: asking a model without a search tool for
+      // "results with urls" returns invented sources that look retrieved. The
+      // orchestrator moves on to another search source on this error.
+      this.providerLog.warn(
+        {
+          model: normalizedModel,
+          error: this.sanitizeError(error),
+        },
+        'Hub web search failed; reporting it as unavailable instead of answering without a search tool'
+      );
+      throw new WebSearchUnavailableError(
+        `Web search is unavailable on ${this.name || 'this hub'}`,
+        error
+      );
     }
   }
 
@@ -1560,7 +1626,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
   }
 
   /**
-   * Cohere-compatible cross-encoder rerank (LOTE AP).
+   * Cohere-compatible cross-encoder rerank.
    *
    * Every hub provider that offers rerank at all offers it in the Cohere
    * dialect (`{model, query, documents, top_n}` →
@@ -1685,8 +1751,10 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     };
 
     const firstResult = Array.isArray(payload.results) ? payload.results[0] : undefined;
-    if (!firstResult) {
-      return buildDefaultModerationResponse(payload);
+    if (!firstResult || typeof firstResult.flagged !== 'boolean') {
+      // A 200 without a verdict (an error body, an empty list) is not "not
+      // flagged": let the orchestrator try the next candidate and the gate block.
+      throw new Error('Moderation response carried no verdict');
     }
 
     const fallback = buildDefaultModerationResponse(payload);
@@ -1754,7 +1822,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
       payload.video = options.video;
     }
 
-    // Native audio-in-video generation (LOTE AX pt.1): additive and
+    // Native audio-in-video generation: additive and
     // provider-specific — only zai/venice are in VIDEO_AUDIO_FIELD_NAMES, so
     // every other hub-routed provider's payload is untouched even when a
     // caller sets `generate_audio`.
@@ -1809,6 +1877,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
         VIDEO_TERMINAL_FAILURE_STATUSES.has(submitStatus));
 
     if (taskId && !submitIsTerminal) {
+      markPaidSubmitAccepted();
       // Bug 2 fix (2026-09-08): bound this candidate's poll loop by the
       // orchestration's OVERALL fallback-search deadline, not just this
       // adapter's own fixed poll budget — see pollVideoTask's doc and
@@ -1817,12 +1886,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
       // the between-candidate deadline check ever runs, starving every other
       // candidate in the pool (live-proven 2026-09-08: a 300000ms poll ran to
       // completion under a 30000ms search deadline).
-      const orchestrationDeadlineAt =
-        typeof options.orchestrationDeadlineAt === 'number' &&
-        Number.isFinite(options.orchestrationDeadlineAt)
-          ? options.orchestrationDeadlineAt
-          : undefined;
-      const finalPayload = await this.pollVideoTask(path, taskId, orchestrationDeadlineAt);
+      const finalPayload = await this.pollVideoTask(path, taskId, readPaidJobControl(options));
       const polledVideos = this.extractVideoItems(finalPayload);
       if (polledVideos.length === 0) {
         const status = this.extractVideoStatus(finalPayload);
@@ -2007,7 +2071,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
   private async pollVideoTask(
     submitPath: string,
     taskId: string,
-    orchestrationDeadlineAt?: number
+    control: PaidJobControl = {}
   ): Promise<Record<string, unknown>> {
     const template = this.metadata.videoPollPath || `${submitPath}/{taskId}`;
     const pollPath = template.replace('{taskId}', encodeURIComponent(taskId));
@@ -2018,12 +2082,14 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     const rawIntervalMs = Number(process.env.HUB_VIDEO_POLL_INTERVAL_MS);
     const intervalMs = Math.max(500, Number.isFinite(rawIntervalMs) ? rawIntervalMs : 3_000);
     const pollStartedAt = Date.now();
-    const ownDeadline = pollStartedAt + timeoutMs;
-    const cutShortByOrchestration =
-      typeof orchestrationDeadlineAt === 'number' &&
-      Number.isFinite(orchestrationDeadlineAt) &&
-      orchestrationDeadlineAt < ownDeadline;
-    const deadline = cutShortByOrchestration ? orchestrationDeadlineAt : ownDeadline;
+    const window = resolvePaidPollWindow({
+      ownDeadline: pollStartedAt + timeoutMs,
+      orchestrationDeadlineAt: control.orchestrationDeadlineAt,
+      paidJobDeadlineAt: control.paidJobDeadlineAt,
+    });
+    const cutShortByOrchestration = window.bound === 'search_deadline';
+    const deadline = window.deadline;
+    const pollContext = `${this.getName()} video task ${taskId}`;
     const terminal = new Set([
       ...VIDEO_TERMINAL_SUCCESS_STATUSES,
       ...VIDEO_TERMINAL_FAILURE_STATUSES,
@@ -2032,6 +2098,7 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
     let lastPayload: Record<string, unknown> = {};
     let lastError: string | undefined;
     for (;;) {
+      throwIfCancelled(control.signal, pollContext);
       let payload: Record<string, unknown> | undefined;
       try {
         const response = await fetch(this.buildUrl(pollPath), {
@@ -2077,12 +2144,18 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
         const elapsedMs = Date.now() - pollStartedAt;
         const budgetNote = cutShortByOrchestration
           ? `cut short by the overall fallback search deadline (own poll budget is ${timeoutMs}ms)`
-          : `${timeoutMs}ms poll budget`;
+          : window.bound === 'paid_job_deadline'
+            ? 'paid job deadline'
+            : `${timeoutMs}ms poll budget`;
         throw new Error(
           `${this.getName()} video task ${taskId} still "${status || 'unknown'}" after ${elapsedMs}ms, ${budgetNote}${lastError ? ` (last poll error: ${lastError})` : ''}`
         );
       }
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      await waitUnlessCancelled(
+        new Promise((resolve) => setTimeout(resolve, intervalMs)),
+        control.signal,
+        pollContext
+      );
     }
   }
 
@@ -2709,10 +2782,8 @@ export class OpenAICompatibleHubAdapter extends ProviderAdapter {
       };
     });
 
-    const usageRaw =
-      chunk.usage && typeof chunk.usage === 'object'
-        ? (chunk.usage as Record<string, unknown>)
-        : undefined;
+    // `usage` on the chunk (OpenAI shape) or under Groq's `x_groq` envelope.
+    const usageRaw = readHubStreamUsage(chunk);
 
     if (usageRaw) {
       this.recordHubCacheUsage(usageRaw);

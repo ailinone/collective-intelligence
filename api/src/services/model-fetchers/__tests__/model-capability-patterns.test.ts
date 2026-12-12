@@ -104,7 +104,7 @@ describe('model-capability-patterns — structural fallback coverage 2026-04-28'
     });
   });
 
-  // ── OpenAI gpt-image family (LOTE BA, 2026-09) ───────────────────────────
+  // ── OpenAI gpt-image family (2026-09) ────────────────────────────────────
   // Confirmed bug against production: `gpt-image-1`/`gpt-image-1.5` was
   // tagged ['vision','multimodal','chat','text_generation','streaming']
   // WITHOUT `image_generation` on 4 real hub providers (vercel-ai-gateway,
@@ -113,7 +113,7 @@ describe('model-capability-patterns — structural fallback coverage 2026-04-28'
   // id strings pulled from production (`SELECT id FROM models WHERE
   // provider_id IN (...)`) are used as the test fixtures below, including
   // the odd prefix/suffix shapes different hubs apply to the same model.
-  describe('OpenAI gpt-image / chatgpt-image family (production gap, LOTE BA)', () => {
+  describe('OpenAI gpt-image / chatgpt-image family (production gap)', () => {
     const gptImageIds = [
       'gpt-image-1',
       'gpt-image-1-mini',
@@ -246,7 +246,7 @@ describe('model-capability-patterns — structural fallback coverage 2026-04-28'
     });
   });
 
-  // ── Structural invariant (LOTE BA, 2026-09) ──────────────────────────────
+  // ── Structural invariant (2026-09) ───────────────────────────────────────
   // No dedicated non-chat pattern rule (embedding, reranker, moderation,
   // tts, stt, image, video) may declare a chat-completion-shaped capability.
   // This is asserted directly against the exported rule table so it holds

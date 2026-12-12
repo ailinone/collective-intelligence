@@ -28,7 +28,7 @@
  *      even a terminal frame. Time-to-first-byte also equalled full
  *      generation latency, since nothing was actually streamed.
  *
- *      LOTE AW Part 2b replaced this with a real proxy of OpenRouter's
+ *      The Part 2b fix replaced this with a real proxy of OpenRouter's
  *      upstream SSE stream (see `iterateOpenRouterSseEvents` /
  *      `convertOpenRouterStreamChunk`), so the streaming tests below now
  *      feed genuine SSE `data:` events through the adapter's one network

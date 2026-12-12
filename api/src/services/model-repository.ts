@@ -1112,6 +1112,14 @@ export class ModelRepository {
       'factual-qa': ['chat', 'reasoning'],
       adversarial: ['chat', 'reasoning'],
       'document-understanding': ['chat', 'reasoning', 'analysis'],
+      cybersecurity: ['chat', 'reasoning', 'analysis'],
+      'agentic-tool-use': ['chat', 'function_calling'],
+      translation: ['chat', 'translation'],
+      math: ['chat', 'reasoning', 'thinking_mode'],
+      'realtime-voice': ['realtime_audio'],
+      'media-image': ['image_generation'],
+      'media-audio': ['audio_generation'],
+      'media-video': ['video_generation'],
     };
 
     return taskCapabilities[taskType] || ['chat'];

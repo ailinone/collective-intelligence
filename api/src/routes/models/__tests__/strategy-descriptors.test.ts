@@ -26,11 +26,13 @@
  *   - pricing allowlist: exactly {currency, inputPer1MUsd, outputPer1MUsd} —
  *     no provider-cost internals (marginTarget, cogs, paretoAnchor);
  *   - `controls` is absent (no declared source — CAT-001 v3 rule);
- *   - guardrail #2: shadow-wired families and planner-only kinds NEVER appear.
+ *   - guardrail #2: runtime-gated (wave-3) families are absent from the
+ *     default-env catalog and present once their flags flip.
  */
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { consensusStreamsEarly } from '@/core/orchestration/strategies/consensus/consensus-early-exit-stream';
 import { fileURLToPath } from 'node:url';
 import {
   buildStrategyCatalog,
@@ -41,6 +43,22 @@ import {
   STRATEGY_STREAMING_SUPPORT,
 } from '../strategy-descriptors';
 import { listOfferedPricingCells, TIERS, TIER_ORDER, type OfferedCell } from '@/services/pricing-tiers';
+import {
+  GATED_COLLECTIVE_FAMILIES,
+  collectiveStrategyEnvFlagName,
+  type StrategyFamily,
+} from '@/services/strategy-family';
+
+/** Env where every wave-3 runtime gate is ON — the catalog's full 17-family
+ * posture (also the default-env posture since the Fase 1 flips: unset flags
+ * default ON). The opt-out env (every flag 'false') is the 9-family posture. */
+const ALL_GATES_ON_ENV: Record<string, string | undefined> = Object.fromEntries(
+  GATED_COLLECTIVE_FAMILIES.map((family) => [collectiveStrategyEnvFlagName(family), 'true'])
+);
+
+const ALL_GATES_OFF_ENV: Record<string, string | undefined> = Object.fromEntries(
+  GATED_COLLECTIVE_FAMILIES.map((family) => [collectiveStrategyEnvFlagName(family), 'false'])
+);
 
 function cellById(id: string): OfferedCell {
   const cell = listOfferedPricingCells().find((candidate) => candidate.id === id);
@@ -52,7 +70,7 @@ function cellById(id: string): OfferedCell {
 describe('golden corpus — exact descriptor shape (any change = catalogVersion bump)', () => {
   it('best:medium', () => {
     expect(buildStrategyDescriptor(cellById('best:medium'))).toEqual({
-      catalogVersion: 'v1',
+      catalogVersion: 'v2',
       id: 'best:medium',
       kind: 'collective_strategy',
       displayName: 'Best Strategy',
@@ -72,7 +90,7 @@ describe('golden corpus — exact descriptor shape (any change = catalogVersion 
 
   it('consensus:large — NO streaming capability (per-target truth)', () => {
     expect(buildStrategyDescriptor(cellById('consensus:large'))).toEqual({
-      catalogVersion: 'v1',
+      catalogVersion: 'v2',
       id: 'consensus:large',
       kind: 'collective_strategy',
       displayName: 'Consensus Strategy',
@@ -96,8 +114,9 @@ describe('golden corpus — exact descriptor shape (any change = catalogVersion 
 describe('catalog contract', () => {
   const catalog = buildStrategyCatalog();
 
-  it('carries catalogVersion v1 and validates EVERY descriptor against the published Zod schema', () => {
+  it('carries catalogVersion v2 and validates EVERY descriptor against the published Zod schema', () => {
     expect(catalog.catalogVersion).toBe(STRATEGY_CATALOG_VERSION);
+    expect(STRATEGY_CATALOG_VERSION).toBe('v2');
     expect(catalog.strategies.length).toBeGreaterThan(0);
     for (const descriptor of catalog.strategies) {
       const parsed = strategyTargetDescriptorSchema.safeParse(descriptor);
@@ -107,8 +126,38 @@ describe('catalog contract', () => {
     }
   });
 
-  it('covers ALL 9 executionReady families (CI returns truth; chat filters exposure)', () => {
+  it('default env (flags unset = default ON) covers ALL 18 executionReady families', () => {
     const families = new Set(catalog.strategies.map((descriptor) => descriptor.strategy.family));
+    expect([...families].sort()).toEqual(
+      [
+        'auto',
+        'best',
+        'compositor',
+        'consensus',
+        'devil-advocate-consensus',
+        'economy',
+        'expert-panel',
+        'fast',
+        'blind-debate',
+        'debate',
+        'hierarchical',
+        'media-planner',
+        'parallel',
+        'persona-exploration',
+        'safety-quorum',
+        'single',
+        'verified-code',
+        'war-room',
+      ].sort()
+    );
+  });
+
+  it('every gate explicitly OFF (opt-out) covers exactly the 10 ungated executionReady families', () => {
+    const families = new Set(
+      buildStrategyCatalog(undefined, ALL_GATES_OFF_ENV).strategies.map(
+        (descriptor) => descriptor.strategy.family
+      )
+    );
     expect([...families].sort()).toEqual(
       [
         'auto',
@@ -120,13 +169,29 @@ describe('catalog contract', () => {
         'media-planner',
         'parallel',
         'single',
+        // Not behind a wave-3 family gate: its sandbox execution has its own
+        // flag (COLLECTIVE_EXECUTION_VERIFIER_ENABLED, default OFF).
+        'verified-code',
       ].sort()
     );
   });
 
-  it('is exactly listOfferedPricingCells() ∩ executionReady (one descriptor per offered cell)', () => {
+  it('is exactly listOfferedPricingCells() ∩ executionReady ∩ open runtime gates (one descriptor per served cell)', () => {
+    // Default env (flags unset = default ON): the listing is exactly the
+    // full offered-cell enumeration.
     expect(catalog.strategies.map((descriptor) => descriptor.id).sort()).toEqual(
       listOfferedPricingCells()
+        .map((cell) => cell.id)
+        .sort()
+    );
+    // Every gate explicitly OFF (opt-out): the gated families drop out.
+    expect(
+      buildStrategyCatalog(undefined, ALL_GATES_OFF_ENV).strategies
+        .map((descriptor) => descriptor.id)
+        .sort()
+    ).toEqual(
+      listOfferedPricingCells()
+        .filter((cell) => !GATED_COLLECTIVE_FAMILIES.includes(cell.strategy as StrategyFamily))
         .map((cell) => cell.id)
         .sort()
     );
@@ -168,9 +233,11 @@ describe('catalog contract', () => {
     }
   });
 
-  it('consensus and media-planner cells never advertise streaming; every other family does', () => {
-    const NO_STREAMING_FAMILIES = new Set(['consensus', 'media-planner']);
-    for (const descriptor of catalog.strategies) {
+  it('consensus, media-planner and verified-code cells never advertise streaming; every other family does', () => {
+    // verified-code selects after executing every candidate: no executeStream.
+    const NO_STREAMING_FAMILIES = new Set(['consensus', 'media-planner', 'verified-code']);
+    // All-ON env so the loop covers all 18 families, not just the ungated 10.
+    for (const descriptor of buildStrategyCatalog(undefined, ALL_GATES_ON_ENV).strategies) {
       const advertisesStreaming = descriptor.capabilities.includes('streaming');
       if (NO_STREAMING_FAMILIES.has(descriptor.strategy.family)) {
         expect(advertisesStreaming, descriptor.id).toBe(false);
@@ -184,9 +251,14 @@ describe('catalog contract', () => {
 // ── Fail-closed ─────────────────────────────────────────────────────────────
 describe('fail-closed — unknown/unaligned families cannot leak into output', () => {
   it('drops a cell whose family is outside the canonical enum (and the catalog omits it)', () => {
+    // Wave-3 note: 'war-room' USED to be this test's fixture when it sat
+    // outside the enum — it is a canonical family now (runtime-gated, and
+    // buildStrategyDescriptor is gate-unaware by design: the catalog/byId
+    // builders own the flag). The fail-closed property is exercised with a
+    // genuinely unknown family instead.
     const forged: OfferedCell = {
-      id: 'war-room:large',
-      strategy: 'war-room',
+      id: 'unknown-family:large',
+      strategy: 'unknown-family',
       tier: 'large',
       qualityTarget: 0.9,
       inputPer1MUsd: 4,
@@ -213,26 +285,33 @@ describe('fail-closed — unknown/unaligned families cannot leak into output', (
     expect(buildStrategyDescriptor(forged)).toBeNull();
   });
 
-  it('guardrail #2 — shadow-wired families NEVER appear in catalog output', () => {
-    const serialized = JSON.stringify(buildStrategyCatalog());
-    for (const shadow of [
-      'debate',
-      'blind-debate',
-      'devil-advocate-consensus',
-      'safety-quorum',
-      'war-room',
-      'persona-exploration',
-    ]) {
-      expect(serialized).not.toContain(`"${shadow}"`);
-      expect(serialized).not.toContain(`:${shadow}`);
+  it('guardrail #2 — with every runtime flag explicitly OFF the gated families NEVER appear', () => {
+    const serialized = JSON.stringify(buildStrategyCatalog(undefined, ALL_GATES_OFF_ENV));
+    for (const family of GATED_COLLECTIVE_FAMILIES) {
+      expect(serialized).not.toContain(`"${family}"`);
+      expect(serialized).not.toContain(`:${family}`);
     }
   });
 
-  it('buildStrategyDescriptorById returns null for anything that is not an offered cell', () => {
-    expect(buildStrategyDescriptorById('war-room:large')).toBeNull();
+  it('guardrail #2b — with every runtime flag ON the gated families DO appear (flag = exposure)', () => {
+    const serialized = JSON.stringify(buildStrategyCatalog(undefined, ALL_GATES_ON_ENV));
+    for (const family of GATED_COLLECTIVE_FAMILIES) {
+      expect(serialized).toContain(`"${family}"`);
+    }
+  });
+
+  it('buildStrategyDescriptorById returns null for anything that is not a SERVED cell', () => {
+    // Default env (flags unset = default ON): 'war-room:large' is an offered
+    // cell and its family's gate defaults open → resolves (the listing and
+    // the byId path agree).
+    expect(buildStrategyDescriptorById('war-room:large')).not.toBeNull();
     expect(buildStrategyDescriptorById('gpt-4o-mini')).toBeNull();
     expect(buildStrategyDescriptorById('ailin-voice')).toBeNull();
     expect(buildStrategyDescriptorById('best:medium')).not.toBeNull();
+    // Gates explicitly OFF (opt-out): the same id is hidden.
+    expect(buildStrategyDescriptorById('war-room:large', undefined, ALL_GATES_OFF_ENV)).toBeNull();
+    // An unknown id stays null regardless of flags.
+    expect(buildStrategyDescriptorById('no_viable_strategy:base', undefined, ALL_GATES_ON_ENV)).toBeNull();
   });
 });
 
@@ -284,6 +363,16 @@ describe('STRATEGY_STREAMING_SUPPORT is pinned to the real supportsStreaming() i
     parallel: 'parallel-strategy.ts',
     consensus: 'consensus-strategy.ts',
     'expert-panel': 'expert-panel-strategy.ts',
+    // Wave-3 collectives (SOTA 2026-10-22): all declare literal
+    // `return true` supportsStreaming() overrides.
+    debate: 'debate-strategy.ts',
+    'blind-debate': 'blind-debate-strategy.ts',
+    'devil-advocate-consensus': 'devil-advocate-consensus-strategy.ts',
+    'safety-quorum': 'safety-quorum-strategy.ts',
+    'war-room': 'war-room-strategy.ts',
+    'persona-exploration': 'persona-exploration-strategy.ts',
+    hierarchical: 'hierarchical-strategy.ts',
+    compositor: 'compositor-strategy.ts',
     // media-planner is deliberately absent from this scan map: it declares NO
     // supportsStreaming() override, so it inherits BaseStrategy's literal
     // `return false` default (base-strategy.ts) — pinned explicitly below.
@@ -303,18 +392,22 @@ describe('STRATEGY_STREAMING_SUPPORT is pinned to the real supportsStreaming() i
       const code = sourceOf(file);
       // Tolerant of comments inside the body (consensus documents its block
       // inline before `return false`).
-      const match = code.match(/supportsStreaming\(\)[^{]*\{[^}]*?return\s+(true|false)/);
+      // R2-14: consensus streams only behind CONSENSUS_STREAM_MODE (off by default),
+      // so its return is that switch; the descriptor advertises the default.
+      const match = code.match(/supportsStreaming\(\)[^{]*\{[^}]*?return\s+(true|false|consensusStreamsEarly\(\))/);
       expect(match, `${file} must declare a literal supportsStreaming() return`).not.toBeNull();
-      const implSupports = match?.[1] === 'true';
+      const implSupports = match?.[1] === 'consensusStreamsEarly()' ? consensusStreamsEarly({}) : match?.[1] === 'true';
       expect(STRATEGY_STREAMING_SUPPORT[family as keyof typeof STRATEGY_STREAMING_SUPPORT]).toBe(
         implSupports
       );
     }
   );
 
-  it('consensus really blocks streaming today (the premise of the whole rule)', () => {
+  it('consensus really blocks streaming by default (the premise of the whole rule)', () => {
+    // Since R2-14 the block is the CONSENSUS_STREAM_MODE switch, off by default.
     const code = sourceOf('consensus-strategy.ts');
-    expect(code).toMatch(/supportsStreaming\(\)[^{]*\{\s*[^}]*return\s+false/);
+    expect(code).toMatch(/supportsStreaming\(\)[^{]*\{\s*[^}]*return\s+consensusStreamsEarly\(\)/);
+    expect(consensusStreamsEarly({})).toBe(false);
   });
 
   it('media-planner declares no streaming support (no override → BaseStrategy default false)', () => {

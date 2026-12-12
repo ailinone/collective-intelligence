@@ -134,12 +134,15 @@ export interface ReasoningTrace {
  */
 export class ReasoningTransparencyService {
   private traces: Map<string, Partial<ReasoningTrace>> = new Map();
+  /** Organization that ran each traced request; the read routes serve a trace only to it. */
+  private owners: Map<string, string> = new Map();
   private maxTraces = 1000;
 
   /**
-   * Start tracing for a request
+   * Start tracing for a request. `organizationId` is the tenant that ran it: a trace started
+   * without one is never served by the organization-scoped readers.
    */
-  startTrace(requestId: string, request?: ChatRequest): void {
+  startTrace(requestId: string, request?: ChatRequest, organizationId?: string): void {
     const trace: Partial<ReasoningTrace> = {
       requestId,
       timestamp: Date.now(),
@@ -153,6 +156,11 @@ export class ReasoningTransparencyService {
     };
 
     this.traces.set(requestId, trace);
+    if (organizationId) {
+      this.owners.set(requestId, organizationId);
+    } else {
+      this.owners.delete(requestId);
+    }
     this.pruneOldTraces();
   }
 
@@ -333,6 +341,21 @@ export class ReasoningTransparencyService {
   getTrace(requestId: string): ReasoningTrace | null {
     const trace = this.traces.get(requestId);
     return trace as ReasoningTrace | null;
+  }
+
+  /**
+   * The trace of a request, only when `organizationId` ran it. A trace of another organization
+   * and a trace with no recorded owner are both reported as absent.
+   */
+  getTraceForOrganization(requestId: string, organizationId: string): ReasoningTrace | null {
+    if (!organizationId || this.owners.get(requestId) !== organizationId) return null;
+    return this.getTrace(requestId);
+  }
+
+  /** `explainDecision` for the owning organization only; null when the trace is not its own. */
+  explainDecisionForOrganization(requestId: string, organizationId: string): string | null {
+    if (!this.getTraceForOrganization(requestId, organizationId)) return null;
+    return this.explainDecision(requestId);
   }
 
   /**
@@ -619,6 +642,7 @@ export class ReasoningTransparencyService {
 
       for (const [key] of oldest) {
         this.traces.delete(key);
+        this.owners.delete(key);
       }
     }
   }

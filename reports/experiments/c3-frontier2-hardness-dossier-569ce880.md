@@ -11,6 +11,13 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # C3 Frontier Round 2 — Hardness-Defense Dossier (run 569ce880)
 
+> **STATUS (2026-11-28): CORRECTED. The "routing-faithful" single-arm tables of this dossier are NOT valid measurements of the named models, and nothing here is evidence that the collective beats the frontier.**
+>
+> The fidelity filter (`tokens > 0`, and the arm name appearing in `models_used`) does not establish which model answered. Re-derived from the committed CSVs with `scripts/evidence/rederive_frontier_2026_07.py` (output `reports/evidence/artifacts/frontier-2026-07-rederivation.md`): in 0 of 137 scored rows of claude-fable-5, claude-opus-4-8, gemini-3.1-pro and gpt-5.5-pro (all aliases) did the named family answer; only grok-4.3 answered for itself (35 of 37 scored rows). The consensus arm held the task's answer key (`answer_check`) and the 10 verifiable tasks are repeated, not 38 independent items. 487 of the 887 sub-calls in the internals file carry cost 0, so the cost sections are NOT VERIFIABLE. Summary: top of `AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`.
+>
+> Wherever the text below says "faithful", "hardness defended" or reports a verdict on the thesis, read: not established. The body is kept as originally published.
+
+
 **Run:** `569ce880-7c45-4b8f-ac30-d3500f762634` (`c3-frontier-comparison`, round 2)
 **Window:** 2026-07-05 16:50Z → 20:21Z, state `completed`
 **Scale:** 813 executions persisted (800 frozen), 19 errors (2.3%), **23 skips

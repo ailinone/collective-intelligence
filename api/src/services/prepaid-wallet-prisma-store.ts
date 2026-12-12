@@ -245,6 +245,7 @@ export class PrismaBalanceStore implements BalanceStore {
     memo: CreditMemo
   ): Promise<GrantResult> {
     const idempotencyKey = memo.idempotencyKey ?? `grant:${grantId}`;
+    const source = memo.grantSource ?? 'campaign';
     const expiresAt = new Date(expiresAtMs);
     // Contract: an already-past expiry is a caller bug, not wallet state —
     // reject rather than mint a grant the sweeper would immediately reclaim.
@@ -302,7 +303,7 @@ export class PrismaBalanceStore implements BalanceStore {
         INSERT INTO wallet_grants
           (id, organization_id, source, granted_usd, remaining_usd, status, expires_at, created_at, updated_at)
         VALUES
-          (${grantId}, ${organizationId}, 'campaign', ${amountUsd}::numeric, ${amountUsd}::numeric,
+          (${grantId}, ${organizationId}, ${source}, ${amountUsd}::numeric, ${amountUsd}::numeric,
            'active', ${expiresAt}, NOW(), NOW())
         ON CONFLICT (id) DO NOTHING
       `);
@@ -625,6 +626,21 @@ export class PrismaBalanceStore implements BalanceStore {
       UPDATE wallet_hold SET status = 'released', settled_at = NOW()
       WHERE id = ${holdId} AND status = 'active'
     `);
+  }
+
+  async extendHold(_organizationId: string, holdId: string, ttlMs: number): Promise<boolean> {
+    const ttlSeconds = Math.max(1, Math.ceil(ttlMs / 1000));
+    // Only a hold that is still active AND unexpired is extended: availability is
+    // computed from active, unexpired holds, so reviving an expired one could
+    // re-reserve money that another request has since been allowed to spend. The
+    // update never moves an expiry earlier. A single-row update needs no org lock:
+    // it does not change what is reserved right now, only for how long.
+    const updated = await prisma.$executeRaw(Prisma.sql`
+      UPDATE wallet_hold
+      SET expires_at = GREATEST(expires_at, NOW() + (${ttlSeconds} * INTERVAL '1 second'))
+      WHERE id = ${holdId} AND status = 'active' AND expires_at > NOW()
+    `);
+    return updated > 0;
   }
 
   async recordFailedDebit(record: FailedDebitRecord): Promise<void> {

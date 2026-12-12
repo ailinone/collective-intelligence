@@ -15,6 +15,7 @@
 import type { ToolResult } from './tool.js';
 import type { InventoryRole } from '@/capability/inventory-role-policy';
 import type { TierId, TierRate } from '@/services/pricing-tiers';
+import type { CostSource } from '@/services/cost-normalization-service';
 
 // ============================================
 // Model & Provider Types
@@ -47,6 +48,18 @@ export interface Model {
   maxOutputTokens: number;
   inputCostPer1k: number;
   outputCostPer1k: number;
+  /**
+   * Pricing provenance when the catalog cost is NOT authoritative (Fase 1,
+   * CFM_EFFECTIVE_COST). Set by orchestration's effective-cost enrichment on
+   * the selection pool: 'genuinely_free' = zero-priced with free evidence
+   * (self-hosted provider or metadata pricingSource), 'unknown' = zero-priced
+   * with no evidence, cost rewritten to a conservative estimate; 'unconfirmed'
+   * = priced, but the price is an estimate, stale or borrowed (R1-07; numbers
+   * untouched, ranked after confirmed routes). Absent on rows whose catalog
+   * price is confirmed.
+   * See src/core/orchestration/effective-cost-enrichment.ts.
+   */
+  pricingProvenance?: 'genuinely_free' | 'unknown' | 'unconfirmed';
   /**
    * Legacy capability array (DEPRECATED — derived projection of `capabilityUris`).
    * Kept on the Model shape for the migration window so existing scoring code
@@ -137,7 +150,7 @@ export type ModelCapability =
   | 'audio_to_audio'
   // Music/soundtrack composition — distinct from `audio_generation` (TTS):
   // structured composition plans, minutes-long output, no "spoken text"
-  // input. Added LOTE AX (2026-09-06) for the ElevenLabs Music onboarding.
+  // input. Added 2026-09-06 for the ElevenLabs Music onboarding.
   | 'music_generation'
   | 'image_to_video'
   | 'video_to_video'
@@ -180,7 +193,7 @@ export type ModelCapability =
   // uses this to direct workloads with long inputs to the right SKU
   // even when context-window numbers aren't comparable across families.
   | 'long_context'
-  // ─── File-generation surfaces (promoted 2026-09-05, LOTE AO) ──────────
+  // ─── File-generation surfaces (promoted 2026-09-05) ──────────────────
   // These describe a DOWNLOADABLE ARTIFACT the platform renders, not a
   // provider-side model skill. They lived only in
   // `orchestration/capability-inference.ts#RequiredCapability` while the
@@ -286,7 +299,7 @@ export const MODEL_CAPABILITIES: readonly ModelCapability[] = [
   'safety',
   // Long-context routing target (≥128k tokens; added 2026-04-28).
   'long_context',
-  // File-generation surfaces (promoted 2026-09-05, LOTE AO — see the union).
+  // File-generation surfaces (promoted 2026-09-05 — see the union).
   'csv_generation',
   'json_generation',
   'markdown_generation',
@@ -372,7 +385,7 @@ export interface ChatMessage {
    */
   reasoning_content?: string;
   /**
-   * LOTE AZ, 2026-09: marks a synthetic `role: 'system'` message that
+   * 2026-09: marks a synthetic `role: 'system'` message that
    * `context-compaction-service.ts`'s `compact()` generated to summarize
    * older conversation turns, as distinct from the caller's originally-
    * authored system message(s). Additive/optional — every existing producer
@@ -386,7 +399,7 @@ export interface ChatMessage {
 }
 
 /**
- * LOTE AT — additive widening for media-capable judge prompts (MediaJudgeEvaluator).
+ * Additive widening for media-capable judge prompts (MediaJudgeEvaluator).
  * `video_frame` / `audio_transcript` let a judge prompt carry a sampled video
  * frame or an audio transcript as a DISTINCT, labeled part instead of folding
  * them into an opaque `text` block — a consumer (or a future audio/video-native
@@ -402,7 +415,7 @@ export interface ChatMessage {
  * unmodified today.
  */
 export type MessageContent =
-  TextContent | ImageContent | VideoFrameContent | AudioTranscriptContent;
+  TextContent | ImageContent | VideoFrameContent | AudioTranscriptContent | VideoContent;
 
 export interface TextContent {
   type: 'text';
@@ -431,6 +444,16 @@ export interface VideoFrameContent {
    *  in `services/media/ffmpeg-media-toolkit.ts`) — a consumer must not present
    *  an unmeasured offset as a fact. */
   timestamp_measured: boolean;
+}
+
+/**
+ * A whole video as model input (data URI or URL). Only adapters that declare
+ * `supportsNativeVideoInput()` translate it; every other adapter ignores the
+ * part, which is why the native video path excludes them.
+ */
+export interface VideoContent {
+  type: 'video_url';
+  video_url: { url: string };
 }
 
 /** A machine transcript of an audio candidate, labeled distinctly from authored text. */
@@ -468,6 +491,13 @@ export interface ToolCall {
    * whether a given array is a complete message or an in-progress delta.
    */
   index?: number;
+  /**
+   * Provider-specific data attached to a call that the provider needs back when
+   * the call is replayed in a later turn (same shape as Google's OpenAI-compatible
+   * endpoint: `extra_content.google.thought_signature`). Opaque to everything but
+   * the adapter that wrote it; additive and optional.
+   */
+  extra_content?: { google?: { thought_signature?: string } } & Record<string, unknown>;
 }
 
 export interface Tool {
@@ -554,8 +584,8 @@ export interface AilinBillingProfile {
 }
 
 /**
- * Closed, graded "effort" contract for `ChatRequest.reasoning_effort` (LOTE AZ,
- * 2026-09). Deliberately `'low' | 'medium' | 'high'` only — matching OpenAI's
+ * Closed, graded "effort" contract for `ChatRequest.reasoning_effort` (2026-09).
+ * Deliberately `'low' | 'medium' | 'high'` only — matching OpenAI's
  * public o-series API exactly — rather than the wider closed enum BytePlus
  * invented (`none/minimal/low/medium/high/xhigh/max`, see
  * byteplus-adapter.ts:265-272): the canonical, PUBLIC field targets the
@@ -565,7 +595,32 @@ export interface AilinBillingProfile {
  */
 export type ReasoningEffort = 'low' | 'medium' | 'high';
 
+/**
+ * S0-07: key of `ChatRequest`'s engine-only provenance stamp — the tool
+ * names the orchestration engine itself attached (`applyRecommendedTools`).
+ * Symbol-keyed so no JSON request body can ever carry it; the tenant tool
+ * allowlist (`isTenantAutoExecutable`, tool-registry.ts) trusts nothing else
+ * as proof that a tool was not declared by the client.
+ */
+export const SERVER_ATTACHED_TOOL_NAMES: unique symbol = Symbol('ailin.serverAttachedToolNames');
+
+/**
+ * R1-31: key of `ChatRequest`'s engine-only tenant stamp — the organization and user the request
+ * runs for, taken from the authenticated orchestration context. Symbol-keyed for the same reason
+ * as `SERVER_ATTACHED_TOOL_NAMES`; every tool a strategy executes runs under this tenant.
+ */
+export const REQUEST_TENANT: unique symbol = Symbol('ailin.requestTenant');
+
+export interface RequestTenant {
+  organizationId?: string;
+  userId?: string;
+}
+
 export interface ChatRequest {
+  /** See `SERVER_ATTACHED_TOOL_NAMES`. Set only by the orchestration engine. */
+  [SERVER_ATTACHED_TOOL_NAMES]?: readonly string[];
+  /** See `REQUEST_TENANT`. Set only by the orchestration engine. */
+  [REQUEST_TENANT]?: RequestTenant;
   model?: string; // Optional - let orchestration decide if not specified
   messages: ChatMessage[];
   temperature?: number;
@@ -578,6 +633,16 @@ export interface ChatRequest {
   tools?: Tool[];
   tool_choice?: 'none' | 'auto' | { type: 'function'; function: { name: string } };
   response_format?: { type: 'json_object' | 'text' };
+  /** F3 (2026-10-19) — server-attachment provenance for the single-voter
+   *  tool authorization (`executeModelWithTools`'s
+   *  `singleVoterAuthorizedTools`): names this ENGINE attached server-side
+   *  via `applyRecommendedTools`' media_plan offer. Clients can send this
+   *  field in a raw request body, so it is only ever trusted in
+   *  combination with the server-constructed
+   *  `OrchestrationContext.__mediaPlannerToolAccess` flag — a client-crafted
+   *  marker alone never authorizes anything. Always OVERWRITTEN (never
+   *  merged) when the engine stamps it. */
+  __serverOfferedToolNames?: string[];
 
   // Ailin-specific extensions
   strategy?: ExecutionStrategyName | StrategyInputName;
@@ -598,6 +663,13 @@ export interface ChatRequest {
    *  prepaid-wallet-gate.ts prefers this over the request's authenticated org
    *  for BOTH the pre-execution hold and the post-execution debit. */
   ailin_wallet_org?: string;
+  /** Server-set ONLY by the orchestration engine (2026-11): the execution
+   *  system prompt (identity, guardrails, language mirror) it prepended to
+   *  `messages`, carried alongside so strategy sub-requests that replace
+   *  `messages` can re-inherit it at BaseStrategy.executeModel (see
+   *  execution-system-prompt-inheritance.ts). chat-routes strips any
+   *  client-supplied value. */
+  ailin_execution_system_prompt?: string;
   /** Server-set ONLY by chat-routes.ts's anonymous gate. Carries the
    *  visitor-identity signals (fingerprint, IP, UA, Accept-Language) the
    *  anonymous-chat-audit service needs to persist one investigable row per
@@ -611,7 +683,7 @@ export interface ChatRequest {
     acceptLanguage?: string;
   };
   /**
-   * Server-set ONLY by chat-routes.ts (LOTE AW, session affinity, 2026-09).
+   * Server-set ONLY by chat-routes.ts (session affinity, 2026-09).
    * Carries the resolved API-key id (from the authenticated request, never
    * client-supplied) and, when present, the client-supplied
    * `x-ailin-conversation-id` header down through buildContext() so the
@@ -625,6 +697,29 @@ export interface ChatRequest {
     apiKeyId?: string;
     conversationId?: string;
   };
+  /** OpenAI-compatible end-user identifier. Untrusted; never stored raw. */
+  user?: string;
+  /** Client opt-out: `false` disables memory reads and writes for this request. */
+  ailin_memory?: boolean;
+  /**
+   * Server-set ONLY (core/memory/end-user-memory.ts): the end-user subject
+   * (authenticated user, verified acting user, or HMAC of the `user` field
+   * per organization and API key). Partitions the semantic cache.
+   */
+  ailin_end_user?: {
+    subjectId: string;
+    source: 'authenticated_user' | 'acting_user' | 'end_user_field';
+  };
+  /**
+   * Server-set ONLY (core/memory/end-user-memory.ts): present when this
+   * request may read and write memory, for exactly this organization and
+   * end-user subject.
+   */
+  ailin_memory_scope?: {
+    organizationId: string;
+    subjectId: string;
+    source: 'authenticated_user' | 'acting_user' | 'end_user_field';
+  };
   quality_target?: number; // 0-1 target quality
   no_cache?: boolean; // Skip semantic cache lookup (for experiment validation)
   freeze_learning?: boolean; // Do not feed learning/bandit updates from this request (experiment 'frozen' phase — keeps the measured system fixed)
@@ -634,6 +729,13 @@ export interface ChatRequest {
   context_size?: number; // Estimated context size
   task_type?: TaskType;
   user_specified_model?: boolean;
+  /**
+   * With a pinned `model`: answer with that model or fail (409/502/404), never
+   * with another one. Default false (a pinned model that cannot serve is
+   * substituted and the response says `model_substituted`); `STRICT_MODEL_DEFAULT=true`
+   * makes it the default for pinned requests. See core/orchestration/strict-model.ts.
+   */
+  strict_model?: boolean;
   metadata?: Record<string, unknown>;
   ailin_alias?: string;
   ailin_constraints?: AilinRuntimeConstraints;
@@ -641,6 +743,19 @@ export interface ChatRequest {
   /** Set when the model was a `<strategy>:<tier>` composite — the tier billed on user tokens. */
   ailin_tier?: TierId;
   ailin_tier_rate?: TierRate;
+  /**
+   * SERVER-SET only (chat-billing-cell.ts `bindAutoDecisionBilling`; stripped
+   * from client input by normalizeChatRequest): the request is an automatic
+   * decision (`model: 'auto'` or a tier-less virtual profile) billed to the
+   * prepaid wallet at the real cost of what executed. `floorRate` is the
+   * published rate of the floor cell of its family: it sizes the hold when the
+   * client sent no `max_cost` and prices the work when no cost was measured.
+   * `implicitCeilingUsd` is set by the wallet gate when the client sent no
+   * `max_cost`: the hold it reserved from the available balance
+   * (auto-implicit-ceiling.ts). The engine budgets against it and the debit
+   * never exceeds it.
+   */
+  ailin_auto_billing?: { floorCell: string; floorRate: TierRate; implicitCeilingUsd?: number };
 
   /** Thinking budget for models with native extended thinking (DeepSeek-R1, QwQ).
    *  When set, the model uses its native thinking protocol instead of prompt injection.
@@ -649,7 +764,17 @@ export interface ChatRequest {
   thinking_budget?: number;
 
   /**
-   * CANONICAL public "effort" dial (LOTE AZ, 2026-09) — matches the real OpenAI
+   * DI-TR-01 (CFM v3, 2026-10): replay-determinism seed. Server-derived ONLY —
+   * BaseStrategy.executeModel stamps it from runId|strategyId|role|attempt when
+   * CFM_REPLAY_DETERMINISM=true (default false; see
+   * core/orchestration/replay-determinism.ts). Forwarded as `seed` on
+   * OpenAI-compatible payloads; providers without seed support ignore it.
+   * Never trusted from client input.
+   */
+  seed?: number;
+
+  /**
+   * CANONICAL public "effort" dial (2026-09) — matches the real OpenAI
    * o-series API surface (`low` | `medium` | `high`), the most widely adopted
    * convention for this concept. This is the field callers and downstream
    * per-provider adapters (BytePlus, Groq, and the OpenAI/xAI, Anthropic,
@@ -740,7 +865,8 @@ export interface ChatResponse {
     | AilinProgressMetadata
     | AilinObserverMetadata
     | AilinClarificationMetadata
-    | AilinErrorMetadata;
+    | AilinErrorMetadata
+    | AilinToolCallMetadata;
 }
 
 /** SSE progress chunk: incremental step indicator emitted during long strategies. */
@@ -749,6 +875,12 @@ export interface AilinProgressMetadata {
   message: string;
   step: number;
   total: number;
+  /** i18next key the client renders instead of `message` (which stays as the EN fallback). */
+  key?: string;
+  /** Interpolation params for `key`, passed through to the client's `t(key, params)`. */
+  params?: Record<string, string | number>;
+  /** Model/provider identifiers participating in this step (narration provenance). */
+  models?: string[];
 }
 
 /** SSE observer chunk: narration emitted by the observer feed during execution.
@@ -768,6 +900,22 @@ export interface AilinObserverMetadata {
   /** Groups fragments (and the final chunk) belonging to the same underlying
    *  narration call — see `ObserverNarration.narrationId`'s doc. */
   narration_id?: string;
+  /** 0007a/0008 — wire identity fields projected by `toPublicNarration`
+   *  (all optional; presence depends on the event and the branding/branch
+   *  flags). `model_id`/`models` respect hideModels; `parents` carries the
+   *  execution's structural parent refs (`{round, agentId}`) and only
+   *  appears when the strategy supplied them. */
+  strategy?: string;
+  round?: number;
+  total_rounds?: number;
+  role?: string;
+  participant_index?: number;
+  branch_id?: string;
+  error_code?: string;
+  provider?: string;
+  model_id?: string;
+  models?: string[];
+  parents?: Array<{ round: number; agentId: string }>;
 }
 
 /**
@@ -796,6 +944,24 @@ export interface AilinClarificationMetadata {
 export interface AilinErrorMetadata {
   type: 'error';
   code: string;
+  /** True when resending the same request is expected to succeed (e.g. a server restart). */
+  retryable?: boolean;
+  /** Suggested wait before the retry. */
+  retry_after_seconds?: number;
+}
+
+/**
+ * SSE tool-call chunk (CI-CHAT-0021, wire-v3): structural identity of ONE
+ * executed tool. Name/id/duration/success only — tool OUTPUT never rides
+ * the frame (it stays behind the untrusted markers in the model context).
+ * The chat middleware converts this to a `collective_tool` status card.
+ */
+export interface AilinToolCallMetadata {
+  type: 'tool_call';
+  tool_name: string;
+  tool_call_id: string;
+  duration_ms: number;
+  success: boolean;
 }
 
 export interface ChatChoice {
@@ -806,10 +972,14 @@ export interface ChatChoice {
   logprobs?: null;
 }
 
+/** Token usage of one call. The details are subsets of the totals, billed at their own rates (R1-06). */
 export interface Usage {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
+  /** cached = read from the prompt cache; cache_creation(_1h) = written with the 5-minute (1-hour) lifetime. */
+  prompt_tokens_details?: { cached_tokens?: number; cache_creation_tokens?: number; cache_creation_1h_tokens?: number };
+  completion_tokens_details?: { reasoning_tokens?: number };
 }
 
 // ============================================
@@ -856,7 +1026,15 @@ export interface AilinMetadata {
   models_used: string[]; // Array of model names (hidden if branding enabled)
   model_count: number;
   execution_time_ms: number;
-  cost_usd: number;
+  /**
+   * `null` ONLY behind `MEDIA_COST_NULL_ON_UNKNOWN=on` (default off, see
+   * `cost-normalization-service.ts`'s `isMediaCostNullOnUnknownEnabled`),
+   * and only on call sites that fabricate a `0` for a media generation whose
+   * real cost was never reported. Every existing reader already treats a
+   * nullish value as "no cost data" (`?? 0` / `typeof === 'number'` guards);
+   * with the flag off this field stays the plain `number` it always was.
+   */
+  cost_usd: number | null;
   resolved_strategy?: CanonicalStrategyName;
   resolved_model?: string;
   final_decider_model_id?: string;
@@ -872,14 +1050,14 @@ export interface AilinMetadata {
   /** Mirrors TriageDecision.source — lets a caller detect a request that
    *  silently degraded to heuristic triage without parsing `triage_reason`. */
   triage_source?: 'llm' | 'heuristic';
-  /** Human-readable detail behind the triage decision (e.g. "Heuristic
-   *  media-intent fallback (broad safety net: video_generation)"). Absent
-   *  when triage didn't set `reason`. */
+  /** Human-readable detail behind the triage decision; absent when triage set no `reason`. */
   triage_reason?: string;
   // Per-subcall decomposition for benchmark auditability
   subcalls?: Array<{
     model_id: string;
     model_name: string;
+    /** The `model` the provider reported in its own response (as-served identity). */
+    provider_model?: string | null;
     role: string;
     cost_usd: number;
     latency_ms: number;
@@ -888,6 +1066,8 @@ export interface AilinMetadata {
     tokens: Record<string, number> | null;
   }>;
   decision_source?: string | null;
+  decision_id?: string; // rate this answer with POST /v1/feedback (R2-08)
+  objective_verification?: Record<string, unknown>; // verdicts of the objective verifiers (R2-04)
   /** True when the orchestration engine returned the `[DEGRADED]` placeholder
    *  (every provider attempt failed) rather than a real model response. */
   degraded?: boolean;
@@ -946,9 +1126,27 @@ export interface AilinMetadata {
   /**
    * Best-of-N observability (#2): how the collective selected its final answer
    * ('synthesis' | 'best_individual_fallback' | 'verified_individual' |
-   * 'agreement_individual'). Absent for single-model executions.
+   * 'agreement_individual'). 'recovered_participant' (2026-11) means the
+   * synthesizer/adjudicator failed and the engine served ONE participant's
+   * answer instead (see answer_recovered). Absent for single-model executions.
    */
   aggregation_method?: string;
+  /**
+   * As-served roster (A10c item 6): names of the models that actually served
+   * each role, fallback substitutions included, one entry per participant;
+   * distinct from `models_used` (the full attempt chain). Redacted by
+   * applyBranding under hideModels exactly like models_used.
+   */
+  models_served?: string[];
+  /**
+   * Honest provenance when a collective's synthesizer/adjudicator failed and
+   * the engine served a participant's answer instead (2026-11). Before this
+   * field the wire showed the collective strategy_used, degraded: false and
+   * no aggregation_method. Present ONLY on recovered answers.
+   */
+  answer_recovered?: boolean;
+  /** 'models_used' (an existing participant answer) | 'dynamic_fallback' (a fresh single-model call). */
+  answer_recovery_source?: string;
   /** Objective-checker telemetry (present only when the request carried an
    *  `answer_check` and a collective strategy evaluated it). */
   verification?: {
@@ -1095,6 +1293,9 @@ export interface AilinArtifact {
    *  carry no raw cost/token-usage field for image/video generation) —
    *  absent rather than a fabricated number. See `ModelExecution.costSource`. */
   cost_usd?: number;
+  /** Provenance of `cost_usd` (`normalizeCost` costSource). Absent means unknown,
+   *  which consumers must treat as not reported. */
+  cost_source?: CostSource;
   /** Present when generation failed but the pipeline degraded gracefully
    *  (url/b64_json absent in this case). */
   error?: string;
@@ -1143,6 +1344,7 @@ export type CanonicalStrategyName =
   | 'compositor'
   | 'sensitivity-consensus'
   | 'tri-role-collective'
+  | 'verified-code'
   | 'dynamic';
 
 export type StrategyInputName =
@@ -1190,9 +1392,10 @@ export type ExecutionStrategyName =
   | 'compositor' // Pipeline/DAG composition of multiple sub-strategies
   | 'sensitivity-consensus' // Iterative coordination: decision + sensitivity + state + convergence
   | 'tri-role-collective' // Cyclical Planner → Solver → Auditor with revise loop until acceptance
+  | 'verified-code' // Generate → execute in sandbox → repair → select by tests (or abstain)
   | 'cached' // Response served from semantic cache
   | 'auto' // Let system decide
-  // LOTE AT (Part 2): bounded agentic loop over the capability surface for
+  // Bounded agentic loop over the capability surface for
   // multi-modal media composition. Gated behind MEDIA_PLANNER_ENABLED
   // (default false) and NOT in STRATEGY_INPUT_VALUES / the triage-selectable
   // set — reached only via the dedicated gate in
@@ -1200,24 +1403,62 @@ export type ExecutionStrategyName =
   // caller-specified `strategy` field.
   | 'media-planner';
 
-export type TaskType =
-  | 'code-generation'
-  | 'code-review'
-  | 'debugging'
-  | 'refactoring'
-  | 'documentation'
-  | 'testing'
-  | 'analysis'
-  | 'qa'
-  | 'general'
-  | 'caching'
-  | 'reasoning'
-  | 'decision-making'
-  | 'architecture'
-  | 'creative'
-  | 'factual-qa'
-  | 'adversarial'
-  | 'document-understanding';
+/**
+ * Canonical runtime list of task types. The `TaskType` union below is DERIVED
+ * from this array so type-level and runtime-level task types cannot drift —
+ * the selection-criteria validator (and any other runtime gate) must consume
+ * this array, never a private copy (a private copy of 9 entries rejected
+ * 'reasoning' in prod for months while the union carried 17 members).
+ */
+export const TASK_TYPES = [
+  'code-generation',
+  'code-review',
+  'debugging',
+  'refactoring',
+  'documentation',
+  'testing',
+  'analysis',
+  'qa',
+  'general',
+  'caching',
+  'reasoning',
+  'decision-making',
+  'architecture',
+  'creative',
+  'factual-qa',
+  'adversarial',
+  'document-understanding',
+  // R2-12: classes the collective is evaluated on separately. Each keeps its own bandit niche,
+  // route and metrics label; before them, all of these collapsed into 'general'.
+  'cybersecurity',
+  'agentic-tool-use',
+  'translation',
+  'math',
+  'realtime-voice',
+  'media-image',
+  'media-audio',
+  'media-video',
+] as const;
+
+export type TaskType = (typeof TASK_TYPES)[number];
+
+/**
+ * R2-12: the task types added after the first 17, and the type their traffic was recorded under
+ * before they existed. `normalizeSelectionTaskType` sent every one of them to 'general', so their
+ * bandit and selection history lives in the 'general' niches; a niche of a new type with no
+ * observation of its own starts from that history (shrunk), never from zero and never by moving
+ * the old counts.
+ */
+export const TASK_TYPE_LINEAGE: Readonly<Partial<Record<TaskType, TaskType>>> = {
+  cybersecurity: 'general',
+  'agentic-tool-use': 'general',
+  translation: 'general',
+  math: 'general',
+  'realtime-voice': 'general',
+  'media-image': 'general',
+  'media-audio': 'general',
+  'media-video': 'general',
+};
 
 export interface ExecutionStrategy {
   id: string;
@@ -1255,9 +1496,41 @@ export interface OrchestrationContext extends RequestUserContext {
   budget?: number;
   qualityTarget?: number;
   maxCost?: number;
+  /**
+   * SOTA wave-4: per-request COGS margin guard for `<strategy>:<tier>`
+   * targets, computed by the engine from the tier rate card (revenue ×
+   * (1 − marginTarget)). `budget` is min(maxCost, this) — strategies treat
+   * `budget` as the spend ceiling; this field is the COGS-specific cap kept
+   * for breach traces (resolveCogsBudgetDegradation) and explicit consumers.
+   */
+  cogsBudgetUsd?: number;
   taskType: TaskType;
   contextSize: number;
   triage?: TriageDecision;
+  /** F2: media-routing classification (LLM or heuristic fallback). Set only
+   *  when the heuristic gate was ambiguous AND llmRouting is enabled. The
+   *  MediaPlannerStrategy reads `enrichedPrompt` from here for its
+   *  `originalRequest`. */
+  mediaRouting?: MediaRoutingDecision;
+  /** F3: engine-resolved effective toolAccess (`MEDIA_PLAN_INDIVIDUAL_TOOL`
+   *  OR the org canary). Server-side field — contexts are constructed
+   *  internally (buildContext / route handlers), never from client input,
+   *  which is what makes it usable as half of the single-voter
+   *  authorization predicate. */
+  __mediaPlannerToolAccess?: boolean;
+  /**
+   * D-01 (2026-10-23): subset of GATED_COLLECTIVE_FAMILIES whose per-family
+   * runtime gate is ENABLED for this request's org (env flag OR org canary),
+   * resolved once per request in buildContext. Server-side field — contexts
+   * are constructed internally, never from client input. selectStrategyCore
+   * excludes gated families NOT in this set from every AUTOMATIC selection
+   * source (triage / archive / Pareto / bandit / heuristic) and rejects
+   * explicit internal dispatch (strategy_invoke, nested contexts) with the
+   * route gate's 403 semantics. Undefined = not yet resolved; the sync check
+   * falls back to the pure env read (still enforcing the default-OFF posture,
+   * without the canary half).
+   */
+  __gatedCollectiveFamiliesAllowed?: ReadonlySet<string>;
   preferredModelIds?: string[];
   preferSpeed?: boolean;
   preferQuality?: boolean;
@@ -1303,20 +1576,23 @@ export interface OrchestrationContext extends RequestUserContext {
    */
   memoryEnriched?: boolean;
   /**
-   * LAT-3: true whenever the engine's own concurrent semantic-memory search
-   * has RESOLVED for this request (hit or miss) — a pgvector round trip
-   * already happened for memoryTypes ['semantic', 'procedural'], scoped to
-   * this user (or NULL-owner rows). Independent of whether anything was
-   * found; see memoryEnriched for that.
-   *
-   * LAT-3.1: this does NOT mean strategy-level enrichWithMemories() should
-   * skip its own search outright — the engine's search never covers
-   * 'episodic' memories or other users' rows in the org, so on a miss
-   * (memorySearched true, memoryEnriched false) the strategy-level fallback
-   * still runs, narrowed to that uncovered slice. See
-   * BaseStrategy.enrichWithMemories()'s guard for the exact behavior.
+   * LAT-3: true whenever the engine's own concurrent memory search has
+   * RESOLVED for this request (hit or miss) — a pgvector round trip already
+   * happened across every memory type, scoped to this end-user subject.
+   * Independent of whether anything was found; see memoryEnriched for that.
+   * Strategy-level enrichWithMemories() does not search again once this is
+   * true.
    */
   memorySearched?: boolean;
+  /**
+   * S0-09: set by the orchestration engine (memory-scope-policy.ts) when this
+   * request may read automatic memory. Anything other than `true`
+   * (including a context built outside the engine) disables strategy-level
+   * memory reads.
+   */
+  memoryAllowed?: boolean;
+  /** End-user memory subject the engine cleared for this request (with memoryAllowed). */
+  memorySubjectId?: string;
   /** LAT-1: when true, run the judge + learning tail synchronously (no deferral). */
   syncJudge?: boolean;
 
@@ -1345,7 +1621,7 @@ export interface OrchestrationContext extends RequestUserContext {
   selectionDurationMs?: number;
 
   /**
-   * Session/conversation affinity (LOTE AW, 2026-09): the resolved cache
+   * Session/conversation affinity (2026-09): the resolved cache
    * identity for this request, computed once in `buildContext()` from the
    * ORIGINAL (pre-compaction) messages so the write hooks
    * (`chat-routes.ts`'s streaming fast path,
@@ -1394,6 +1670,14 @@ export interface OrchestrationContext extends RequestUserContext {
    *  selection against a token-cap-clipped artifact that still contains the
    *  structural needles. Ignored without `answerVerifier` / for 'final' scope. */
   answerVerifierCompletionAnyOf?: readonly string[];
+  /**
+   * Execution tests for a code task (`ailin_constraints.answer_check` of kind
+   * `execution_tests`, validated by `resolveExecutionCheck`). Consumed by the
+   * `verified-code` strategy, which runs candidates against them in an
+   * isolated sandbox. Absent: that strategy generates and cross-validates
+   * tests itself.
+   */
+  executionCheck?: import('../core/orchestration/verification/execution-check').ExecutionTestsSpec;
 
   /**
    * Whether the resolved top-level strategy is a collective (multi-model) strategy.
@@ -1451,6 +1735,19 @@ export interface OrchestrationInternalMetadata {
   __judgeDeferred?: boolean;
   /** LAT-1: triage cost was already folded into totalCost synchronously (do not double-count). */
   __triageCostFolded?: boolean;
+  /** F3 (2026-10-19) media_plan single-voter tool: tool names the ENGINE offered
+   *  server-side. Stamped on the PREPARED REQUEST (`ChatRequest.__serverOfferedToolNames`,
+   *  where the real type lives) — never written to `result.metadata`. Declared here
+   *  so the internal-metadata contract scan (types/__tests__/internal-metadata-contract.test.ts)
+   *  sees the engine's literal; the boundary strip for it is a no-op guard. */
+  __serverOfferedToolNames?: string[];
+  /** D-01 (2026-10-23): gated collective families allowed for this request,
+   *  precomputed in buildContext (env flag OR per-org canary per family) and
+   *  consumed sync by selectStrategyCore. Lives on OrchestrationContext, not
+   *  result.metadata — declared here so the internal-metadata contract scan
+   *  (types/__tests__/internal-metadata-contract.test.ts) sees the engine's
+   *  literal; the boundary strip for it is a no-op guard. */
+  __gatedCollectiveFamiliesAllowed?: ReadonlySet<string>;
 }
 
 export interface OrchestrationResult {
@@ -1484,6 +1781,13 @@ export interface ModelExecution {
   modelId: string;
   modelName: string;
   /**
+   * The `model` field the provider returned in its own response, verbatim: what
+   * the provider says answered, as opposed to `modelId`, which is the catalog id
+   * the gateway asked for. Absent when the response carried none (synthetic and
+   * skipped executions).
+   */
+  servedModelId?: string;
+  /**
    * Provider that ACTUALLY served this execution (`model.provider`, falling back
    * to the resolved adapter's name).
    *
@@ -1497,6 +1801,13 @@ export interface ModelExecution {
    */
   provider?: string;
   role: ModelRole;
+  /**
+   * The score the strategy itself gave this execution as a voter (e.g. the consensus evaluator's
+   * score), before any selection. Exposed as `subcalls[].voter_score` so the collective's own
+   * judgement of each voter can be compared with an objective grade (R1-21). Absent when the
+   * strategy scores no voter.
+   */
+  voterScore?: number;
   request: ChatRequest;
   response: ChatResponse;
   cost: number;
@@ -1509,6 +1820,21 @@ export interface ModelExecution {
    *  (e.g. 'provider_reported', 'estimated_from_pricing_table',
    *  'imputed_from_model_family', 'genuinely_free', 'missing'). */
   costSource?: string;
+  /**
+   * True when this execution's model had catalog pricing provenance
+   * 'unknown' (CFM_EFFECTIVE_COST): its cost basis is the conservative
+   * effective-cost estimate stamped on the selection pool
+   * (effective-cost-enrichment), not a provider price. Set by
+   * BaseStrategy.createModelExecution (the executeModel* funnel) and carried
+   * by the two non-funnel builders with non-zero catalog costs
+   * (cascadeAttemptToModelExecution in cost-cascade, the consensus
+   * synthesizer literal via synthesizerPricingUncertain); OR-ed over
+   * `modelsUsed` (via outcomePricingUncertain) into the persisted
+   * execution_outcomes row's observed_metrics.pricingUncertain so cost
+   * reconciliation can separate estimated-cost runs from provider-priced
+   * ones. Absent for 'priced'/'genuinely_free' models.
+   */
+  pricingUncertain?: true;
   durationMs: number;
   success: boolean;
   error?: string;
@@ -1574,7 +1900,23 @@ export interface ObserverEvent {
     /** ci#752 — one participant of a fan-out failed (HTTP 4xx/5xx, timeout,
      *  empty response). Emitted per failed execution so the observer/narration
      *  can tell the whole story instead of only counting survivors. */
-    | 'model_failed';
+    | 'model_failed'
+    /** 0007a — one participant of a fan-out completed successfully on its
+     *  primary attempt (branch-gated,
+     *  CI_COLLECTIVE_BRANCH_EVENTS_ENABLED). Emitted exactly once per
+     *  terminal success — never per retry — so the observer stream shows
+     *  each fan-out arm resolving, not just failing. */
+    | 'model_succeeded'
+    /** SOTA wave 1 — the shadow ensemble coordinator returned a NON-success
+     *  snapshot (timeout/error). Successes stay silent (metadata-only) to
+     *  avoid narrating routine shadow activity; failures are exactly the
+     *  moment divergence analysis loses a data point, so they surface. */
+    | 'shadow_result'
+    /** 0007a wave 2 — the fan-out roster at dispatch: every participant of
+     *  this round's wave, before any of them responds. `models` carries the
+     *  participant model ids (wire projection gates identity behind
+     *  AILIN_HIDE_MODELS like every other observer field). */
+    | 'branch_roster';
   timestamp: number;
   strategy: string;
   round?: number;
@@ -1585,15 +1927,25 @@ export interface ObserverEvent {
   summary?: string;
   reasoning?: string;
   metadata?: Record<string, unknown>;
+  /** 0007a — 0-based position of this execution within its round's fan-out
+   *  (centralized branch emission, CI_COLLECTIVE_BRANCH_EVENTS_ENABLED). */
+  participantIndex?: number;
   /** ci#752 — `model_failed` only: provider that served the failed model. */
   provider?: string;
-  /** ci#752 — `model_failed` only: role the failed execution played (e.g. 'voter'). */
+  /** ci#752 — `model_failed` only: role the failed execution played (e.g. 'voter').
+   *  0007a — also set on per-participant `model_response` branch events. */
   role?: string;
   /** ci#752 — `model_failed` only: short machine-readable error code
    *  ('http_401', 'timeout', 'empty_response', 'execution_error'). */
   errorCode?: string;
   /** ci#752 — `model_failed` only: 1-based attempt number, when known. */
   attempt?: number;
+  /** 0007a — structural parent refs for this execution's signal, only set
+   *  on branch events when the strategy supplied them
+   *  (CI_COLLECTIVE_BRANCH_EVENTS_ENABLED). Structural twin of
+   *  coordination-types' SignalParentRef to keep this leaf file
+   *  import-free. */
+  parents?: Array<{ round: number; agentId: string }>;
 }
 
 /** Observer narration generated by the local reasoning model. */
@@ -1627,6 +1979,50 @@ export interface ObserverNarration {
   narrationId?: string;
 }
 
+/**
+ * Media-routing constraints, GROUPED BY MODALITY (see
+ * `MediaRoutingConstraintsSchema` in media-triage-schema.ts for why this is
+ * not a flat union). Structural mirror of the zod shape — declared here so
+ * `OrchestrationContext` can carry the decision without importing from the
+ * strategies layer.
+ */
+export interface MediaRoutingConstraints {
+  media?: {
+    durationSec?: { minSec?: number; maxSec?: number };
+    resolution?: { width?: number; height?: number; tolerancePct?: number };
+    requireAudioTrack?: boolean;
+  };
+  audio?: {
+    durationSec?: { minSec?: number; maxSec?: number };
+    format?: 'mp3' | 'wav' | 'opus' | 'aac';
+    voice?: string;
+  };
+  file?: {
+    format: string;
+    codeLanguage?: string;
+    maxPages?: number;
+    filenameBase?: string;
+  };
+}
+
+/**
+ * F2 (2026-10-19): the disambiguating media-routing classification. When
+ * the heuristic media-planner gate lands on `ambiguous`, an LLM classifier
+ * names ALL media capabilities it sees, recommends a flow, and (optionally)
+ * produces a self-contained `enrichedPrompt` that
+ * `MediaPlannerStrategy` uses as its `originalRequest` instead of the raw
+ * last user message. `source: 'heuristic'` marks a fallback result (LLM
+ * unavailable/failed) so downstream consumers can tell provenance.
+ */
+export interface MediaRoutingDecision {
+  capabilities: string[];
+  recommendedFlow: 'direct' | 'planner' | 'media-consensus' | 'collective';
+  enrichedPrompt?: string;
+  constraints?: MediaRoutingConstraints;
+  confidence: number;
+  source: 'llm' | 'heuristic';
+}
+
 export interface TriageDecision {
   intent: TaskType | 'support' | 'data-request' | 'other';
   complexity: 'low' | 'medium' | 'high';
@@ -1644,6 +2040,15 @@ export interface TriageDecision {
    */
   route?: 'direct_response' | 'planned_execution';
   confidence?: number;
+  /**
+   * LY-TR-01 (decision honesty): typed provenance for the value in
+   * `confidence` — self-reported LLM confidence, heuristic rule, vote share,
+   * or calibrated score have measurably different calibration error (Laya
+   * audit: ECE 0.0678 vs 0.0274) and must not be mixed. Additive field;
+   * absence means the decision predates it — fall back to treating
+   * `confidence` as untyped/uncalibrated.
+   */
+  confidenceScore?: import('../core/orchestration/confidence-schema.js').ConfidenceScore;
   reason?: string;
   estimatedTokens?: number;
 
@@ -1709,8 +2114,8 @@ export interface TriageExecutionPlan {
   stages: TriageStage[];
 
   /**
-   * Set when this plan is a COMPOSITE multi-artifact media request (LOTE AT
-   * PR4, 2026-09-07) — a single user request that independently needs 2+
+   * Set when this plan is a COMPOSITE multi-artifact media request (2026-09-07)
+   * — a single user request that independently needs 2+
    * DISTINCT media modalities (e.g. both an image AND a video), one
    * dedicated stage per modality in `stages` (see
    * `detectMediaGenerationModalities` in orchestration-engine.ts for the
@@ -1779,7 +2184,7 @@ export interface TriageStage {
    */
   generationPrompt?: string;
   /**
-   * Structured video-generation attributes (2026-09-06, LOTE AS finding #3).
+   * Structured video-generation attributes (2026-09-06).
    * Present only when the triage LLM extracted them for a stage whose
    * `requiredCapabilities` includes `video_generation` — absence means
    * either a non-video stage or that the LLM found nothing explicit to
@@ -1909,6 +2314,9 @@ export interface AppConfig {
   observability: ObservabilityConfig;
   secrets: SecretsConfig;
   payments: PaymentsConfig;
+  billing: CostAttributionConfig;
+  moderation: ModerationConfig;
+  toolExecutionReceipts: ToolExecutionReceiptsConfig;
   resilience: ResilienceConfig;
   featureFlags: FeatureFlagsConfig;
   notifications: NotificationsConfig;
@@ -1916,7 +2324,7 @@ export interface AppConfig {
 }
 
 /**
- * LOTE AT (Part 2) — `MediaPlannerStrategy` configuration. The whole
+ * `MediaPlannerStrategy` configuration. The whole
  * pathway is gated behind `enabled` (default false, `MEDIA_PLANNER_ENABLED`)
  * — see `core/orchestration/strategies/media-planner-gate.ts`'s
  * `resolveMediaPlanRouting`, the single choke point that reads this flag.
@@ -1938,6 +2346,55 @@ export interface MediaPlannerConfig {
   judgeTimeoutMs: number;
   judgeRubricVersion: string;
   documentJudgeRubricVersion: string;
+  /** F1 (2026-10-19): universal planner — audio/music/file generate actions. */
+  universalGeneration: boolean;
+  /** F2 (2026-10-19): LLM media-routing classifier for ambiguous gate results. */
+  llmRouting: boolean;
+  /** F3 (2026-10-19): server-side `media_plan` tool offer to individual models. */
+  individualTool: boolean;
+  /**
+   * F4 (2026-10-20): analytics-only usage metering for the REST
+   * `POST /v1/capabilities/media-plan/execute` route (zero metering today).
+   * Analytics-only, never `full` — see `MEDIA_PLAN_METERING` in
+   * `config/index.ts` and the F4 section of the routing plan.
+   */
+  metering: boolean;
+}
+
+/**
+ * F4 (2026-10-20) — cost attribution. Design + rationale live in the header
+ * of `routes/chat/catalog-cost-estimate.ts` (RETAINED BUT UNWIRED spec):
+ * streaming chat routes record `totalCostOverride: 0` / `costUsd: 0` today;
+ * when `streamCostAttribution` is on, both zeros are replaced by
+ * `estimateStreamCostUsd` IN THE SAME PR so quota (`usage_quotas.costUsd`)
+ * and governance budget (`org-governance-service`) stay synchronized.
+ */
+export interface CostAttributionConfig {
+  streamCostAttribution: boolean;
+}
+
+/**
+ * DF-T2/OS-T4 (2026-10-23) — ToolExecutionReceipt v1 gating. `enabled`
+ * defaults to false (`TOOL_EXECUTION_RECEIPTS`); the HMAC secret comes
+ * exclusively from `TOOL_RECEIPT_SECRET` (read lazily per emission, never
+ * stored in config, never logged). Emission is fail-closed: enabled without
+ * the secret suppresses receipts entirely (suppression counter/metric) — an
+ * unsigned receipt is never published as if it were proof. See
+ * `core/execution/tool-execution-receipt.ts` and ADR-DF-OS-tool-receipts.
+ */
+export interface ToolExecutionReceiptsConfig {
+  enabled: boolean;
+}
+
+/**
+ * ADR-029 (2026-10-27) — inline moderation config. `streamOutputVeto` gates
+ * the windowed output moderation of streamed responses, single-model and
+ * collective (`CHAT_STREAM_OUTPUT_MODERATION`, default true; `false` is the
+ * rollback). See `services/stream-output-veto.ts` and
+ * `api/docs/adr/ADR-029-streaming-output-moderation.md`.
+ */
+export interface ModerationConfig {
+  streamOutputVeto: boolean;
 }
 
 export interface ApiConfig {
@@ -2086,6 +2543,8 @@ export interface OrchestrationConfig {
   triageCollective?: number; // Number of models for collective triage (1-3, default: 1)
   triageTemperature?: number;
   triageMaxTokens?: number;
+  /** DI-TR-01 (CFM v3): CFM_REPLAY_DETERMINISM — see config/index.ts. Default false. */
+  replayDeterminism?: boolean;
 }
 
 export interface CacheConfig {
@@ -2126,10 +2585,17 @@ export interface SecurityConfig {
     jwksUri?: string;
     jwksCacheTtlSeconds: number;
     allowSharedSecretFallback: boolean;
+    symmetricDisabled: boolean;
+    sharedSecretLegacyProvisioning: boolean;
     issuer: string;
     audience: string;
+    issuers: string[];
+    audiences: string[];
     algorithms: string[];
     clockToleranceSeconds: number;
+    roleClientId: string;
+    legacyRoleClaims: boolean;
+    requireExplicitTokenType: boolean;
     autoProvisionUsers: boolean;
     autoProvisionOrganizations: boolean;
   };

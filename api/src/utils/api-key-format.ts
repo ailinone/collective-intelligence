@@ -38,3 +38,21 @@ export function matchApiKeyPrefix(token: string): string | null {
   if (token.startsWith(LEGACY_API_KEY_PREFIX)) return LEGACY_API_KEY_PREFIX;
   return null;
 }
+
+/** The header `extractApiKey` (api-key-auth-middleware.ts) reads first. */
+const API_KEY_HEADER = 'x-api-key';
+
+/**
+ * Whether the request's `x-api-key` header holds a key-shaped value, i.e. the
+ * credential `extractApiKey` gives priority over `Authorization` (and does not
+ * fall back from when that key is invalid). It says WHICH credential carried a
+ * key; it is never an identity: callers combine it with the key the auth hook
+ * validated (`request.apiKey.id`) and never use the header value itself.
+ */
+export function isApiKeyCarriedByHeader(
+  headers: Record<string, string | string[] | undefined> | undefined
+): boolean {
+  const raw = headers?.[API_KEY_HEADER];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' && looksLikeApiKey(value);
+}

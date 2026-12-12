@@ -236,6 +236,45 @@ describe('SensitivityAggregator', () => {
     const result = aggregateSignals(signals, state);
     expect(result.nextState.convergence.dissent).toBeGreaterThan(0);
   });
+
+  it('CFM2-F03: numeric weighted aggregate is not diluted by categorical entries on the same variable', () => {
+    const state = createInitialState('run-cfm2f03', 'test', defaultLimits());
+    const signals = [
+      makeSignal({
+        agentId: 'a',
+        sensitivities: [
+          {
+            variable: 'budget',
+            direction: 'increase',
+            trigger: 't',
+            confidence: 0.8,
+            rationale: 'r',
+            expectedDelta: 100,
+          },
+        ],
+      }),
+      makeSignal({
+        agentId: 'b',
+        sensitivities: [
+          {
+            variable: 'budget',
+            direction: 'increase',
+            trigger: 't',
+            confidence: 0.9,
+            rationale: 'r',
+          },
+        ],
+      }),
+    ];
+    const result = aggregateSignals(signals, state);
+    const aggregated = result.nextState.variables['budget'];
+    expect(aggregated).toBeDefined();
+    // Weighted mean over NUMERIC entries only: (100*0.8)/0.8 = 100.
+    // The pre-CFM2-F03 code divided by the weight of ALL entries (0.8+0.9)
+    // and returned ~47.06 — an aggregate biased toward zero whenever numeric
+    // and categorical signals mixed on the same variable.
+    expect(aggregated.value).toBe(100);
+  });
 });
 
 describe('Stop Conditions', () => {

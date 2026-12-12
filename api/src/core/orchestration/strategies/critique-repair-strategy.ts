@@ -40,7 +40,15 @@ import type {
 } from '@/types';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import { answerForScope } from '../verification/best-of-n-verifier';
+import { wrapUntrustedModelOutput } from '@/core/coordination/collective-prompt-safety';
 import { logger } from '@/utils/logger';
+import {
+  declaredOutputCap,
+  estimateInputTokens,
+  guardRoundBudget,
+  sumTokens,
+} from './round-budget-guard';
+import { collectiveTaskText } from '../task-context';
 
 const log = logger.child({ component: 'critique-repair-strategy' });
 const MAX_ITERATIONS = Number(process.env.CRITIQUE_REPAIR_MAX_ITERATIONS ?? 3);
@@ -51,10 +59,18 @@ const DEFAULT_QUALITY_TARGET = 0.85;
 // otherwise the primary/current best is kept. Env-overridable like the consts
 // above so the floor can be tuned without a code change.
 const REPAIR_IMPROVEMENT_EPSILON = Number(process.env.CRITIQUE_REPAIR_IMPROVEMENT_EPSILON ?? 0.02);
+/** Completion ceiling of every critic call (also bounds the issues the repair step reads). */
+const CRITIQUE_MAX_TOKENS = 1000;
 
 interface CritiqueResult {
   qualityScore: number;
   issues: Array<{ severity: string; location: string; description: string; suggested_fix: string }>;
+  /**
+   * False when the critic's answer could not be read as a score in [0, 1]
+   * (R1-25: fail closed). An unmeasured critique never accepts the answer,
+   * never commits a repair and never becomes the reported quality.
+   */
+  measured: boolean;
 }
 
 /**
@@ -293,6 +309,14 @@ export class CritiqueRepairStrategy extends BaseStrategy {
         summary: `Iteration ${iteration}: critiquing current response.`,
       });
 
+      if (!this.iterationFitsBudget(context, request, currentContent, generator, critic, executions)) {
+        log.info(
+          { iteration, requestId: context.requestId },
+          'Critique/repair iteration skipped: it does not fit the request spend ceiling'
+        );
+        break;
+      }
+
       // Critique the CURRENT best via the shared critic path (runCritique) —
       // the same path used to re-score a repair below, so the pre/post-repair
       // scores are directly comparable.
@@ -304,6 +328,20 @@ export class CritiqueRepairStrategy extends BaseStrategy {
         context
       );
       executions.push(critiqueExec);
+
+      if (!critique.measured) {
+        // Fail closed: no score, no acceptance and no repair driven by a
+        // critique that could not be read. The current best stands as is.
+        log.warn(
+          { iteration, requestId: context.requestId },
+          'Critique unreadable: stopping without claiming a quality score'
+        );
+        this.emitObserverEvent(context, {
+          type: 'quality_assessment',
+          summary: 'Critique unavailable: keeping the current best without a quality score.',
+        });
+        break;
+      }
 
       scoreHistory.push(critique.qualityScore);
 
@@ -398,12 +436,7 @@ export class CritiqueRepairStrategy extends BaseStrategy {
           { role: 'system', content: PROMPTS.critiqueRepairer },
           {
             role: 'user',
-            content: `ORIGINAL REQUEST:\n${request.messages
-              .filter((m) => m.role === 'user')
-              .map((m) => (typeof m.content === 'string' ? m.content : ''))
-              .join(
-                '\n'
-              )}\n\nCURRENT RESPONSE:\n${currentContent}\n\nISSUES TO FIX:\n${issuesText}\n\nProduce the COMPLETE fixed version.`,
+            content: `ORIGINAL REQUEST:\n${collectiveTaskText(request)}\n\nCURRENT RESPONSE:\n${wrapUntrustedModelOutput('current_response', currentContent)}\n\nISSUES TO FIX:\n${wrapUntrustedModelOutput('critic_issues', issuesText)}\n\nProduce the COMPLETE fixed version.`,
           },
         ],
       };
@@ -466,7 +499,9 @@ export class CritiqueRepairStrategy extends BaseStrategy {
               if (repairedVerified && !preVerified) {
                 accept = true;
               } else if (!preVerified && !repairedVerified) {
-                accept = repairedScore > preRepairScore + REPAIR_IMPROVEMENT_EPSILON;
+                accept =
+                  repairedCritique.measured &&
+                  repairedScore > preRepairScore + REPAIR_IMPROVEMENT_EPSILON;
               } else {
                 // pre-repair already verified (or repair lost verification) —
                 // keep the verified output.
@@ -474,8 +509,11 @@ export class CritiqueRepairStrategy extends BaseStrategy {
               }
             } else {
               // (2b) Oracle-free path: require a strict re-score improvement
-              // over the pre-repair score by at least the epsilon margin.
-              accept = repairedScore > preRepairScore + REPAIR_IMPROVEMENT_EPSILON;
+              // over the pre-repair score by at least the epsilon margin, from
+              // a critique that was actually read (fail closed).
+              accept =
+                repairedCritique.measured &&
+                repairedScore > preRepairScore + REPAIR_IMPROVEMENT_EPSILON;
             }
 
             if (accept) {
@@ -522,7 +560,8 @@ export class CritiqueRepairStrategy extends BaseStrategy {
       modelsUsed: executions,
       totalCost: executions.reduce((s, e) => s + e.cost, 0),
       totalDuration: Date.now() - startTime,
-      qualityScore: bestScore,
+      // Undefined when no critique was ever read: an unmeasured run claims no score.
+      qualityScore: scoreHistory.length > 0 ? bestScore : undefined,
       // Media/document artifacts (PR3b): `bestResponse` is picked post-hoc
       // by comparing critique re-scores ACROSS iterations (see the
       // non-regressive gate above) — a tool call producing an artifact
@@ -555,6 +594,47 @@ export class CritiqueRepairStrategy extends BaseStrategy {
   }
 
   /**
+   * Round budget guard (ROUND_BUDGET_GUARD_MODE): whether one more iteration
+   * fits the request ceiling, given what the request already spent. Worst case
+   * is critique, repair (which reads the critic's issues, bounded by the critic
+   * ceiling) and the re-score of the repair. The initial generation
+   * (`selfCritiqueLoop`) is not part of an iteration; an iteration that does
+   * not fit is not opened and the current best answer is returned.
+   */
+  private iterationFitsBudget(
+    context: OrchestrationContext,
+    request: ChatRequest,
+    currentContent: string,
+    generator: Model,
+    critic: Model,
+    executions: readonly ModelExecution[]
+  ): boolean {
+    return guardRoundBudget('critique-repair', context, () => {
+      const criticOut = declaredOutputCap(critic, CRITIQUE_MAX_TOKENS);
+      const repairOut = declaredOutputCap(generator, request.max_tokens);
+      const critiqueIn = estimateInputTokens({
+        messages: [...request.messages, { role: 'user', content: currentContent }],
+      });
+      return {
+        participants: [
+          { model: critic, inputTokens: critiqueIn, outputTokens: criticOut },
+          {
+            model: generator,
+            inputTokens: sumTokens(critiqueIn, criticOut),
+            outputTokens: repairOut,
+          },
+          {
+            model: critic,
+            inputTokens: sumTokens(estimateInputTokens(request), repairOut),
+            outputTokens: criticOut,
+          },
+        ],
+        alreadySpentUsd: executions.reduce((sum, e) => sum + e.cost, 0),
+      };
+    }).proceed;
+  }
+
+  /**
    * Run the critic over a candidate and parse its JSON verdict. Extracted so
    * the loop's top-of-iteration critique and the repair re-score share ONE
    * critic path (same adapter/model/prompt/params) — that makes the pre-repair
@@ -576,14 +656,11 @@ export class CritiqueRepairStrategy extends BaseStrategy {
         { role: 'system', content: PROMPTS.critiqueEvaluator },
         {
           role: 'user',
-          content: `ORIGINAL REQUEST:\n${request.messages
-            .filter((m) => m.role === 'user')
-            .map((m) => (typeof m.content === 'string' ? m.content : ''))
-            .join('\n')}\n\nRESPONSE TO EVALUATE:\n${content}`,
+          content: `ORIGINAL REQUEST:\n${collectiveTaskText(request)}\n\nRESPONSE TO EVALUATE:\n${wrapUntrustedModelOutput('response_to_evaluate', content)}`,
         },
       ],
       response_format: { type: 'json_object' },
-      max_tokens: 1000,
+      max_tokens: CRITIQUE_MAX_TOKENS,
       temperature: 0.1,
     };
     const exec = await this.executeModelWithRetry(
@@ -608,13 +685,16 @@ export class CritiqueRepairStrategy extends BaseStrategy {
     // malformed-JSON case). The resulting `critique` value is identical
     // either way — the only observable difference is one extra debug-level
     // log line in this already-degenerate scenario.
-    let critique: CritiqueResult = { qualityScore: 0.5, issues: [] };
+    let critique: CritiqueResult = { qualityScore: 0, issues: [], measured: false };
     try {
       const critiqueContent = safeResponseContent(exec.response);
       const parsed: unknown = JSON.parse(critiqueContent);
       if (typeof parsed === 'object' && parsed !== null) {
         const obj = parsed as { quality_score?: unknown; issues?: unknown };
-        const qualityScore = typeof obj.quality_score === 'number' ? obj.quality_score : 0.5;
+        const raw = obj.quality_score;
+        const measured =
+          typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 && raw <= 1;
+        const qualityScore = measured ? raw : 0;
         const rawIssues = Array.isArray(obj.issues) ? obj.issues : [];
         const issues = rawIssues.filter(
           (issue): issue is CritiqueResult['issues'][number] =>
@@ -622,7 +702,7 @@ export class CritiqueRepairStrategy extends BaseStrategy {
             issue !== null &&
             typeof (issue as { severity?: unknown }).severity === 'string'
         );
-        critique = { qualityScore, issues };
+        critique = { qualityScore, issues, measured };
       }
     } catch {
       log.debug({ phase: 'critique-parse' }, 'Failed to parse critique JSON, using defaults');
@@ -657,7 +737,7 @@ export class CritiqueRepairStrategy extends BaseStrategy {
       type: 'phase_start',
       summary: `Critique-Repair: target ${(qualityTarget * 100).toFixed(0)}%.`,
     });
-    yield this.progressChunk('Generating initial response...', 0, MAX_ITERATIONS + 1);
+    yield this.progressChunk('Generating initial response...', 0, MAX_ITERATIONS + 1, { key: 'Generating initial response...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Run full execute() for the critique loop (non-streaming iterations)
@@ -667,7 +747,11 @@ export class CritiqueRepairStrategy extends BaseStrategy {
     yield this.progressChunk(
       `${iterations} iteration(s) complete, score: ${((result.qualityScore ?? 0) * 100).toFixed(0)}%`,
       iterations,
-      MAX_ITERATIONS + 1
+      MAX_ITERATIONS + 1,
+      {
+        key: '{{count}} iteration(s) complete, score: {{score}}%',
+        params: { count: iterations, score: ((result.qualityScore ?? 0) * 100).toFixed(0) },
+      }
     );
     for (const c of await this.drainObserverChunks(context)) yield c;
 

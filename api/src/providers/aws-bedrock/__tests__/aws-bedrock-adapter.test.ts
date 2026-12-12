@@ -433,7 +433,7 @@ describe('mapStopReason', () => {
   });
 });
 
-// ═══ Prompt caching (LOTE AZ) ═════════════════════════════════════════
+// ═══ Prompt caching ═══════════════════════════════════════════════════
 //
 // Real per-model minimums sourced from AWS's own Bedrock docs (see
 // ADR-025) — these numbers are the external API contract, not arbitrary

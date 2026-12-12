@@ -35,6 +35,17 @@ import { Prisma } from '@/generated/prisma/index.js';
 import { logger } from '@/utils/logger';
 import { nanoid } from 'nanoid';
 import { normalizeOutboundResponse } from '@/utils/outbound-content-normalizer';
+import {
+  ModerationRejectedError,
+  chatResponseText,
+  screenInferenceInput,
+  screenInferenceOutput,
+} from '@/services/inference-moderation-gate';
+import {
+  keepPaidHoldAlive,
+  releasePaidHandOff,
+  settlePaidHandOff,
+} from '@/services/paid-route-admission';
 
 /**
  * Process a single thread run job
@@ -55,6 +66,7 @@ async function processThreadRun(
     temperature,
     topP,
     maxCompletionTokens,
+    billing,
   } = job.data;
 
   const log = logger.child({
@@ -67,16 +79,37 @@ async function processThreadRun(
   log.info('Processing thread run');
 
   const startedAt = new Date();
+  // The hold the route reserved is settled once the provider has run, and released
+  // on every path where it did not.
+  let billingSettled = false;
+  // A run can outlive the hold it was admitted with: keep the reservation alive
+  // while the engine is working.
+  const stopHoldRenewal = billing ? keepPaidHoldAlive(billing) : () => undefined;
 
   try {
-    // 1. Update run status to 'in_progress'
-    await prisma.threadRun.update({
-      where: { id: runId },
+    // 1. Claim the run. Only a run that is waiting to start (or whose previous
+    // attempt died mid-way) may execute. A job redelivered after the run finished,
+    // was cancelled, or is waiting for tool outputs must not run again: it would
+    // append a second assistant message and spend provider money twice.
+    const claimed = await prisma.threadRun.updateMany({
+      where: { id: runId, status: { in: ['queued', 'in_progress'] } },
       data: {
         status: 'in_progress',
         startedAt,
       },
     });
+    if (claimed.count === 0) {
+      const current = await prisma.threadRun.findUnique({ where: { id: runId } });
+      log.warn(
+        { status: current?.status },
+        'Thread run is not runnable (finished, cancelled or waiting for tool outputs); skipping'
+      );
+      // A no-op when the first delivery already settled this hold.
+      if (billing) await releasePaidHandOff(billing, 'thread_run_not_runnable');
+      billingSettled = true;
+      if (!current) throw new Error(`Run ${runId} not found`);
+      return formatThreadRun(current);
+    }
 
     // 2. Fetch assistant details, scoped to the run's organization so a run
     // can never execute another tenant's Assistant configuration.
@@ -163,6 +196,9 @@ async function processThreadRun(
       top_p: topP ?? assistant.topP ?? undefined,
       max_tokens: maxCompletionTokens ?? undefined,
       stream: false,
+      // The ceiling the client authorised at admission bounds the engine too,
+      // so a collective run stops opening rounds once it is reached.
+      ...(billing?.ceilingUsd !== undefined ? { max_cost: billing.ceilingUsd } : {}),
     };
 
     // Add tools if available
@@ -199,9 +235,46 @@ async function processThreadRun(
       'Executing chat request via orchestration engine'
     );
 
-    // 6. Execute via OrchestrationEngine
+    // 6. Moderation (R0-22): the assembled conversation (stored thread messages,
+    // assistant instructions, run overrides) is screened here, at the point it
+    // reaches the engine, whatever route created each piece.
+    const inputModeration = await screenInferenceInput({
+      organizationId,
+      requestId: runId,
+      route: 'threads',
+      messages: chatMessages,
+    });
+    if (inputModeration) throw new ModerationRejectedError(inputModeration);
+
+    // 7. Execute via OrchestrationEngine
     const result = await orchestrationEngine.execute(chatRequest, organizationId, userId);
     result.finalResponse = normalizeOutboundResponse(result.finalResponse);
+    const outputModeration = await screenInferenceOutput({
+      organizationId,
+      requestId: runId,
+      route: 'threads',
+      responseText: chatResponseText(result.finalResponse),
+    });
+    if (outputModeration) throw new ModerationRejectedError(outputModeration);
+
+    // Debit BEFORE any follow-up work: the provider calls are already paid for,
+    // whatever the database writes below do. The provenance cost is charged; the
+    // base tier on the real tokens applies when the engine priced nothing.
+    if (billing) {
+      const usage = result.finalResponse.usage;
+      await settlePaidHandOff(billing, {
+        costUsd: result.totalCost,
+        usage: usage
+          ? {
+              promptTokens: usage.prompt_tokens ?? 0,
+              completionTokens: usage.completion_tokens ?? 0,
+            }
+          : undefined,
+        model: result.finalResponse.model,
+        strategy: result.strategyUsed,
+      });
+      billingSettled = true;
+    }
 
     // 7. Extract response content
     const responseContent = result.finalResponse.choices[0]?.message?.content || '';
@@ -291,6 +364,9 @@ async function processThreadRun(
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
     log.error({ error: errorMessage }, 'Thread run failed');
+    if (billing && !billingSettled) {
+      await releasePaidHandOff(billing, 'thread_run_failed');
+    }
 
     // Update run status to 'failed'
     const failedAt = new Date();
@@ -307,6 +383,8 @@ async function processThreadRun(
     });
 
     return formatThreadRun(updatedRun);
+  } finally {
+    stopHoldRenewal();
   }
 }
 

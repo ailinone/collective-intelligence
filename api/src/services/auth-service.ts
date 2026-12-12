@@ -32,6 +32,29 @@ import { toInputJson } from '@/utils/json';
 import { organizationSettingsService } from '@/services/organization-settings-service';
 import { isUniqueConstraintError, getUniqueConstraintFields } from '@/utils/prisma-error-helpers';
 import { normalizeFederatedRole } from '@/services/auth-role-mapping';
+import {
+  classifyNonAccessFederatedToken,
+  extractClientScopedFederatedRoles,
+  federatedAudienceIncludes,
+  isExplicitFederatedAccessToken,
+  recordAsymmetricFederationToken,
+  recordSymmetricFederationToken,
+  type AsymmetricFederationOutcome,
+  type SymmetricFederationOutcome,
+} from '@/services/auth-federation-policy';
+import { getAuthAttemptGuard, normalizeAccountIdentifier } from '@/services/auth-attempt-guard';
+import {
+  consumeLegacyRefresh,
+  hashToken,
+  isTokenRevoked,
+  newSessionId,
+  revokeSession,
+  revokeTokenHash,
+  revokeUserTokensIssuedBefore,
+  RevocationStoreUnavailableError,
+  rotateRefresh,
+  startSession,
+} from '@/services/session-revocation-store';
 
 const SALT_ROUNDS = 12;
 const ACCESS_TOKEN_USE = 'access';
@@ -41,6 +64,26 @@ const REFRESH_TOKEN_USE = 'refresh';
 const EMAIL_CODE_EXPIRES_MS = 10 * 60 * 1000; // 10 minutes
 const EMAIL_CODE_COOLDOWN_MS = 60 * 1000; // 1 minute
 const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const EMAIL_CODE_INVALID_MESSAGE = 'Invalid or expired code';
+const EMAIL_CODE_LOCKED_MESSAGE =
+  'Invalid or expired code: too many failed attempts. Request a new code later.';
+// Ceiling on challenges issued per e-mail per hour (AUTH_EMAIL_CODE_MAX_CHALLENGES_PER_HOUR).
+const EMAIL_CODE_CHALLENGE_WINDOW_MS = 60 * 60 * 1000;
+
+function getEmailCodeMaxChallengesPerHour(): number {
+  const parsed = Number.parseInt(process.env.AUTH_EMAIL_CODE_MAX_CHALLENGES_PER_HOUR ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 10;
+}
+
+/**
+ * Legacy compatibility: accept an e-mail address in place of the challenge id
+ * on code login. Off by default; when enabled the e-mail is only resolved to
+ * its latest pending challenge and verified through the counted path.
+ */
+function isEmailCodeEmailIdentifierAllowed(): boolean {
+  return process.env.AUTH_EMAIL_CODE_ALLOW_EMAIL_IDENTIFIER === 'true';
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function isUuidLike(value: string): boolean {
@@ -86,6 +129,8 @@ export interface JWTPayload {
   roles: string[];
   token_use?: 'access' | 'refresh';
   jti?: string;
+  /** Session (refresh-token family) the token belongs to; absent on tokens issued before it existed. */
+  sid?: string;
   iat?: number;
   exp?: number;
   nbf?: number;
@@ -150,7 +195,12 @@ function extractStringArray(value: unknown): string[] {
     .filter((entry) => entry.length > 0);
 }
 
-function extractFederatedRoles(claims: Record<string, unknown>, audience: string): string[] {
+function extractFederatedRoles(claims: Record<string, unknown>, audiences: string[]): string[] {
+  const federation = config.security.federation;
+  if (federation.legacyRoleClaims !== true) {
+    return extractClientScopedFederatedRoles(claims, federation.roleClientId || 'ci-api');
+  }
+
   const roles = new Set<string>();
 
   for (const role of extractStringArray(claims.roles)) {
@@ -166,7 +216,7 @@ function extractFederatedRoles(claims: Record<string, unknown>, audience: string
 
   const resourceAccess = claims.resource_access;
   if (isRecord(resourceAccess)) {
-    const preferredClients = [audience, String(claims.azp ?? ''), 'account'].filter(
+    const preferredClients = [...audiences, String(claims.azp ?? ''), 'account'].filter(
       (value) => value.length > 0
     );
     for (const client of preferredClients) {
@@ -194,7 +244,7 @@ function extractFederatedRoles(claims: Record<string, unknown>, audience: string
 
 function parseFederatedTokenPayload(
   value: unknown,
-  audience: string
+  audiences: string[]
 ): FederatedTokenPayload | null {
   if (typeof value !== 'object' || value === null) {
     return null;
@@ -233,7 +283,7 @@ function parseFederatedTokenPayload(
     userId,
     organizationId,
     email: email.toLowerCase(),
-    roles: extractFederatedRoles(candidate, audience),
+    roles: extractFederatedRoles(candidate, audiences),
     token_use: tokenUseClaim ?? undefined,
     jti,
     iat,
@@ -277,7 +327,38 @@ function isJwtPayloadLike(value: unknown): value is JWTPayload {
     return false;
   }
 
+  if (candidate.sid !== undefined && typeof candidate.sid !== 'string') {
+    return false;
+  }
+
   return true;
+}
+
+/** exp - iat of a signed token, in seconds (at least 1). */
+function tokenLifetimeSeconds(token: string): number {
+  const decoded = jwt.decode(token);
+  if (isRecord(decoded) && typeof decoded.exp === 'number' && typeof decoded.iat === 'number') {
+    return Math.max(1, decoded.exp - decoded.iat);
+  }
+  return 30 * 24 * 60 * 60;
+}
+
+/** Seconds until a token expires (at least 1), for revocation entries that must outlive it. */
+function remainingLifetimeSeconds(token: string): number {
+  const decoded = jwt.decode(token);
+  if (isRecord(decoded) && typeof decoded.exp === 'number') {
+    return Math.max(1, decoded.exp - Math.floor(Date.now() / 1000));
+  }
+  return 24 * 60 * 60;
+}
+
+/**
+ * Refresh tokens issued before refresh-token families existed carry no `sid`. By default each is
+ * accepted once and then joins a new family; `AUTH_REFRESH_ACCEPT_LEGACY_TOKENS=false` refuses
+ * them (users sign in again).
+ */
+function acceptLegacyRefreshTokens(): boolean {
+  return process.env.AUTH_REFRESH_ACCEPT_LEGACY_TOKENS !== 'false';
 }
 
 function hasRequiredTemporalClaims(payload: JWTPayload): boolean {
@@ -339,8 +420,15 @@ export class AuthService {
 
   private getFederationJwtVerifyOptions(): VerifyOptions {
     return {
-      issuer: [config.security.federation.issuer],
-      audience: config.security.federation.audience,
+      // Accepts multiple issuers/audiences (AUTH_FEDERATION_ISSUERS/AUDIENCES)
+      // so dev-portal RP tokens verify alongside ci-minted exchanged tokens.
+      // Runtime (jsonwebtoken) accepts arrays; the @types tuple form is the
+      // declared shape, and config defaults guarantee at least one entry.
+      issuer: config.security.federation.issuers as [string, ...string[]],
+      audience: config.security.federation.audiences as [
+        string | RegExp,
+        ...(string | RegExp)[],
+      ],
       algorithms: config.security.federation.algorithms as Algorithm[],
       clockTolerance: config.security.federation.clockToleranceSeconds,
     };
@@ -481,7 +569,7 @@ export class AuthService {
 
   private verifyFederatedTokenWithSharedSecret(token: string): unknown | null {
     const federation = config.security.federation;
-    if (!federation.sharedSecret) {
+    if (federation.symmetricDisabled || !federation.sharedSecret) {
       return null;
     }
 
@@ -806,6 +894,20 @@ export class AuthService {
           };
         }
 
+        const issuedLastHour = await tx.authLoginChallenge.count({
+          where: {
+            email: normalizedEmail,
+            createdAt: { gt: new Date(now.getTime() - EMAIL_CODE_CHALLENGE_WINDOW_MS) },
+          },
+        });
+
+        if (issuedLastHour >= getEmailCodeMaxChallengesPerHour()) {
+          return {
+            kind: 'rate_limited' as const,
+            cooldownExpiresAt: new Date(now.getTime() + EMAIL_CODE_CHALLENGE_WINDOW_MS),
+          };
+        }
+
         const user = await tx.user.findUnique({
           where: { email: normalizedEmail },
         });
@@ -841,11 +943,14 @@ export class AuthService {
         };
       }
 
+      // The persisted challenge id is returned for unknown e-mails too, so the
+      // response shape does not reveal whether the account exists; that
+      // challenge can never yield a session (no user row to sign in).
       if (!createResult.userExists) {
         return {
           success: true,
           loginMode: 'email_code',
-          challengeId: `chlg_${nanoid(24)}`,
+          challengeId: createResult.challengeId,
           expiresAt,
           cooldownExpiresAt,
           message: 'If the email exists, a login code was sent.',
@@ -875,6 +980,7 @@ export class AuthService {
         challengeId: createResult.challengeId,
         expiresAt,
         cooldownExpiresAt,
+        message: 'If the email exists, a login code was sent.',
       };
     } catch (error) {
       this.log.error({ error, email }, 'Failed to request email code');
@@ -888,12 +994,17 @@ export class AuthService {
   }
 
   /**
-   * Verify email code and login
-   * Supports both email+code and challengeId+code
+   * Verify email code and login.
+   *
+   * The identifier must be the challenge id the server issued (a UUID). Every
+   * verification goes through the transactional, per-challenge attempt counter
+   * and the per-account lockout. An e-mail address in place of the challenge id
+   * is rejected unless AUTH_EMAIL_CODE_ALLOW_EMAIL_IDENTIFIER=true; even then it
+   * is only resolved to the latest pending challenge and verified through the
+   * same counted path.
    */
-  async verifyEmailCode(emailOrChallengeId: string, code: string): Promise<AuthResult> {
-    // Validate code format: must be 6 digits
-    if (!/^\d{6}$/.test(code)) {
+  async verifyEmailCode(challengeIdentifier: string, code: string): Promise<AuthResult> {
+    if (typeof code !== 'string' || !/^\d{6}$/.test(code)) {
       const authSettings = await this.resolveAuthSettings();
       return {
         success: false,
@@ -902,105 +1013,73 @@ export class AuthService {
       };
     }
 
-    // If it looks like an email, use email-based verification
-    if (emailOrChallengeId.includes('@')) {
-      return this.verifyEmailCodeByEmail(emailOrChallengeId, code);
+    const identifier = typeof challengeIdentifier === 'string' ? challengeIdentifier.trim() : '';
+
+    if (isUuidLike(identifier)) {
+      return this.verifyEmailCodeByChallengeId(identifier, code);
     }
 
-    // Otherwise, treat as challengeId
-    return this.verifyEmailCodeByChallengeId(emailOrChallengeId, code);
+    if (isEmailCodeEmailIdentifierAllowed() && identifier.includes('@')) {
+      const challengeId = await this.findLatestPendingChallengeId(identifier);
+      if (challengeId) {
+        return this.verifyEmailCodeByChallengeId(challengeId, code);
+      }
+      const lockState = await getAuthAttemptGuard().recordFailure(identifier);
+      return this.emailCodeFailure(lockState.locked ? 'locked' : 'invalid');
+    }
+
+    return this.emailCodeFailure('invalid');
+  }
+
+  private async findLatestPendingChallengeId(email: string): Promise<string | null> {
+    const challenge = await prisma.authLoginChallenge.findFirst({
+      where: {
+        email: normalizeAccountIdentifier(email),
+        status: 'pending',
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    return challenge?.id ?? null;
   }
 
   /**
-   * Verify email code by email address
+   * Uniform failure for the e-mail code factor: unknown challenge, wrong code,
+   * expired or used challenge, unknown user and a login mode that forbids the
+   * factor all produce the same response, so the endpoint does not reveal
+   * whether an account exists.
    */
-  private async verifyEmailCodeByEmail(email: string, code: string): Promise<AuthResult> {
-    try {
-      const normalizedEmail = email.trim().toLowerCase();
-      const user = await prisma.user.findUnique({
-        where: { email: normalizedEmail },
-      });
+  private async emailCodeFailure(kind: 'invalid' | 'locked'): Promise<AuthResult> {
+    const authSettings = await this.resolveAuthSettings();
+    return {
+      success: false,
+      loginMode: authSettings.mode,
+      error: kind === 'locked' ? EMAIL_CODE_LOCKED_MESSAGE : EMAIL_CODE_INVALID_MESSAGE,
+    };
+  }
 
-      if (!user) {
-        const authSettings = await this.resolveAuthSettings();
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Invalid email or code',
-        };
-      }
-
-      const challenges = await prisma.authLoginChallenge.findMany({
-        where: {
-          email: normalizedEmail,
-          status: 'pending',
-          expiresAt: { gt: new Date() },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 1,
-      });
-
-      if (challenges.length === 0) {
-        const authSettings = await this.resolveAuthSettings(user.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Invalid or expired code',
-        };
-      }
-
-      const challenge = challenges[0];
-      const isValidCode = await bcrypt.compare(code, challenge.codeHash);
-
-      if (!isValidCode) {
-        const authSettings = await this.resolveAuthSettings(user.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Invalid or expired code',
-        };
-      }
-
-      // Delete used challenge
-      await prisma.authLoginChallenge.delete({
-        where: { id: challenge.id },
-      });
-
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { lastLoginAt: new Date() },
-      });
-
-      const roles = await getUserRoles(user.id, user.organizationId);
-
-      const tokens = await this.generateTokens({
-        userId: user.id,
-        organizationId: user.organizationId,
-        email: user.email,
-        roles,
-      });
-
-      this.log.info({ userId: user.id, email: user.email }, 'User logged in with email code');
-
-      const authUser = {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        organizationId: user.organizationId,
-        roles,
-      };
-
-      const authSettings = await this.resolveAuthSettings(user.organizationId);
-      return this.buildSuccessResult(authUser, tokens, authSettings.mode);
-    } catch (error) {
-      this.log.error({ error, email }, 'Failed to verify email code');
-      const authSettings = await this.resolveAuthSettings();
-      return {
-        success: false,
-        loginMode: authSettings.mode,
-        error: 'Verification failed',
-      };
+  /**
+   * Whether the organization's login policy accepts the given factor.
+   * `sso` accepts neither password nor e-mail code; `email_code` accepts a
+   * password only when password fallback is allowed. Enforcement can be
+   * rolled back with AUTH_ENFORCE_ORG_LOGIN_MODE=false.
+   */
+  async isLoginFactorAllowed(
+    organizationId: string | undefined,
+    factor: 'password' | 'email_code'
+  ): Promise<boolean> {
+    if (process.env.AUTH_ENFORCE_ORG_LOGIN_MODE === 'false') {
+      return true;
     }
+    const settings = await this.resolveAuthSettings(organizationId);
+    if (settings.mode === 'sso') {
+      return false;
+    }
+    if (factor === 'password' && settings.mode === 'email_code') {
+      return settings.allowPasswordFallback;
+    }
+    return true;
   }
 
   /**
@@ -1010,6 +1089,7 @@ export class AuthService {
     challengeId: string,
     code: string
   ): Promise<AuthResult> {
+    const guard = getAuthAttemptGuard();
     try {
       const lockHash = computeAdvisoryLockHash(`email_challenge:${challengeId}`);
 
@@ -1021,9 +1101,13 @@ export class AuthService {
         });
 
         if (!challenge) {
-          return {
-            status: 'invalid_challenge' as const,
-          };
+          return { status: 'invalid' as const };
+        }
+
+        const accountEmail = normalizeAccountIdentifier(challenge.email);
+
+        if ((await guard.getLockState(accountEmail)).locked) {
+          return { status: 'locked' as const, accountEmail };
         }
 
         if (challenge.status === 'locked' || challenge.attemptCount >= EMAIL_CODE_MAX_ATTEMPTS) {
@@ -1035,25 +1119,11 @@ export class AuthService {
               })
               .catch(() => undefined);
           }
-
-          return {
-            status: 'locked' as const,
-            organizationId: challenge.organizationId || undefined,
-          };
+          return { status: 'locked' as const, accountEmail };
         }
 
-        if (challenge.expiresAt < new Date()) {
-          return {
-            status: 'expired' as const,
-            organizationId: challenge.organizationId || undefined,
-          };
-        }
-
-        if (challenge.status !== 'pending') {
-          return {
-            status: challenge.status === 'locked' ? ('locked' as const) : ('used' as const),
-            organizationId: challenge.organizationId || undefined,
-          };
+        if (challenge.expiresAt < new Date() || challenge.status !== 'pending') {
+          return { status: 'invalid' as const, accountEmail };
         }
 
         const isValidCode = await bcrypt.compare(code, challenge.codeHash);
@@ -1071,28 +1141,29 @@ export class AuthService {
           });
 
           return {
-            status: shouldLock ? ('locked' as const) : ('invalid_code' as const),
-            organizationId: challenge.organizationId || undefined,
+            status: 'wrong_code' as const,
+            accountEmail,
+            challengeLocked: shouldLock,
           };
         }
 
-        const normalizedChallengeEmail = challenge.email.trim().toLowerCase();
         const user = await tx.user.findUnique({
-          where: { email: normalizedChallengeEmail },
+          where: { email: accountEmail },
         });
 
-        if (!user) {
-          return {
-            status: 'user_not_found' as const,
-            organizationId: challenge.organizationId || undefined,
-          };
+        if (
+          !user ||
+          (challenge.organizationId && user.organizationId !== challenge.organizationId)
+        ) {
+          return { status: 'invalid' as const, accountEmail };
         }
 
-        if (challenge.organizationId && user.organizationId !== challenge.organizationId) {
-          return {
-            status: 'invalid_challenge' as const,
-            organizationId: challenge.organizationId || undefined,
-          };
+        if (!(await this.isLoginFactorAllowed(user.organizationId, 'email_code'))) {
+          await tx.authLoginChallenge.update({
+            where: { id: challengeId },
+            data: { status: 'used' },
+          });
+          return { status: 'invalid' as const, accountEmail };
         }
 
         await tx.authLoginChallenge.update({
@@ -1110,6 +1181,7 @@ export class AuthService {
 
         return {
           status: 'verified' as const,
+          accountEmail,
           user: {
             id: user.id,
             email: user.email,
@@ -1119,76 +1191,22 @@ export class AuthService {
         };
       });
 
-      if (verification.status === 'invalid_challenge') {
-        const authSettings = await this.resolveAuthSettings();
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Invalid challenge ID',
-        };
+      if (verification.status === 'wrong_code') {
+        const lockState = await guard.recordFailure(verification.accountEmail);
+        return this.emailCodeFailure(
+          lockState.locked || verification.challengeLocked ? 'locked' : 'invalid'
+        );
       }
 
       if (verification.status === 'locked') {
-        const authSettings = await this.resolveAuthSettings(verification.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Challenge locked due to too many attempts',
-        };
+        return this.emailCodeFailure('locked');
       }
 
-      if (verification.status === 'expired') {
-        const authSettings = await this.resolveAuthSettings(verification.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Challenge expired',
-        };
+      if (verification.status !== 'verified') {
+        return this.emailCodeFailure('invalid');
       }
 
-      if (verification.status === 'used') {
-        const authSettings = await this.resolveAuthSettings(verification.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Challenge already used',
-        };
-      }
-
-      if (verification.status === 'invalid_code') {
-        const authSettings = await this.resolveAuthSettings(verification.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Invalid code',
-        };
-      }
-
-      if (verification.status === 'user_not_found') {
-        const authSettings = await this.resolveAuthSettings(verification.organizationId);
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'User not found',
-        };
-      }
-
-      if (verification.status !== 'verified' || !verification.user) {
-        if (!verification.user) {
-          this.log.error(
-            { challengeId, status: verification.status },
-            'Email challenge verified without user payload'
-          );
-        }
-        const authSettings = await this.resolveAuthSettings(
-          'organizationId' in verification ? verification.organizationId : undefined
-        );
-        return {
-          success: false,
-          loginMode: authSettings.mode,
-          error: 'Verification failed',
-        };
-      }
+      await guard.recordSuccess(verification.accountEmail);
 
       const user = verification.user;
       const roles = await getUserRoles(user.id, user.organizationId);
@@ -1199,10 +1217,7 @@ export class AuthService {
         roles,
       });
 
-      this.log.info(
-        { userId: user.id, email: user.email },
-        'User logged in with email code via challengeId'
-      );
+      this.log.info({ userId: user.id }, 'User logged in with email code via challengeId');
 
       return this.buildSuccessResult(
         {
@@ -1302,10 +1317,12 @@ export class AuthService {
     }
 
     let decoded: unknown = null;
+    let validatedWithSharedSecret = false;
     try {
       decoded = await this.verifyFederatedTokenWithJwks(token);
       if (decoded === null && federation.allowSharedSecretFallback) {
         decoded = this.verifyFederatedTokenWithSharedSecret(token);
+        validatedWithSharedSecret = decoded !== null;
       }
       if (decoded === null) {
         return null;
@@ -1315,8 +1332,44 @@ export class AuthService {
       return null;
     }
 
-    const parsedPayload = parseFederatedTokenPayload(decoded, federation.audience);
+    // An ID token (or refresh/service token) is not an authorization to call this API, whichever
+    // key signed it.
+    const nonAccessKind = classifyNonAccessFederatedToken(decoded);
+    if (nonAccessKind !== null) {
+      this.log.debug({ kind: nonAccessKind }, 'Federated JWT rejected: not an access token');
+      if (validatedWithSharedSecret) {
+        this.recordSharedSecretFederation('rejected_token_kind', decoded);
+      } else {
+        this.recordJwksFederation('rejected_token_kind', decoded);
+      }
+      return null;
+    }
+
+    // The token type is never presumed for an asymmetrically signed token either: a token that does
+    // not say it is an access token (an ID token without `nonce`, a refresh token issued without a
+    // type) is not an authorization to call this API.
+    if (
+      !validatedWithSharedSecret &&
+      federation.requireExplicitTokenType !== false &&
+      !isExplicitFederatedAccessToken(decoded, this.readTokenHeaderTyp(token))
+    ) {
+      this.log.debug('Federated JWT rejected: token type not declared');
+      this.recordJwksFederation('rejected_untyped', decoded);
+      return null;
+    }
+
+    if (validatedWithSharedSecret) {
+      if (!federation.sharedSecretLegacyProvisioning) {
+        return this.resolveSharedSecretFederatedPrincipal(decoded);
+      }
+      this.recordSharedSecretFederation('accepted_legacy_provisioning', decoded);
+    }
+
+    const parsedPayload = parseFederatedTokenPayload(decoded, federation.audiences);
     if (!parsedPayload) {
+      if (!validatedWithSharedSecret) {
+        this.recordJwksFederation('rejected_claims', decoded);
+      }
       return null;
     }
 
@@ -1341,6 +1394,9 @@ export class AuthService {
       // WHY: Ensure federated identities are persisted locally so downstream
       // domain/services that rely on local User/Organization records remain compatible.
       await this.ensureFederatedPrincipal(payload);
+      if (!validatedWithSharedSecret) {
+        this.recordJwksFederation('accepted', decoded);
+      }
       return payload;
     } catch (error) {
       this.log.warn(
@@ -1353,6 +1409,114 @@ export class AuthService {
         'Federated JWT rejected during principal synchronization'
       );
       return null;
+    }
+  }
+
+  private recordJwksFederation(outcome: AsymmetricFederationOutcome, decoded: unknown): void {
+    recordAsymmetricFederationToken(
+      outcome,
+      isRecord(decoded) ? decoded.aud : undefined,
+      config.security.federation.audiences
+    );
+  }
+
+  private readTokenHeaderTyp(token: string): unknown {
+    const complete = jwt.decode(token, { complete: true });
+    return isRecord(complete) && isRecord(complete.header) ? complete.header.typ : undefined;
+  }
+
+  private recordSharedSecretFederation(
+    outcome: SymmetricFederationOutcome,
+    decoded: unknown
+  ): void {
+    recordSymmetricFederationToken(
+      outcome,
+      isRecord(decoded) ? decoded.aud : undefined,
+      config.security.federation.audiences
+    );
+  }
+
+  /**
+   * Identity resolution for a token whose signature verified with the shared secret.
+   *
+   * Every verifier of that secret can also mint tokens with it, so nothing in such a token is
+   * authoritative: it never creates a user or organization and never grants a role. It only
+   * identifies a principal that already exists and is active, and the roles returned are the ones
+   * stored in the database for that principal.
+   */
+  private async resolveSharedSecretFederatedPrincipal(
+    decoded: unknown
+  ): Promise<JWTPayload | null> {
+    const federation = config.security.federation;
+    const reject = (outcome: SymmetricFederationOutcome): null => {
+      this.log.debug({ outcome }, 'Shared-secret federated JWT rejected');
+      this.recordSharedSecretFederation(outcome, decoded);
+      return null;
+    };
+
+    if (!isRecord(decoded)) {
+      return reject('rejected_claims');
+    }
+
+    // The portal audience (and any other audience accepted for asymmetric tokens) is never valid
+    // for a token that the secret holder, rather than the issuer's private key, vouches for.
+    if (!federatedAudienceIncludes(decoded.aud, federation.audience)) {
+      return reject('rejected_audience');
+    }
+
+    // The token type is never presumed on this path.
+    if (decoded.token_use !== ACCESS_TOKEN_USE) {
+      return reject('rejected_token_kind');
+    }
+
+    const claims = parseFederatedTokenPayload(decoded, federation.audiences);
+    if (
+      !claims ||
+      !hasRequiredFederatedTemporalClaims(claims) ||
+      !isUuidLike(claims.userId) ||
+      !isUuidLike(claims.organizationId)
+    ) {
+      return reject('rejected_claims');
+    }
+
+    try {
+      const user = await prisma.user.findUnique({ where: { id: claims.userId } });
+      if (!user) {
+        return reject('rejected_unknown_user');
+      }
+      if (user.status !== 'active') {
+        return reject('rejected_inactive');
+      }
+      if (
+        user.organizationId !== claims.organizationId ||
+        user.email.toLowerCase() !== claims.email
+      ) {
+        return reject('rejected_identity_mismatch');
+      }
+
+      const org = await prisma.organization.findUnique({ where: { id: user.organizationId } });
+      if (!org || org.status !== 'active') {
+        return reject('rejected_inactive');
+      }
+
+      const roles = await getUserRoles(user.id, user.organizationId);
+      this.recordSharedSecretFederation('accepted', decoded);
+
+      return {
+        userId: user.id,
+        organizationId: user.organizationId,
+        email: user.email,
+        roles,
+        token_use: ACCESS_TOKEN_USE,
+        jti: claims.jti,
+        iat: claims.iat,
+        exp: claims.exp,
+        nbf: claims.nbf,
+      };
+    } catch (error) {
+      // Database errors MUST bubble up so middleware returns 500 (not 401), as for local tokens.
+      this.log.error({ error }, 'Failed to resolve shared-secret federated token against database');
+      throw error;
     }
   }
 
@@ -1699,12 +1863,15 @@ export class AuthService {
    * - notBefore: current time (prevents replay with future-dated tokens)
    * - jti: unique token id per token (enables per-token revocation and replay detection)
    */
-  async generateTokens(payload: {
-    userId: string;
-    organizationId: string;
-    email: string;
-    roles: string[];
-  }): Promise<{ accessToken: string; refreshToken: string; expiresIn: string }> {
+  async generateTokens(
+    payload: {
+      userId: string;
+      organizationId: string;
+      email: string;
+      roles: string[];
+    },
+    session?: { sid: string; refreshJti: string }
+  ): Promise<{ accessToken: string; refreshToken: string; expiresIn: string }> {
     const signingAlgorithm = config.security.jwtAlgorithms[0] as Algorithm;
     const baseSignOptions = {
       issuer: config.security.jwtIssuer,
@@ -1722,8 +1889,17 @@ export class AuthService {
       expiresIn: config.security.jwtRefreshExpiresIn,
     };
 
-    const accessPayload = { ...payload, jti: `at_${nanoid(24)}`, token_use: ACCESS_TOKEN_USE };
-    const refreshPayload = { ...payload, jti: `rt_${nanoid(24)}`, token_use: REFRESH_TOKEN_USE };
+    // Every login starts a session (refresh-token family); a refresh continues it. Both tokens
+    // carry its id, so logout and refresh-token reuse can revoke the whole family.
+    const sid = session?.sid ?? newSessionId();
+    const refreshJti = session?.refreshJti ?? `rt_${nanoid(24)}`;
+    const accessPayload = {
+      ...payload,
+      jti: `at_${nanoid(24)}`,
+      sid,
+      token_use: ACCESS_TOKEN_USE,
+    };
+    const refreshPayload = { ...payload, jti: refreshJti, sid, token_use: REFRESH_TOKEN_USE };
 
     const accessToken = jwt.sign(
       accessPayload,
@@ -1736,11 +1912,89 @@ export class AuthService {
       refreshTokenOptions as SignOptions
     );
 
+    if (!session) {
+      try {
+        await startSession({
+          sid,
+          userId: payload.userId,
+          refreshJti,
+          ttlSeconds: tokenLifetimeSeconds(refreshToken),
+        });
+      } catch (error) {
+        // Login still succeeds: the access token works, and the refresh token simply cannot be
+        // exchanged (its family is unknown), which fails closed.
+        this.log.error(
+          { error: error instanceof Error ? error.message : String(error), userId: payload.userId },
+          'Could not register the session; its refresh token will not be accepted'
+        );
+      }
+    }
+
     return {
       accessToken,
       refreshToken,
       expiresIn: config.security.jwtExpiresIn,
     };
+  }
+
+  /**
+   * End a session: the presented access token, every token of its session (refresh family) and,
+   * when given, the refresh token's family. Returns false when the revocation store is down, so the
+   * caller can report that the logout did not take effect.
+   */
+  async logout(accessToken: string, refreshToken?: string | null): Promise<boolean> {
+    const refreshTtl = this.refreshLifetimeSeconds();
+    const sessions = new Set<string>();
+    const legacyRefreshJtis: Array<{ jti: string; ttl: number }> = [];
+
+    const access = jwt.decode(accessToken);
+    if (isRecord(access) && typeof access.sid === 'string') {
+      sessions.add(access.sid);
+    }
+
+    if (refreshToken) {
+      try {
+        const decoded = jwt.verify(
+          refreshToken,
+          config.security.jwtSecret,
+          this.getLocalJwtVerifyOptions()
+        );
+        if (isJwtPayloadLike(decoded) && decoded.token_use === REFRESH_TOKEN_USE) {
+          if (decoded.sid) {
+            sessions.add(decoded.sid);
+          } else if (decoded.jti) {
+            legacyRefreshJtis.push({ jti: decoded.jti, ttl: tokenLifetimeSeconds(refreshToken) });
+          }
+        }
+      } catch {
+        // An invalid refresh token cannot be used anyway; the access token is still revoked.
+      }
+    }
+
+    try {
+      await revokeTokenHash(hashToken(accessToken), remainingLifetimeSeconds(accessToken));
+      for (const sid of sessions) {
+        await revokeSession(sid, refreshTtl);
+      }
+      for (const { jti, ttl } of legacyRefreshJtis) {
+        await consumeLegacyRefresh(jti, ttl);
+      }
+      return true;
+    } catch (error) {
+      this.log.error(
+        { error: error instanceof Error ? error.message : String(error) },
+        'Logout could not reach the revocation store'
+      );
+      return false;
+    }
+  }
+
+  /** Lifetime of a refresh token issued now, in seconds (from JWT_REFRESH_EXPIRES_IN). */
+  private refreshLifetimeSeconds(): number {
+    const probe = jwt.sign({ p: 1 }, 'lifetime-probe', {
+      expiresIn: config.security.jwtRefreshExpiresIn,
+    } as SignOptions);
+    return tokenLifetimeSeconds(probe);
   }
 
   /**
@@ -1842,13 +2096,23 @@ export class AuthService {
         return invalidToken();
       }
 
+      // Rotation: each refresh token is single-use. Presenting one that was already exchanged is
+      // a replay (a stolen copy or a stolen original), so the whole session is revoked.
+      const session = await this.rotateRefreshSession(payload, refreshToken);
+      if (!session) {
+        return invalidToken();
+      }
+
       const roles = await getUserRoles(user.id, user.organizationId);
-      const tokens = await this.generateTokens({
-        userId: user.id,
-        organizationId: user.organizationId,
-        email: user.email,
-        roles,
-      });
+      const tokens = await this.generateTokens(
+        {
+          userId: user.id,
+          organizationId: user.organizationId,
+          email: user.email,
+          roles,
+        },
+        session
+      );
 
       const authSettings = await this.resolveAuthSettings(user.organizationId);
       const authUser = {
@@ -1863,6 +2127,80 @@ export class AuthService {
     } catch (error) {
       this.log.debug({ error }, 'Refresh token verification failed');
       return invalidToken();
+    }
+  }
+
+  /**
+   * Advance the refresh-token family of `payload`, or refuse. Returns the session the new pair
+   * belongs to, or null when the refresh token must not be exchanged (reused, revoked, unknown,
+   * issued before a password change, or the store is unreachable: fail closed).
+   */
+  private async rotateRefreshSession(
+    payload: JWTPayload,
+    refreshToken: string
+  ): Promise<{ sid: string; refreshJti: string } | null> {
+    const nextJti = `rt_${nanoid(24)}`;
+    try {
+      if (
+        await isTokenRevoked({
+          token: refreshToken,
+          jti: payload.jti,
+          sid: payload.sid,
+          userId: payload.userId,
+          issuedAt: payload.iat,
+        })
+      ) {
+        return null;
+      }
+
+      if (payload.sid) {
+        if (!payload.jti) {
+          return null;
+        }
+        const outcome = await rotateRefresh({
+          sid: payload.sid,
+          presentedJti: payload.jti,
+          nextJti,
+          ttlSeconds: this.refreshLifetimeSeconds(),
+        });
+        if (outcome === 'reused') {
+          this.log.warn(
+            { userId: payload.userId, sid: payload.sid },
+            'Refresh token reuse detected; session revoked'
+          );
+          await recordSecurityEvent({
+            eventType: 'auth.refresh_token.reuse',
+            severity: 'warning',
+            message: 'A refresh token was presented after it had been exchanged; session revoked',
+            userId: payload.userId,
+            organizationId: payload.organizationId,
+            metadata: { sid: payload.sid },
+          }).catch(() => undefined);
+        }
+        return outcome === 'rotated' ? { sid: payload.sid, refreshJti: nextJti } : null;
+      }
+
+      // Issued before sessions existed: single use, then it joins a new session.
+      if (!acceptLegacyRefreshTokens() || !payload.jti) {
+        return null;
+      }
+      if (!(await consumeLegacyRefresh(payload.jti, tokenLifetimeSeconds(refreshToken)))) {
+        return null;
+      }
+      const sid = newSessionId();
+      await startSession({
+        sid,
+        userId: payload.userId,
+        refreshJti: nextJti,
+        ttlSeconds: this.refreshLifetimeSeconds(),
+      });
+      return { sid, refreshJti: nextJti };
+    } catch (error) {
+      if (error instanceof RevocationStoreUnavailableError) {
+        this.log.warn({ error: error.message }, 'Refresh refused: revocation store unavailable');
+        return null;
+      }
+      throw error;
     }
   }
 
@@ -1934,6 +2272,20 @@ export class AuthService {
         where: { id: userId },
         data: { passwordHash: newPasswordHash },
       });
+
+      // A password change ends every session issued before it (including a stolen one).
+      try {
+        await revokeUserTokensIssuedBefore(
+          user.id,
+          Math.floor(Date.now() / 1000),
+          this.refreshLifetimeSeconds()
+        );
+      } catch (error) {
+        this.log.error(
+          { error: error instanceof Error ? error.message : String(error), userId: user.id },
+          'Password changed but existing sessions could not be revoked (revocation store down)'
+        );
+      }
 
       await recordSecurityEvent({
         eventType: 'password_changed',

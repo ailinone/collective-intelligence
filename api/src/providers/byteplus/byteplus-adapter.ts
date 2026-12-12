@@ -175,6 +175,14 @@
  */
 
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
+import {
+  readPaidJobControl,
+  resolvePaidPollWindow,
+  throwIfCancelled,
+  waitUnlessCancelled,
+  type PaidJobControl,
+} from '@/utils/paid-job-poll';
 import { resolveReasoningEffort } from '@/utils/reasoning-effort';
 import {
   ProviderAdapter,
@@ -211,6 +219,7 @@ import type {
   VisionRequest,
   VisionResponse,
 } from '@/types/model-client';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 export const BYTEPLUS_DEFAULT_BASE_URL = 'https://ark.ap-southeast.bytepluses.com/api/v3';
 
@@ -644,10 +653,13 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
    * `POST /chat/completions` — OpenAI-shaped, with ModelArk's non-OpenAI
    * defaults corrected. See {@link buildChatBody} for each override and why.
    */
-  async chatCompletion(request: ChatRequest): Promise<ChatResponse> {
+  async chatCompletion(
+    request: ChatRequest,
+    options?: { signal?: AbortSignal }
+  ): Promise<ChatResponse> {
     const body = this.buildChatBody(request, false);
     const payload = await this.withRetry(
-      () => this.sendChatBody(body, 'chat completion'),
+      () => this.sendChatBody(body, 'chat completion', options?.signal),
       'chat completion'
     );
     return this.toChatResponse(payload, String(body.model));
@@ -672,12 +684,14 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
    */
   private async sendChatBody(
     body: Record<string, unknown>,
-    context: string
+    context: string,
+    signal?: AbortSignal
   ): Promise<ArkChatCompletion> {
     try {
       return await this.request<ArkChatCompletion>('/chat/completions', {
         method: 'POST',
         body,
+        signal,
       });
     } catch (error) {
       if (!this.isToolDiscriminatorError(error, body)) throw error;
@@ -690,6 +704,7 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
       const payload = await this.request<ArkChatCompletion>('/chat/completions', {
         method: 'POST',
         body: flipped,
+        signal,
       });
       this.toolDiscriminatorFlipped = true;
       this.blog.info(
@@ -705,7 +720,10 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
     if (this.toolDiscriminatorFlipped) return false;
     if (!Array.isArray(body.tools) || body.tools.length === 0) return false;
     if (!(error instanceof ArkHttpError) || error.status !== 400) return false;
-    return /tool_choice|tools|\btype\b/i.test(error.message);
+    // The message must blame the tools themselves. A bare "type" also appears in
+    // errors about an image type or a content type, which a different tool schema
+    // cannot fix.
+    return /tool_choice|\btools?\b/i.test(error.message);
   }
 
   private flipToolDiscriminators(body: Record<string, unknown>): Record<string, unknown> {
@@ -733,7 +751,10 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
    * silently breaks multi-turn reasoning continuity, because
    * `encrypted_content` is what a follow-up turn must echo back.
    */
-  async *chatCompletionStream(request: ChatRequest): AsyncGenerator<ChatResponse, void, unknown> {
+  async *chatCompletionStream(
+    request: ChatRequest,
+    options?: { signal?: AbortSignal }
+  ): AsyncGenerator<ChatResponse, void, unknown> {
     const body = this.buildChatBody(request, true);
     const model = String(body.model);
 
@@ -741,7 +762,9 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
       method: 'POST',
       headers: this.buildHeaders(true),
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.streamTimeoutMs()),
+      // The caller's signal (a strategy that stops waiting, a client that left)
+      // ends the upstream request too, not only the wall clock.
+      signal: this.withCallerSignal(AbortSignal.timeout(this.streamTimeoutMs()), options?.signal),
     });
 
     if (!response.ok || !response.body) {
@@ -817,8 +840,8 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
    *    `thinking: disabled` (see {@link reasoningEffortForDisabledThinking}).
    *    Otherwise, with thinking enabled, `metadata.reasoning_effort` (the
    *    BytePlus-only fine-grained tiers) wins when set and valid; else the
-   *    canonical cross-provider `resolveReasoningEffort()` (LOTE AZ,
-   *    `@/utils/reasoning-effort`) result is forwarded — so a caller using
+   *    canonical cross-provider `resolveReasoningEffort()`
+   *    (`@/utils/reasoning-effort`) result is forwarded — so a caller using
    *    the same `reasoning_effort` field every other provider adapter reads
    *    (previously silently dropped here, see `metadata`-only history) now
    *    actually reaches ModelArk too.
@@ -862,7 +885,7 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
       // canonical field below, since it is the MORE specific request.
       body.reasoning_effort = request.metadata?.reasoning_effort;
     } else if (resolvedReasoning.effort) {
-      // Canonical cross-provider field (`low|medium|high`, LOTE AZ). Every
+      // Canonical cross-provider field (`low|medium|high`). Every
       // canonical value is also a valid ModelArk value (see REASONING_EFFORTS
       // doc comment), so this forwards verbatim with no translation needed.
       body.reasoning_effort = resolvedReasoning.effort;
@@ -949,8 +972,8 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
 
   /**
    * Reasoning is opt-in here (upstream default is ON — see buildChatBody).
-   * Goes through the canonical `resolveReasoningEffort()` (LOTE AZ,
-   * `@/utils/reasoning-effort`) rather than reading `request.thinking_budget`
+   * Goes through the canonical `resolveReasoningEffort()`
+   * (`@/utils/reasoning-effort`) rather than reading `request.thinking_budget`
    * directly, so a caller that only set `reasoning_effort` (no explicit
    * numeric budget) or bare `ailin_constraints.enable_reasoning` also opts in
    * — previously only an explicit positive `thinking_budget` did, silently
@@ -1662,12 +1685,9 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
       return { image: Buffer.from(first.b64_json, 'base64'), format, raw: payload };
     }
     if (first.url) {
-      const res = await fetch(first.url, { signal: AbortSignal.timeout(60_000) });
-      if (!res.ok) {
-        throw new Error(`byteplus: failed to download generated image (HTTP ${res.status})`);
-      }
+      const { body: downloaded } = await downloadProviderAsset(first.url, 'image');
       return {
-        image: Buffer.from(await res.arrayBuffer()),
+        image: downloaded,
         format,
         raw: payload,
       };
@@ -1737,7 +1757,8 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
       modelId,
       this.buildVideoBody(modelId, request),
       'video generation',
-      orchestrationDeadlineAt
+      orchestrationDeadlineAt,
+      readPaidJobControl(request.options)
     );
     const taskId = String(task.id ?? '');
 
@@ -1773,8 +1794,10 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
     modelId: string,
     body: Record<string, unknown>,
     context: string,
-    orchestrationDeadlineAt?: number
+    orchestrationDeadlineAt?: number,
+    control: PaidJobControl = {}
   ): Promise<ArkVideoTask> {
+    throwIfCancelled(control.signal, `byteplus: ${context}`);
     const submission = await this.request<{ id?: string }>('/contents/generations/tasks', {
       method: 'POST',
       body,
@@ -1783,29 +1806,37 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
     if (!taskId) {
       throw new Error(`byteplus: ${context} submit returned no task id`);
     }
+    markPaidSubmitAccepted();
     this.blog.info({ taskId, model: modelId, context }, 'byteplus: generation task submitted');
 
     const poll = videoPollConfig();
-    const ownDeadline = Date.now() + poll.timeoutMs;
     // Bug 2 fix (2026-09-08) — see videoGenerate's doc: bound this task's own
     // poll budget by the cross-provider fallback search's overall deadline
     // when the caller supplied one, so a slow-failing candidate can't run
-    // past it and starve the rest of the candidate pool.
-    const cutShortByOrchestration =
-      typeof orchestrationDeadlineAt === 'number' && orchestrationDeadlineAt < ownDeadline;
-    const deadline = cutShortByOrchestration ? orchestrationDeadlineAt : ownDeadline;
+    // past it and starve the rest of the candidate pool. An asynchronous job
+    // keeps the task it already paid for until its own deadline instead.
+    const window = resolvePaidPollWindow({
+      ownDeadline: Date.now() + poll.timeoutMs,
+      orchestrationDeadlineAt,
+      paidJobDeadlineAt: control.paidJobDeadlineAt,
+    });
+    const cutShortByOrchestration = window.bound === 'search_deadline';
+    const deadline = window.deadline;
+    const pollContext = `byteplus: ${context} task ${taskId}`;
     let interval = poll.initialMs;
 
     for (;;) {
       if (Date.now() >= deadline) {
         const budgetNote = cutShortByOrchestration
           ? `cut short by the overall fallback search deadline (own poll budget is ${poll.timeoutMs}ms)`
-          : `${poll.timeoutMs}ms poll budget (4K/1080p jobs queue at concurrency 1 — raise BYTEPLUS_VIDEO_POLL_TIMEOUT_MS if this recurs)`;
+          : window.bound === 'paid_job_deadline'
+            ? 'paid job deadline'
+            : `${poll.timeoutMs}ms poll budget (4K/1080p jobs queue at concurrency 1 — raise BYTEPLUS_VIDEO_POLL_TIMEOUT_MS if this recurs)`;
         throw new Error(
           `byteplus: ${context} task ${taskId} did not reach a terminal status, ${budgetNote}`
         );
       }
-      await this.sleep(interval);
+      await waitUnlessCancelled(this.sleep(interval), control.signal, pollContext);
       interval = Math.min(Math.round(interval * 1.5), poll.maxMs);
 
       const task = await this.request<ArkVideoTask>(
@@ -2331,16 +2362,21 @@ export class BytePlusModelArkAdapter extends ProviderAdapter {
     return Math.max(this.config.timeout ?? 60_000, 1_800_000);
   }
 
+  /** The wall-clock signal, ended earlier by the caller's own signal when there is one. */
+  private withCallerSignal(clock: AbortSignal, caller?: AbortSignal): AbortSignal {
+    return caller ? AbortSignal.any([clock, caller]) : clock;
+  }
+
   private async request<T>(
     path: string,
-    init: { method: string; body?: unknown }
+    init: { method: string; body?: unknown; signal?: AbortSignal }
   ): Promise<T> {
     const hasBody = init.body !== undefined;
     const response = await fetch(`${this.baseUrl}${path}`, {
       method: init.method,
       headers: this.buildHeaders(hasBody),
       body: hasBody ? JSON.stringify(init.body) : undefined,
-      signal: AbortSignal.timeout(this.config.timeout ?? 60_000),
+      signal: this.withCallerSignal(AbortSignal.timeout(this.config.timeout ?? 60_000), init.signal),
     });
 
     const text = await response.text();

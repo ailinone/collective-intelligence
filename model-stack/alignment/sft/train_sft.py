@@ -40,76 +40,29 @@ from trl import SFTConfig, SFTTrainer
 
 # 2026-10-18 datasets ships no py.typed and the repo's datasets/ data directory
 # shadows the installed package for mypy, so the imports below resolve to Any.
+from alignment.chat_format import (
+    CHAT_TEMPLATE,
+    SFT_PRETOKENIZED_ARGS,
+    AssistantOnlyCollator,
+    prepare_supervised_dataset,
+    to_messages,
+)
 from datasets import DatasetDict, load_dataset, load_from_disk  # type: ignore[attr-defined]
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 
-# ── Chat template ────────────────────────────────────────────
-CHAT_TEMPLATE = (
-    "{% for message in messages %}"
-    "{% if message['role'] == 'system' %}"
-    "<|system|>\n{{ message['content'] }}\n"
-    "{% elif message['role'] == 'user' %}"
-    "<|user|>\n{{ message['content'] }}\n"
-    "{% elif message['role'] == 'assistant' %}"
-    "<|assistant|>\n{{ message['content'] }}\n"
-    "{% endif %}"
-    "{% endfor %}"
-    "{% if add_generation_prompt %}<|assistant|>\n{% endif %}"
-)
-
-
 # ── Data formatting ──────────────────────────────────────────
-def format_alpaca(example: dict[str, Any]) -> str:
-    """Format Alpaca-style instruction data into a chat string."""
-    instruction = example.get("instruction", "")
-    input_text = example.get("input", "")
-    output_text = example.get("output", "")
-
-    prompt = f"{instruction}\n\nInput:\n{input_text}" if input_text else instruction
-
-    return f"<|user|>\n{prompt}\n<|assistant|>\n{output_text}\n"
-
-
-def format_sharegpt(example: dict[str, Any]) -> str:
-    """Format ShareGPT-style multi-turn conversations."""
-    conversations = example.get("conversations", [])
-    text_parts = []
-    for turn in conversations:
-        role = turn.get("from", turn.get("role", ""))
-        content = turn.get("value", turn.get("content", ""))
-        if role in ("human", "user"):
-            text_parts.append(f"<|user|>\n{content}\n")
-        elif role in ("gpt", "assistant"):
-            text_parts.append(f"<|assistant|>\n{content}\n")
-        elif role == "system":
-            text_parts.append(f"<|system|>\n{content}\n")
-    return "".join(text_parts)
-
-
-def format_messages(example: dict[str, Any]) -> str:
-    """Format OpenAI messages-style data."""
-    messages = example.get("messages", [])
-    text_parts = []
-    for msg in messages:
-        role = msg.get("role", "")
-        content = msg.get("content", "")
-        text_parts.append(f"<|{role}|>\n{content}\n")
-    return "".join(text_parts)
-
-
-FORMAT_FNS = {
-    "alpaca": format_alpaca,
-    "sharegpt": format_sharegpt,
-    "messages": format_messages,
-}
+# The chat format and the label mask live in alignment/chat_format.py: one template for training,
+# serving and evals, and the loss only on assistant tokens.
+DATASET_FORMATS = ("alpaca", "sharegpt", "messages")
 
 
 # ── Dataset loading ──────────────────────────────────────────
-def load_sft_dataset(cfg: dict[str, Any]) -> DatasetDict:
-    """Load and split dataset for SFT training."""
+def load_sft_dataset(cfg: dict[str, Any], tokenizer: Any) -> DatasetDict:
+    """Load, tokenize with assistant-only labels, and split the SFT dataset."""
     data_cfg = cfg["data"]
     dataset_path = data_cfg["dataset_path"]
     eval_split = data_cfg.get("eval_split", 0.05)
@@ -133,20 +86,16 @@ def load_sft_dataset(cfg: dict[str, Any]) -> DatasetDict:
         logger.info("Loading dataset from HuggingFace hub: %s", dataset_path)
         dataset = load_dataset(dataset_path, split="train")
 
-    # Apply formatting
+    # Messages, then tokens with labels == -100 outside the assistant replies.
     fmt = data_cfg.get("dataset_format", "alpaca")
-    format_fn = FORMAT_FNS.get(fmt)
-    if format_fn is None:
-        raise ValueError(f"Unknown dataset format: {fmt}. Choose from {list(FORMAT_FNS.keys())}")
-
-    def apply_format(example: dict[str, Any]) -> dict[str, Any]:
-        example["text"] = format_fn(example)
-        return example
-
-    dataset = dataset.map(
-        apply_format,
+    if fmt not in DATASET_FORMATS:
+        raise ValueError(f"Unknown dataset format: {fmt}. Choose from {list(DATASET_FORMATS)}")
+    dataset = prepare_supervised_dataset(
+        dataset,
+        tokenizer,
+        max_length=int(data_cfg.get("max_length", 4096)),
+        to_messages_fn=lambda example: to_messages(example, fmt),
         num_proc=data_cfg.get("preprocessing_num_workers", 4),
-        desc=f"Formatting ({fmt})",
     )
 
     # Train/eval split
@@ -175,12 +124,12 @@ def load_model_and_tokenizer(cfg: dict[str, Any]) -> tuple[Any, Any]:
         base_model,
         torch_dtype=torch_dtype,
         attn_implementation=attn_impl,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model),
     )
 
     tokenizer = AutoTokenizer.from_pretrained(
         tokenizer_path,
-        trust_remote_code=True,
+        **hub_load_kwargs(tokenizer_path),
         padding_side="right",
     )
 
@@ -189,7 +138,8 @@ def load_model_and_tokenizer(cfg: dict[str, Any]) -> tuple[Any, Any]:
         tokenizer.pad_token = tokenizer.eos_token
         model.config.pad_token_id = tokenizer.eos_token_id
 
-    # Set chat template
+    # A base without a chat template gets the stack's; a base with one keeps its native template,
+    # which is the one vLLM applies when it serves the model.
     if tokenizer.chat_template is None:
         tokenizer.chat_template = CHAT_TEMPLATE
 
@@ -259,7 +209,7 @@ def main(config: str, no_lora: bool, resume_from: str | None) -> None:
 
     # Load dataset
     logger.info("Loading dataset...")
-    dataset = load_sft_dataset(cfg)
+    dataset = load_sft_dataset(cfg, tokenizer)
     logger.info(
         "Train: %d examples, Eval: %d examples", len(dataset["train"]), len(dataset["test"])
     )
@@ -287,10 +237,9 @@ def main(config: str, no_lora: bool, resume_from: str | None) -> None:
         tf32=train_cfg.get("tf32", True),
         dataloader_num_workers=train_cfg.get("dataloader_num_workers", 4),
         optim=train_cfg.get("optim", "adamw_torch"),
-        # SFT-specific
-        max_seq_length=cfg["data"].get("max_length", 4096),
-        packing=cfg["data"].get("packing", True),
-        dataset_text_field="text",
+        # SFT-specific: pre-masked examples, no re-tokenization and no packing
+        max_length=cfg["data"].get("max_length", 4096),
+        **SFT_PRETOKENIZED_ARGS,
         # Checkpointing
         save_strategy=ckpt_cfg.get("save_strategy", "steps"),
         save_steps=ckpt_cfg.get("save_steps", 200),
@@ -307,7 +256,6 @@ def main(config: str, no_lora: bool, resume_from: str | None) -> None:
         # Misc
         seed=cfg.get("seed", 42),
         gradient_checkpointing=True,
-        remove_unused_columns=False,
     )
 
     # W&B config
@@ -324,6 +272,7 @@ def main(config: str, no_lora: bool, resume_from: str | None) -> None:
         train_dataset=dataset["train"],
         eval_dataset=dataset["test"],
         processing_class=tokenizer,
+        data_collator=AssistantOnlyCollator(tokenizer.pad_token_id),
     )
 
     # Train

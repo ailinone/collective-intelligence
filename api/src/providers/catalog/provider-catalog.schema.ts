@@ -23,7 +23,7 @@
  *   if (!result.success) { ... throw with diagnostic ... }
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 
 // ─── Enums (mirror provider-catalog.types.ts exactly) ───────────────────────
 
@@ -169,9 +169,9 @@ export const ProviderSupportsSchema = z
   })
   .strict();
 
-// ─── Video capability attributes (LOTE AS, 2026-09-06) ──────────────────────
+// ─── Video capability attributes (added 2026-09-06) ──────────────────────
 
-// ─── Capability attribute source tier (LOTE AZ, 2026-09-23) ─────────────────
+// ─── Capability attribute source tier (added 2026-09-23) ─────────────────
 
 const CapabilityAttributeSourceSchema = z.enum(['schema', 'probed', 'llm_draft', 'human']);
 
@@ -293,6 +293,9 @@ export const ProviderCatalogEntrySchema = z
     authHeaderName: z.string().min(1).max(80).optional(),
     extraHeaders: z.record(z.string(), z.string()).optional(),
     videoRequestStyle: z.enum(['flat', 'payload-wrap']).optional(),
+    /** Usage reporting on streamed chat completions (hub adapter). See
+     *  `ProviderStreamUsageMode` in types.ts and Rule 7 below. */
+    streamUsage: z.enum(['include_usage', 'native', 'unsupported']).optional(),
 
     // Env config
     apiKeyEnvVar: envVarString,
@@ -306,7 +309,7 @@ export const ProviderCatalogEntrySchema = z
     extraEnvVars: z.record(envVarString, z.string().min(1).max(200)).optional(),
     apiKeyOptional: z.boolean().optional(),
     /**
-     * GAP-A11 (LOTE AM, 2026-09-05): generic `{placeholder}` substitution for
+     * GAP-A11 (2026-09-05): generic `{placeholder}` substitution for
      * `baseUrl`. Maps a placeholder name (as it appears literally in
      * `baseUrl`, e.g. `product_id` for `.../ai/{product_id}/openai/v1`) to
      * the env var that supplies its value at runtime. Purely ADDITIVE to the
@@ -343,7 +346,7 @@ export const ProviderCatalogEntrySchema = z
 
     // Discovery tuning
     modelDenylist: z.array(z.string().min(1).max(200)).max(100).optional(),
-    /** LOTE AJ (2026-09-03, SOTA §16): declared when a provider has NO
+    /** Added 2026-09-03 (SOTA §16): declared when a provider has NO
      *  machine-readable model listing upstream and the row deliberately
      *  ships ZERO model inventory (execution-capable, discovery honestly
      *  unavailable). The only sanctioned alternative to pinnedFallback for
@@ -411,7 +414,7 @@ export const ProviderCatalogEntrySchema = z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'lastReviewedAt must be ISO date (YYYY-MM-DD)')
       .optional(),
-    /** GAP-A10 (LOTE AM, 2026-09-05): audit/traceability metadata only — see
+    /** GAP-A10 (2026-09-05): audit/traceability metadata only — see
      *  `deriveFromCatalogEntry()` in types.ts. Resolution already happened at
      *  catalog-authoring time; this field does not drive any runtime
      *  behavior. The collection-level refine below checks it references a
@@ -508,7 +511,7 @@ export const ProviderCatalogEntrySchema = z
       // Rule 5: execution-only mode requires either pinnedFallback (preferred,
       // Phase 4d schema) OR legacy staticModels (deprecated; migration in
       // progress) OR an explicit discoveryStatus='unavailable-upstream'
-      // declaration (LOTE AJ 2026-09-03, SOTA §16): the provider exposes no
+      // declaration (added 2026-09-03, SOTA §16): the provider exposes no
       // machine-readable model listing, the row ships ZERO inventory, and
       // models enter only via operator-validated or execution-observed
       // discovery. Fabricating a pinned list to satisfy this rule is worse
@@ -532,7 +535,7 @@ export const ProviderCatalogEntrySchema = z
   )
   .refine(
     (entry) => {
-      // Rule 6 (GAP-A11, LOTE AM 2026-09-05): every baseUrlTemplateVars key
+      // Rule 6 (GAP-A11, 2026-09-05): every baseUrlTemplateVars key
       // must appear literally as `{key}` in baseUrl — otherwise the
       // declaration does nothing (silently) and looks like it should.
       if (!entry.baseUrlTemplateVars) return true;
@@ -544,6 +547,21 @@ export const ProviderCatalogEntrySchema = z
       message:
         'every baseUrlTemplateVars key must appear as `{key}` in baseUrl — an unused placeholder declaration silently resolves nothing',
       path: ['baseUrlTemplateVars'],
+    }
+  )
+  .refine(
+    (entry) => {
+      // Rule 7 (2026-11-06, audit P0 billing): `streamUsage` describes how a
+      // provider reports usage on STREAMED chat completions, so it is only
+      // meaningful on rows that stream chat at all. A value on a
+      // non-streaming or non-chat row is a copy-paste error, not a policy.
+      if (entry.streamUsage === undefined) return true;
+      return entry.supports?.chat === true && entry.supports?.streaming === true;
+    },
+    {
+      message:
+        'streamUsage requires supports.chat and supports.streaming: it only describes streamed chat completions',
+      path: ['streamUsage'],
     }
   );
 
@@ -564,7 +582,7 @@ export const ProviderCatalogSchema = z
   )
   .refine(
     (entries) => {
-      // GAP-A10 (LOTE AM 2026-09-05): `basedOn` is authoring-time-only
+      // GAP-A10 (2026-09-05): `basedOn` is authoring-time-only
       // metadata (see deriveFromCatalogEntry in types.ts), but a stale value
       // — e.g. the parent row was renamed/removed after this row was derived
       // from it — is worth catching at boot rather than silently pointing at

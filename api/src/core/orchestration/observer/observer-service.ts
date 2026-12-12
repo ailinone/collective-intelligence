@@ -52,11 +52,17 @@
  */
 
 import { logger } from '@/utils/logger';
+import { brandingConfig } from '@/config';
 import type { ObserverEvent, ObserverNarration, ChatRequest, ChatResponse } from '@/types';
 import type { ObserverConfig, ObserverFeed } from './observer-types';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import { OBSERVER_PROMPTS } from './observer-prompts';
-import { buildModelFailedNarration } from './observer-templates';
+import {
+  buildBranchRosterNarration,
+  buildModelFailedNarration,
+  buildModelSucceededNarration,
+} from './observer-templates';
+import { isValidParentRef } from '@/core/coordination/collective-run-repository';
 
 const log = logger.child({ component: 'observer-service' });
 
@@ -84,8 +90,81 @@ function readObserverCloudFallbackCandidates(): string[] {
 
 /** Backend type for narration generation. */
 type NarrationBackend =
+  | { type: 'ollama'; baseUrl: string; modelIds: string[] }
+  | { type: 'cloud'; adapter: ProviderAdapter; modelId: string };
+
+/** The per-request concrete backend: the ollama pick is materialized (one
+ * modelId, chosen at request time from the cached ranked list) at resolution. */
+type MaterializedNarrationBackend =
   | { type: 'ollama'; baseUrl: string; modelId: string }
   | { type: 'cloud'; adapter: ProviderAdapter; modelId: string };
+
+/**
+ * Rank narration-model candidates semantically, most-suitable FIRST (owner
+ * directive 2026-10-20: the observer model is chosen at runtime, per
+ * interaction, semantically — never a hardcoded pin). This operates ONLY on
+ * ids the deployment already has (discovered from the sidecar, or explicitly
+ * configured by the operator) — nothing is shipped or synthesized here, so the
+ * SOTA HARD RULE (no hardcoded model) is preserved: ranking ≠ pinning.
+ *
+ * Heuristics on the lowercased id:
+ *  - heavy penalty: wrong modality entirely (embed/rerank/whisper/tts/audio/
+ *    vision/guard/moderation) — a narration from an embedder is garbage;
+ *  - mild penalty: narrow specialists (code/coder/math/sql) — they narrate
+ *    open-ended process descriptions poorly, but beat an embedder;
+ *  - bonus: generalist markers (instruct/chat/-it suffix) and families known
+ *    to handle open-ended multilingual prose (llama/qwen/gemma/mistral/phi/
+ *    deepseek/command/gpt-oss), capped so one id doesn't stack +18;
+ *  - ties keep the server's listing order (stable sort).
+ */
+export function rankNarrationCandidates(ids: string[]): string[] {
+  const WRONG_MODALITY = [
+    'embed',
+    'rerank',
+    'whisper',
+    'tts',
+    'audio',
+    'speech',
+    'vision',
+    '-vl',
+    'vl-',
+    'qvq',
+    'guard',
+    'moderation',
+  ];
+  const NARROW = ['code', 'coder', 'math', 'sql', 'arxiv'];
+  const GENERALIST = [
+    'instruct',
+    'chat',
+    'llama',
+    'qwen',
+    'gemma',
+    'mistral',
+    'phi',
+    'deepseek',
+    'command',
+    'gpt-oss',
+  ];
+
+  const score = (rawId: string): number => {
+    const id = rawId.toLowerCase();
+    let s = 0;
+    if (WRONG_MODALITY.some((m) => id.includes(m))) return -100;
+    if (NARROW.some((m) => id.includes(m))) s -= 5;
+    s += Math.min(
+      6,
+      GENERALIST.filter((m) => id.includes(m)).length * 3
+    );
+    if (/(^|[-.:])(it|instruct|chat)([-.:]|$)/.test(id)) s += 2;
+    return s;
+  };
+
+  return ids
+    .filter((id) => typeof id === 'string' && id.length > 0)
+    .map((id, i) => ({ id, i, s: score(id) }))
+    .sort((a, b) => b.s - a.s || a.i - b.i)
+    .map((e) => e.id);
+}
 
 // ── Shared, cached, self-healing narration-backend resolver ──────────────────
 // SOTA: resolve the backend (probe the local sidecar / cloud fallback) ONCE and
@@ -151,48 +230,68 @@ export function __resetObserverBackendCacheForTests(): void {
   _obsBackendInflight = null;
 }
 
-/** Probe the sidecar AND discover its loaded model in one round-trip. */
-async function probeOllamaModel(baseUrl: string): Promise<string | null> {
+/** Probe the sidecar and discover ALL its loaded models in one round-trip. */
+async function probeOllamaModels(baseUrl: string): Promise<string[]> {
   try {
     const response = await fetch(`${baseUrl}/models`, {
       method: 'GET',
       signal: AbortSignal.timeout(3000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return [];
     const body = (await response.json()) as { data?: Array<{ id?: string }> };
-    const id = body.data?.find((m) => typeof m.id === 'string' && m.id.length > 0)?.id;
-    return id ?? null;
+    return (body.data ?? [])
+      .map((m) => (typeof m.id === 'string' ? m.id : ''))
+      .filter((id) => id.length > 0);
   } catch {
-    return null; // unreachable / timeout / bad JSON
+    return []; // unreachable / timeout / bad JSON
   }
 }
 
-/** Resolve the backend: local sidecar (dynamic model) → cloud fallback → null. */
+/**
+ * Resolve the backend: local sidecar (semantic pick among ALL discovered
+ * models) → cloud fallback → null. The ollama variant carries the RANKED
+ * candidate list — the per-request ObserverService materializes the concrete
+ * modelId at request time (see resolveBackend), so each interaction narrates
+ * with the best-ranked model the sidecar exposes as of the freshest probe.
+ */
 async function doResolveObserverBackend(config: ObserverConfig): Promise<NarrationBackend | null> {
   const ollamaUrl = config.baseUrl || process.env.OLLAMA_URL || '';
   if (ollamaUrl) {
-    const discovered = await probeOllamaModel(ollamaUrl);
-    if (discovered) {
+    const discovered = await probeOllamaModels(ollamaUrl);
+    if (discovered.length > 0) {
       const envOverride = (process.env.OBSERVER_MODEL || '').trim() || undefined;
-      const modelId = envOverride || config.modelId || discovered;
+      // Explicit operator override (OBSERVER_MODEL) stays absolute; an
+      // explicitly-configured modelId leads the pool, everything discovered is
+      // ranked semantically after it.
+      const modelIds = envOverride
+        ? [envOverride]
+        : rankNarrationCandidates([...(config.modelId ? [config.modelId] : []), ...discovered]);
       log.info(
         {
-          model: modelId,
-          discovered,
+          model: modelIds[0],
+          ranked: modelIds,
+          discoveredCount: discovered.length,
           override: envOverride ?? config.modelId ?? null,
           baseUrl: ollamaUrl,
         },
-        'Observer backend resolved (local Ollama, model resolved dynamically)'
+        'Observer backend resolved (local Ollama, model picked semantically from discovery)'
       );
-      return { type: 'ollama', baseUrl: ollamaUrl, modelId };
+      return { type: 'ollama', baseUrl: ollamaUrl, modelIds };
     }
     log.debug({ baseUrl: ollamaUrl }, 'Ollama has no discoverable model, trying cloud fallback');
   }
 
   const cloudModelId = config.cloudModel || process.env.OBSERVER_CLOUD_MODEL || undefined;
+  // Explicit operator primary first; the remaining fallbacks are ranked
+  // semantically (owner directive: runtime semantic selection).
   const candidates = cloudModelId
-    ? [cloudModelId, ...readObserverCloudFallbackCandidates()]
-    : readObserverCloudFallbackCandidates();
+    ? [
+        cloudModelId,
+        ...rankNarrationCandidates(readObserverCloudFallbackCandidates()).filter(
+          (c) => c !== cloudModelId
+        ),
+      ]
+    : rankNarrationCandidates(readObserverCloudFallbackCandidates());
   // Short-circuit: with no cloud candidates configured (the default Ollama-only
   // deployment), do NOT import/spin up the heavy ProviderRegistry — there is nothing
   // to resolve, so importing it only adds latency (and, when the sidecar has no model,
@@ -280,7 +379,7 @@ export class ObserverService implements ObserverFeed {
   private active = false;
   private language: string;
   private strategyName: string;
-  private backend: NarrationBackend | null = null;
+  private backend: MaterializedNarrationBackend | null = null;
   private initPromise: Promise<void> | null = null;
   // Claimed synchronously by the first narration to start, so exactly ONE uses the
   // fast opening model (see OBSERVER_FAST_MODEL in generateNarration).
@@ -317,10 +416,17 @@ export class ObserverService implements ObserverFeed {
    * self-heal). See the module-level resolver above. No per-request probe.
    */
   private async resolveBackend(): Promise<void> {
-    const backend = await resolveObserverBackendShared(this.config);
-    this.backend = backend;
-    this.active = backend !== null;
-    if (!backend) {
+    const resolved = await resolveObserverBackendShared(this.config);
+    // Materialize THIS interaction's concrete model now: the shared cache holds
+    // the ranked candidate list from the freshest probe; each per-request
+    // instance pins the current best pick (owner directive 2026-10-20 — model
+    // chosen at runtime, per interaction, semantically).
+    this.backend =
+      resolved && resolved.type === 'ollama'
+        ? { type: 'ollama', baseUrl: resolved.baseUrl, modelId: resolved.modelIds[0] }
+        : resolved;
+    this.active = resolved !== null;
+    if (!resolved) {
       log.warn(
         { strategy: this.strategyName },
         'Observer enabled but no backend available — degrading to no-op'
@@ -403,6 +509,32 @@ export class ObserverService implements ObserverFeed {
       this.emitImmediate(
         event,
         buildModelFailedNarration({ remaining, userSample: this.language })
+      );
+      return;
+    }
+
+    // 0007a wave 2 — same deterministic-template treatment as `model_failed`:
+    // per-participant success events are high-frequency (one per fan-out
+    // member) and a roster is emitted at every wave dispatch, so neither
+    // justifies a 4-9s narrator round-trip. Zero insight a reasoning model
+    // could add to "participant N finished" or "N participants joined".
+    if (event.type === 'model_succeeded') {
+      const total =
+        event.metadata && typeof event.metadata.total === 'number' ? event.metadata.total : undefined;
+      this.emitImmediate(
+        event,
+        buildModelSucceededNarration({
+          position: event.participantIndex !== undefined ? event.participantIndex + 1 : undefined,
+          total,
+          userSample: this.language,
+        })
+      );
+      return;
+    }
+    if (event.type === 'branch_roster') {
+      this.emitImmediate(
+        event,
+        buildBranchRosterNarration({ count: event.models?.length ?? 0, userSample: this.language })
       );
       return;
     }
@@ -631,7 +763,7 @@ export class ObserverService implements ObserverFeed {
    * one, and the final narration would never get queued as a lump.
    */
   private async callOllama(
-    backend: Extract<NarrationBackend, { type: 'ollama' }>,
+    backend: Extract<MaterializedNarrationBackend, { type: 'ollama' }>,
     systemPrompt: string,
     userPrompt: string,
     maxTokens: number,
@@ -839,6 +971,15 @@ export function createNoOpObserverFeed(): ObserverFeed {
  * reasoning stays internal. Both wire surfaces (off-channel SSE chunk and the
  * non-streaming `metadata.observer_narrations` array) must go through this
  * mapper so a future field can't leak on only one of them.
+ *
+ * CI-CHAT-0008 (execution-overview slice, 2026-10-21) — additive execution
+ * context so the chat UI can render a real "what happened" summary instead of
+ * a spinner: strategy name, round progress, and — for `model_failed` — the
+ * role/error/provider triad the narration is already talking about. Model
+ * identities (`model_id`, `models`) are projected ONLY when AILIN_HIDE_MODELS
+ * is off: those are the same raw provider model names the branding layer
+ * masks everywhere else, and a side-channel here would leak them past the
+ * flag (prose never carries them — narrations describe phases, not names).
  */
 export function toPublicNarration(narration: ObserverNarration): {
   event: string;
@@ -846,13 +987,53 @@ export function toPublicNarration(narration: ObserverNarration): {
   duration_ms: number;
   partial?: boolean;
   narration_id?: string;
+  strategy?: string;
+  round?: number;
+  total_rounds?: number;
+  role?: string;
+  /** 0007a — 0-based branch position within the round's fan-out. */
+  participant_index?: number;
+  /** 0007a — `${round}-${participant_index}`, composed for DAG reconstruction. */
+  branch_id?: string;
+  error_code?: string;
+  provider?: string;
+  model_id?: string;
+  models?: string[];
+  /** 0007a — sanitized structural parent refs (`{round, agentId}`); only
+   *  present when the event carried them (branch-gated). */
+  parents?: Array<{ round: number; agentId: string }>;
 } {
+  const ev = narration.event;
+  // 0007a — single sanitize chokepoint for parent refs on the wire: only
+  // well-formed `{round, agentId}` pairs survive; the key is absent when the
+  // event carried none or none survived (flag-off traffic never sets them).
+  const sanitizedParents = ev.parents
+    ?.filter(isValidParentRef)
+    .map((p) => ({ round: p.round, agentId: p.agentId }));
   return {
-    event: narration.event.type,
+    event: ev.type,
     narration: narration.narration,
     duration_ms: narration.durationMs,
     ...(narration.partial ? { partial: true as const } : {}),
     ...(narration.narrationId ? { narration_id: narration.narrationId } : {}),
+    ...(ev.strategy ? { strategy: ev.strategy } : {}),
+    ...(typeof ev.round === 'number' ? { round: ev.round } : {}),
+    ...(typeof ev.totalRounds === 'number' ? { total_rounds: ev.totalRounds } : {}),
+    ...(ev.role ? { role: ev.role } : {}),
+    // 0007a — branch identity (composes with 0008's round/role above:
+    // `${round}-${participant_index}` names one fan-out branch; the role is
+    // the ModelRole already projected as `role`). Never model identity.
+    ...(typeof ev.participantIndex === 'number'
+      ? { participant_index: ev.participantIndex }
+      : {}),
+    ...(typeof ev.round === 'number' && typeof ev.participantIndex === 'number'
+      ? { branch_id: `${ev.round}-${ev.participantIndex}` }
+      : {}),
+    ...(ev.errorCode ? { error_code: ev.errorCode } : {}),
+    ...(ev.provider ? { provider: ev.provider } : {}),
+    ...(!brandingConfig.hideModels && ev.modelId ? { model_id: ev.modelId } : {}),
+    ...(!brandingConfig.hideModels && ev.models?.length ? { models: [...ev.models] } : {}),
+    ...(sanitizedParents?.length ? { parents: sanitizedParents } : {}),
   };
 }
 

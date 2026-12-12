@@ -1,0 +1,32 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Licenses a dataset may carry to enter a training mix (MS2-F11).
+#
+# Conservative on purpose: permissive licenses and public-domain dedications only. Copyleft and
+# share-alike licenses (CC-BY-SA, GPL), non-commercial licenses, proprietary terms (a forum's user
+# agreement) and `unknown` are NOT here, because whether a model trained on them may be used
+# commercially is a legal question the code cannot answer. Adding an entry is a decision for
+# whoever owns that question; do it in a reviewed change that names the dataset.
+#
+# `customer-consent-opt-in` is the license of data of organizations that opted in
+# (data/feedback/load.py, R0-33); the consent version of each tenant travels in the dataset's
+# lineage record.
+allowed_licenses:
+  - apache-2.0
+  - mit
+  - bsd-2-clause
+  - bsd-3-clause
+  - isc
+  - unlicense
+  - cc0-1.0
+  - cc-by-4.0
+  - odc-by-1.0
+  - public-domain
+  - customer-consent-opt-in

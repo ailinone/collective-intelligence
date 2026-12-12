@@ -8,8 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * generation-prompt-missing-observability.test.ts — LOTE AS finding #2
- * (2026-09-06)
+ * generation-prompt-missing-observability.test.ts (2026-09-06)
  *
  * `buildStageFromValidated` counts (via `TRIAGE_GENERATION_PROMPT_MISSING`)
  * every time a REAL (LLM) triage response omits `generation_prompt` for a

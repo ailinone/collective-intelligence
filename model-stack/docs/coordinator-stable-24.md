@@ -11,13 +11,25 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Coordinator Stable 24 — Architecture
 
+> **STATUS (2026-11-28): PHASE 1 ONLY. THE 24-MODEL ENSEMBLE IS A DESIGN, NOT A SYSTEM IN OPERATION.**
+>
+> What exists: the registry YAML, the per-model configs, the cascade aggregator in Python and the TypeScript client types. What does not: any of the 24 models trained (phases 2 to 5 below are `TODO`), serving of those models (`REAL_ENSEMBLE` mode raises `NotImplementedError`, endpoint answers 501), or any measurement of decision accuracy, latency or cost (the numbers under "Operational targets" and the "Tier 1 decides 70-80% of requests" figure are targets, not results). Until 2026-11-28 the production service ran `TEACHER_PROXY` as a shadow that called the gateway's own chat completion and drove no response; that collection is now suspended (R0-32), the coordinator is off by default and `COORD_SERVING_MODE` defaults to `MOCK_CASCADE`.
+
+
 **Status**: Phase 1 (Foundations). Configs + cascade aggregator + CI client landed.
 Training, serving, and live integration are Phase 2+.
 
+**Decision under review**: ADR-030 (status Proposed) proposes retiring this as a plan. Configs, the cascade
+aggregator and the CI client exist as scaffolding; no student was trained, `REAL_ENSEMBLE`
+mode is not implemented, and the teacher collection that was meant to produce its training data
+is suspended (R0-32) because its label carried no information. A learned coordinator, if one is
+wanted, is a single classifier or kNN over prompt embeddings trained on traces with propensity,
+not 24 models. Until the owner decides, this document is the record of the original design.
+
 ## What this is
 
-A **24-model ensemble** that replaces the heuristic role/scheduler decisions
-made today by `triage-service.ts`, `decideRoleForTurn`, `assignModeratorRole`,
+The **design** of a 24-model ensemble intended to replace the heuristic
+role/scheduler decisions made today by `triage-service.ts`, `decideRoleForTurn`, `assignModeratorRole`,
 `selectPanel`, and friends in `api/src/core/orchestration/strategies/`.
 
 The ensemble is structured as a **6-tier speculative cascade**:
@@ -31,8 +43,8 @@ The ensemble is structured as a **6-tier speculative cascade**:
    Routing/Safety│   m04   │   m08     │   m12      │   m16      │   m20     │   m24     │
 ```
 
-Tier 1 (encoders, ~5ms) decides 70-80% of requests alone via confidence
-threshold. Only ambiguous cases escalate through Tier 2-6.
+Design target (unmeasured): Tier 1 (encoders, ~5ms) decides 70-80% of requests
+alone via confidence threshold. Only ambiguous cases escalate through Tier 2-6.
 
 Full per-model selection rationale, license, and serving profile lives in
 [`registry/models/coordinator-stable.yaml`](../registry/models/coordinator-stable.yaml).

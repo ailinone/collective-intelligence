@@ -10,7 +10,7 @@
 /**
  * SingleModelStrategy.selectBestModel() — precomputedModelSelection reuse.
  *
- * LOTE AW (2026-09) audit finding: `context.precomputedModelSelection`
+ * Finding (2026-09): `context.precomputedModelSelection`
  * (types/index.ts) was originally built for speculative parallel selection
  * (resolveSpeculativeSingleSelection in orchestration-engine.ts) and is
  * ALSO the exact injection point session affinity's read hook

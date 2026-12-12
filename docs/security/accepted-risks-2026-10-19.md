@@ -23,6 +23,30 @@ the owner's follow-up decision of 2026-10-19.
 
 ## 1. `ALLOW_LOCAL_SANDBOX_FALLBACK=true` in the `production` environment
 
+> **Status (2026-11-13): closed in code for every process that runs with
+> `NODE_ENV=production`. This risk is no longer accepted there.**
+> Owner decision: production refuses the local sandbox in code, whatever the
+> flag says. With `NODE_ENV=production` the `local` backend never enters the
+> sandbox chain, `ALLOW_LOCAL_SANDBOX_FALLBACK=true` is ignored (one structured
+> warning per process, no crash) and there is no break-glass override. With no
+> isolated backend configured, code execution fails with a typed
+> `SandboxBackendUnavailableError` instead of running on the API host.
+> `LocalProcessSandbox` also refuses to run when `NODE_ENV=production`, so a
+> future direct caller fails closed too. Outside production nothing changed.
+>
+> **Residual scope limit.** The guard is keyed on `NODE_ENV`. Case and
+> surrounding whitespace are ignored, but any other value (unset, empty, a
+> misspelling such as `prod`, `staging`) is "not production" for this check and
+> still admits the local backend. `api` and `worker` in
+> `docker/docker-compose.production.yml` both set `NODE_ENV: production`, and
+> they are the only services that run the `ci-api` image, so today's deployment
+> is covered. A service started from that image without `NODE_ENV` (a new
+> service, a canary, a manual `docker run`) is not. Follow-up proposal for the
+> owner: invert the default and admit `local` only for `NODE_ENV` in
+> `development` or `test`, or require an explicit development opt-in variable.
+>
+> The text below is kept as the historical record of the 2026-10-19 decision.
+
 **Where:** GitHub Actions environment `production` (confirmed live via API on
 2026-10-03). Consumed at `api/src/runtime/sandbox-factory.ts`
 (`shouldEnableLocalBackend()`), which gates the `local` backend of the
@@ -54,8 +78,9 @@ the local backend would run on the API host with `process.env` visible to that
 process. This is the risk being accepted; it is NOT mitigated today.
 
 **Pending hardening (not scheduled, recorded for the next security cycle):**
-- Make the production fallback fail-closed by default and require an explicit,
-  audited override to enable it.
+- ~~Make the production fallback fail-closed by default and require an explicit,
+  audited override to enable it.~~ Done 2026-11-13, stricter than planned: no
+  override exists, production never uses the local backend.
 - The path guard does not use `realpath`; symlink-based traversal remains a
   theoretical bypass for the local backend.
 

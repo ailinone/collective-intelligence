@@ -28,7 +28,7 @@ const registryGetAll = vi.fn();
 
 vi.mock('@/services/model-repository', () => ({
   // `selectSTTCandidateModels` calls `searchModelsComplete` (the unwindowed
-  // search, per LOTE AO's fix for the silent 100-row recency cap) — alias it
+  // search, per the fix for the silent 100-row recency cap) — alias it
   // to the same mock so existing `searchModels.mockResolvedValue(...)` setup
   // controls both call sites regardless of which one production code uses.
   ModelRepository: class {

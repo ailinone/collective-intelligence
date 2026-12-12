@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Long-context compaction (LOTE AW, 2026-09).
+ * Long-context compaction (2026-09).
  *
  * Trigger: `contextSize / model.contextWindow >= threshold` (default 0.75,
  * env-tunable `CONTEXT_COMPACTION_THRESHOLD`), evaluated in
@@ -126,7 +126,7 @@ export class ContextCompactionService {
     const summaryMessage: ChatMessage = {
       role: 'system',
       content: `[Summary of ${head.length} earlier conversation turns]\n${summaryText}`,
-      // LOTE AZ, 2026-09: lets provider adapters (e.g. the Anthropic
+      // Tagging (added 2026-09) lets provider adapters (e.g. the Anthropic
       // adapter's `convertMessages()`) keep this out of the stable,
       // cache_control-marked system prefix — this text is regenerated fresh
       // on every request where compaction re-triggers, so folding it into

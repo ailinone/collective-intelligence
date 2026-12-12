@@ -13,16 +13,16 @@
  * ## Purpose
  *
  * This module is the **single authoritative classification** of the canonical
- * 103-provider set (81 catalog + 22 switch, post LOTE M 2026-04-23) into
+ * 103-provider set (81 catalog + 22 switch, after the 2026-04-23 additions) into
  * mutually-exclusive operational buckets. It exists to make the
  * SOTA-CONSOLIDAÇÃO-FINAL decision **machine-readable**: narrative reports in
  * markdown can drift; code with a passing test cannot.
  *
  * Canonical-count history (each transition has a supersession entry in
  * `NON_CANONICAL_HISTORICAL_CLAIMS` below):
- *   - 87 = pre Lot B (catalog=65 + switch=22)
- *   - 90 = post Lot B, pre LOTE M (catalog=68 + switch=22)
- *   - 103 = post LOTE M 2026-04-23 (catalog=81 + switch=22)
+ *   - 87 = pre-pass B (catalog=65 + switch=22)
+ *   - 90 = post-pass B, pre-2026-04-23 (catalog=68 + switch=22)
+ *   - 103 = post 2026-04-23 additions (catalog=81 + switch=22)
  *
  * ## Decision record (frozen 2026-04-23)
  *
@@ -163,7 +163,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //   + edenai, openrouter, cartesia, deepgram, elevenlabs (all +200s)
   //
   // Deltas from prior lates (also carried forward):
-  //   Lot B: writer, upstage, rekaai promoted from orphan→canonical→live.
+  //   Pass B: writer, upstage, rekaai promoted from orphan→canonical→live.
   'live-validation': [
     // Catalog (24 — +moonshot restored, +gemini-openai promoted this final pass;
     //   bytez demoted to partial; heliconeai demoted to credentials-missing)
@@ -220,10 +220,10 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     //            onto a catalog row; the live-validation evidence itself
     //            is unaffected by which registration path serves it)
     'deepgram', // specialty audio, switch-only — /v1/models → 200 (auth: Token not Bearer)
-    'elevenlabs', // specialty audio, switch-only — /v1/voices → 200 (not /v1/models). LOTE AX (2026-09-06): the same key's music_generation surface (POST /v1/music) is CODE_COMPLETE_LIVE_BLOCKED — live-probed with the real <prefix>-elevenlabs-key, request reached the vendor and was correctly parsed (proving the adapter's wire contract), but the account is on the free tier: HTTP 402 {"code":"paid_plan_required","message":"Music API is not available for free users."}. Billing gate, not a code defect — same pattern as runwayml's video_generation (see video-orchestration-service.ts). Also live-confirmed: GET /v1/models does NOT list music_v1/music_v2 at all (TTS/STS models only) — the adapter pins both ids as a documented no-list-endpoint fallback.
+    'elevenlabs', // specialty audio, switch-only — /v1/voices → 200 (not /v1/models). 2026-09-06: the same key's music_generation surface (POST /v1/music) is CODE_COMPLETE_LIVE_BLOCKED — live-probed with the real <prefix>-elevenlabs-key, request reached the vendor and was correctly parsed (proving the adapter's wire contract), but the account is on the free tier: HTTP 402 {"code":"paid_plan_required","message":"Music API is not available for free users."}. Billing gate, not a code defect — same pattern as runwayml's video_generation (see video-orchestration-service.ts). Also live-confirmed: GET /v1/models does NOT list music_v1/music_v2 at all (TTS/STS models only) — the adapter pins both ids as a documented no-list-endpoint fallback.
     'aws-bedrock', // 2026-04-23 final pass — Bearer-token auth on /foundation-models → 200, 163KB (AWS added Bearer support for read endpoints in 2025)
     'vertex-ai', // 2026-04-23 phase-final — <prefix>-vertex-key (distinct from suspended google-api-key) → generativelanguage.googleapis.com/v1beta/models 200, 50 Gemini models. The prior "ADC scope-limited" diagnosis was wrong — the GCP secret itself is a usable API key.
-    // ── Sublote D1 (2026-04-24) promotions — 10 providers, real chat proofs ──
+    // ── Promotion group D1 (2026-04-24) promotions — 10 providers, real chat proofs ──
     // Operator provisioned 17 secrets in GCP; each promoted provider below
     // was verified with GET /v1/models (200) AND POST /v1/chat/completions
     // (200 body with real completion) against the canonical adapter baseUrl.
@@ -233,13 +233,16 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'deepinfra', // Meta-Llama-3.1-8B-Instruct chat 200 (455B); 65KB models catalog
     'huggingface', // Llama-3.1-8B-Instruct chat 200 (668B) via router.huggingface.co
     'cloudflare-workers-ai', // @cf/meta/llama-3-8b-instruct chat 200 (360B); /models 405 is expected (CF uses /ai/models/search, not /ai/v1/models)
-    'github-models', // openai/gpt-4o-mini chat 200 (1252B); models at /catalog/models not /v1/models
+    // github-models MOVED to upstream-suspended 2026-11-06: the D1
+    // 2026-04-24 probe above was real (the service worked for months
+    // afterward), but docs.github.com now confirms full retirement
+    // 2026-07-30 — see that bucket entry for the citation.
     'perplexity', // sonar chat 200 (2992B); /models returns 404 by design — discovery is not exposed
     'fireworks-ai', // accounts/fireworks/models/glm-5p1 chat 200 (447B) — first-pick llama-v3p1-8b was 404 (model-id deprecated), re-probed with real id from /models
     'sambanova', // Meta-Llama-3.3-70B-Instruct chat 200 (910B) — first-pick 3.1 was 410 Gone (deprecated), re-probed with 3.3
     'infermatic', // Qwen-Qwen3-30B-A3B chat 200 (476B) — LiteLLM Virtual Key with sk- prefix confirmed; key has model-scoped ACL (pinned in catalog note)
     'heliconeai', // gpt-4o-mini chat 200 (1003B) — new <prefix>-heliconeai-api-key (<redacted-key-prefix>… 43B) replaces legacy <prefix>-heliconeai-key (literal PLACEHOLDER). Gateway routes to OpenAI with real completion.
-    // LOTE O (2026-07-11) — apertis, inception. Promoted same-day from
+    // 2026-07-11 — apertis, inception. Promoted same-day from
     // `no-live-validation` (catalog landed 2026-07-10 with no probe; gcloud
     // ADC needed interactive reauth). Operator completed `gcloud auth login
     // --no-launch-browser` device-code flow; both keys re-fetched from GCP
@@ -259,7 +262,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     //     budget for a reasoning-capable model.
     'apertis',
     'inception',
-    // LOTE P (2026-07-11) — empiriolabs. Held back in LOTE O pending
+    // 2026-07-11 — empiriolabs. Held back pending
     // validation (unfamiliar model lineup in docs); operator's real
     // <prefix>-empiriolabs-key probed live same day as the apertis/inception
     // promotion: GET /v1/models 200 (134+ real models — Kling, DeepSeek,
@@ -269,7 +272,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // stopover needed since the probe happened before the catalog row
     // was ever added.
     'empiriolabs',
-    // LOTE Q (2026-07-12) — concentrate. PROMOTED same-day from
+    // 2026-07-12 — concentrate. PROMOTED same-day from
     // `no-live-validation` once the operator re-authenticated gcloud a
     // second time: POST /v1/chat/completions/ with gpt-4o-mini 200
     // ("Pong", 3 completion tokens). Response shows `model:
@@ -277,7 +280,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // routing through an upstream vendor (Azure) under the hood, not
     // serving inference itself. `cost` breakdown present in the payload.
     'concentrate',
-    // LOTE S (2026-07-13) — perplexity-agent. Went straight to
+    // 2026-07-13 — perplexity-agent. Went straight to
     // live-validation (no no-live-validation stopover) — full execution
     // evidence gathered in the same session the catalog row was written:
     // GET /v1/models 200 (32 models); POST /v1/agent 200 for 5 of 6
@@ -289,7 +292,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // (45-90s timeouts) — NOT counted as confirmed; only the 6 verified
     // vendors back this classification, not all 7 originally asked about.
     'perplexity-agent',
-    // LOTE R (2026-07-13/15) — fastrouter. PROMOTED from `no-live-validation`
+    // 2026-07-13/15 — fastrouter. PROMOTED from `no-live-validation`
     // once the operator re-authenticated gcloud a third time: POST
     // /api/v1/chat/completions with openai/gpt-5.4-mini 200
     // (`choices[0].message.content:"pong"`, `usage.provider:"openai"`,
@@ -297,7 +300,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // through the named upstream vendor, same pattern already seen for
     // apertis/concentrate.
     'fastrouter',
-    // LOTE U+1 (2026-07-29) — sakana-ai. Catalog row landed same-day (PR
+    // 2026-07-29 — sakana-ai. Catalog row landed same-day (PR
     // #234) in 'upstream-suspended': GET /v1/models was already 200 (real
     // 5-model list) but the account had no active subscription, so every
     // POST /v1/chat/completions 429'd usage_limit_reached. The operator
@@ -316,7 +319,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // changed (auth, endpoint, and integration shape were already correct
     // at PR #234 merge — the only blocker was account-level billing).
     'sakana-ai',
-    // LOTE AB (2026-08-10) — digitalocean (DigitalOcean Serverless
+    // 2026-08-10 — digitalocean (DigitalOcean Serverless
     // Inference). New catalog row, went straight to live-validation — no
     // upstream-suspended stopover, unlike sakana-ai/maritaca-ai/byteplus
     // above. Full end-to-end verification with the real GCP secret
@@ -336,8 +339,8 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // confirmation. No dedicated adapter: oai-compat-pure, same as
     // sakana-ai/maritaca-ai.
     'digitalocean',
-    // LOTE V (2026-07-29) — arcee, chutes. Both landed in upstream-suspended
-    // on 2026-04-24 (Sublote D1) on real 402 "insufficient credits/quota"
+    // 2026-07-29 — arcee, chutes. Both landed in upstream-suspended
+    // on 2026-04-24 (promotion group D1) on real 402 "insufficient credits/quota"
     // responses. The operator topped up both accounts with a small balance
     // and a full live re-verification was run directly against each API:
     //   arcee — GET /api/v1/models 200 (6 live models: trinity-large-
@@ -365,9 +368,8 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // both cases was account-level billing, now resolved.
     'arcee',
     'chutes',
-    // LOTE W (2026-07-30) — togetherai, siliconflow, stepfun. All three
-    // landed in credentials-missing/auth-incomplete on 2026-04-24 (Sublote
-    // D1) on real OAI-shape 401s with provisioned-but-rejected keys. The
+    // 2026-07-30 — togetherai, siliconflow, stepfun. All three
+    // landed in credentials-missing/auth-incomplete on 2026-04-24 (promotion group D1) on real OAI-shape 401s with provisioned-but-rejected keys. The
     // operator gathered fresh live evidence directly against the real
     // APIs today with regenerated/corrected keys from GCP Secret Manager:
     //   togetherai — the D1 key had a non-canonical "key_" prefix; the
@@ -409,7 +411,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'togetherai',
     'siliconflow',
     'stepfun',
-    // LOTE X (2026-07-31) — local-llama. Landed in credentials-missing/
+    // 2026-07-31 — local-llama. Landed in credentials-missing/
     // self-hosted-unreachable because the probe environment (GitHub Actions
     // runners) cannot reach LOCAL_LLAMA_URL, a dedicated external host
     // (<ollama-host-ip>, "ailin-ollama") that is not exposed to the public
@@ -429,7 +431,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // production.yml the same day after it started blocking deploys as an
     // "unexpected CI service" — see that file's own sidecar comment.
     'local-llama',
-    // LOTE Y (2026-08-01) — minimax, nscale, recraft, zai. All four landed
+    // 2026-08-01 — minimax, nscale, recraft, zai. All four landed
     // in credentials-missing/secret-absent on the (stale) belief that no
     // GCP secret existed. Direct Secret Manager inspection confirmed real,
     // non-PLACEHOLDER keys already provisioned for all four; the catalog
@@ -468,7 +470,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'nscale',
     'recraft',
     'zai',
-    // LOTE Y (2026-08-01) — xiaomi-mimo, WRONG-DOMAIN FIX. Real key
+    // 2026-08-01 — xiaomi-mimo, WRONG-DOMAIN FIX. Real key
     // <prefix>-xiaomi-mimo-key (51B, prefix "<redacted-key-prefix>…") confirmed non-
     // PLACEHOLDER, but the catalog's baseUrl (platform.xiaomimimo.com) is
     // the console/marketing SPA, not the API: GET /v1/models there returns
@@ -500,9 +502,9 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // credentials-missing — the domain-fix promotion applies to the
     // baseUrl/discovery-shape correction, not to full operational status.
     //
-    // LOTE Z (2026-08-02) — v0 (Vercel), WRONG-SHAPE FIX. Real key
+    // 2026-08-02 — v0 (Vercel), WRONG-SHAPE FIX. Real key
     // <prefix>-v0-key (88B, format v1:<segment>:<segment>) already confirmed
-    // working in LOTE Y (2026-08-01) for raw generation, but the catalog's
+    // working on 2026-08-01 for raw generation, but the catalog's
     // oai-compat-pure integrationClass targeted a /v1/chat/completions
     // surface that doesn't exist for this vendor (404 identical for a
     // valid key, a garbage key, and no Authorization header at all — never
@@ -543,25 +545,25 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // The prior rationale "ADC scope-limit requires roles/aiplatform.user"
     // was a misdiagnosis — the GCP secret is a usable API key, not an SA.
     //
-    // LOTE O (2026-07-10): apertis, inception landed here with no probe
+    // 2026-07-10: apertis, inception landed here with no probe
     // (gcloud ADC needed interactive reauth). PROMOTED to `live-validation`
     // 2026-07-11 once the operator completed device-code reauth and a real
     // probe confirmed both — see the `live-validation` bucket entry above
     // for full evidence. Bucket empty again.
     //
-    // LOTE Q (2026-07-12): concentrate landed here with discovery proven
+    // 2026-07-12: concentrate landed here with discovery proven
     // (unauthenticated) but execution unprobed (gcloud ADC expired before
     // the key could be fetched). PROMOTED to `live-validation` same day
     // once the operator re-authenticated — see the `live-validation`
     // bucket entry above for full evidence. Bucket empty again.
     //
-    // LOTE R (2026-07-13): fastrouter landed here with discovery proven
+    // 2026-07-13: fastrouter landed here with discovery proven
     // (unauthenticated) but execution unprobed (gcloud ADC expired before
     // the key could be fetched). PROMOTED to `live-validation` 2026-07-15
     // once the operator re-authenticated — see the `live-validation`
     // bucket entry above for full evidence. Bucket empty again.
     //
-    // LOTE T (2026-07-13): ailin — self-referential meta-gateway (this
+    // 2026-07-13: ailin — self-referential meta-gateway (this
     // engine, as a client of api.ailin.one). No AILIN_API_KEY provisioned
     // this session, so unlike O/Q there is no promotion to report yet.
     // Wiring verified contract-only against api.ailin.one's own
@@ -573,21 +575,22 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     //    and a live probe confirms chat/completions.
     'ailin',
     //
-    // LOTE AC (2026-08-21): wafer (Wafer Serverless, pass.wafer.ai/v1).
-    // Landed here for the same reason as LOTE O/Q/R before their
+    // 2026-08-21: wafer (Wafer Serverless, pass.wafer.ai/v1).
+    // Landed here for the same reason as apertis/concentrate/fastrouter
+    // before their
     // promotions: gcloud ADC requires interactive reauth in this session,
     // so the provisioned secret `<prefix>-waferai-key` could not be fetched
     // and NO live probe (discovery or execution) was run. Discovery shape
     // is docs-confirmed OpenAI-standard `{object:"list",data:[...]}` with
     // per-card `max_model_len` + a `wafer` vendor blob (capabilities
     // booleans, cents-per-million pricing) that the generic hub fetcher
-    // reads since this lot. Promote to `live-validation` once the operator
+    // reads since onboarding. Promote to `live-validation` once the operator
     // re-authenticates and a real probe confirms GET /v1/models + POST
     // /v1/chat/completions — same promotion path as apertis/concentrate/
     // fastrouter.
     'wafer',
     //
-    // LOTE AD-AE/AF/AG (2026-08-21): vivgrid, unorouter, umans,
+    // 2026-08-21: vivgrid, unorouter, umans,
     // trustedrouter. Same blocker as wafer above — gcloud ADC requires
     // interactive reauth this session, so none of the four provisioned
     // secrets (<prefix>-vivgrid-key, <prefix>-unorouter-key, <prefix>-umans-key,
@@ -602,7 +605,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     //     endpoint existence proven, shape needs the key.
     //   - vivgrid: global 401 gate (bogus paths also 401) — /models
     //     existence UNPROVEN; pinnedFallback is the inventory of record.
-    //     UPDATE (LOTE AR, 2026-09-06): a later authenticated probe with
+    //     UPDATE (2026-09-06): a later authenticated probe with
     //     the real <prefix>-vivgrid-key resolved this — GET /v1/models -> 200
     //     real OpenAI-shaped list vs 405 control (see GAP-AK-6 and
     //     DISCOVERY_COMPLIANCE_REGISTRY['compliant-dynamic-discovery']).
@@ -617,7 +620,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'umans',
     'trustedrouter',
     //
-    // LOTE AH (2026-09-03): 25 docs-onboarded providers — baseten,
+    // 2026-09-03: 25 docs-onboarded providers — baseten,
     // kilo-gateway, llama, longcat, iflow, modelscope, near-ai,
     // ollama-cloud, regolo, sarvam, stackit, tinfoil, vultr, ovhcloud,
     // crusoe, hetzner, io-intelligence, lilac, kimi-coding, alibaba-cn,
@@ -660,7 +663,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'minimax-cn',
     'xiaomi-token-plan',
     //
-    // LOTE AI (2026-09-03): 95 docs-onboarded rows — the full roster-
+    // 2026-09-03: 95 docs-onboarded rows — the full roster-
     // convergence batch 2 (92 hosted OAI-compat platforms, gateways and
     // plan/region profiles of live families, plus 3 self-hosted localhost
     // runtimes mirroring the ollama row shape). Catalog + secrets wiring
@@ -670,7 +673,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // each hosted row to 'live-validation' once a key is provisioned and
     // a real GET /models + POST /chat/completions probe confirms; the
     // self-hosted rows promote only when an operator exposes a live local
-    // LOTE AJ (2026-09-03): 12 reopened-NPI / research-verdict rows —
+    // 2026-09-03: 12 reopened-NPI / research-verdict rows —
     // docs-onboarded this session, no live probe (no credentials).
     'cloudflare-ai-gateway',
     'merge',
@@ -683,12 +686,12 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'auriko',
     'saladcloud',
     'ebcloud',
-    // LOTE AL (2026-09-05): reopened false-NPI rows, round 2.
+    // 2026-09-05: reopened false-NPI rows, round 2.
     'ambient',
     'amd',
     'anyapi',
     'bailing',
-    // 'meta' REMOVED 2026-09-04 (LOTE AK): duplicate of the 'llama' row
+    // 'meta' REMOVED 2026-09-04: duplicate of the 'llama' row
     // (same displayName/providerFamily) whose baseUrl was the vendor's docs
     // host — llama.developer.meta.com 302s every path to
     // ai.developer.meta.com. Aliases folded into 'llama', which is already
@@ -790,7 +793,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'lynkr',
     'privatemode',
     //
-    // LOTE AU (2026-09-08): aivideoapi (third-party Runway aggregator,
+    // 2026-09-08: aivideoapi (third-party Runway aggregator,
     // api.aivideoapi.com — NOT the same vendor/credential as `runwayml`).
     // Catalog + AivideoapiAdapter + secrets wiring landed this session;
     // GCP secret `<prefix>-aivideoapi-key` confirmed live via `gcloud secrets
@@ -820,28 +823,28 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //    (B) Asymmetric auth — /models public, /chat credential-gated.
   //        Proven via no-auth probe against the canonical baseUrl.
   //
-  //      venice (Sublote A 2026-04-23) — /api/v1/models HTTP 200 PUBLICLY
+  //      venice (group A 2026-04-23) — /api/v1/models HTTP 200 PUBLICLY
   //      (auth header actively ignored: invalid Bearer → same 200 body;
   //      72 models). /api/v1/chat/completions → HTTP 402 x402 payment-
   //      required body (USDC on Base eip155:8453) without Bearer, HTTP
   //      401 "Authentication failed" with invalid Bearer. Discovery
   //      live-proven; execution credential-gated.
   //
-  //      atlascloud (Sublote B 2026-04-23) — api.atlascloud.ai/v1/models
+  //      atlascloud (group B 2026-04-23) — api.atlascloud.ai/v1/models
   //      HTTP 200 PUBLICLY (auth ignored, 107 models, custom OAI-adjacent
   //      wrapper {code:200,msg:"succeed",data:[...]}). /chat gated.
   //
-  //      avian (Sublote B 2026-04-23) — api.avian.io/v1/models HTTP 200
+  //      avian (group B 2026-04-23) — api.avian.io/v1/models HTTP 200
   //      PUBLICLY (auth ignored, 6 models, pure OAI shape). /chat gated.
   //
-  //      phala (Sublote B 2026-04-23) — api.redpill.ai/v1/models HTTP 200
+  //      phala (group B 2026-04-23) — api.redpill.ai/v1/models HTTP 200
   //      PUBLICLY (auth ignored, 76 models including Anthropic Claude
   //      Sonnet 4.5 via the Phala TEE confidential-compute routing).
   //      /chat gated. Note: phala is a CONFIDENTIAL-COMPUTE router on
   //      Phala Network SGX TEEs; the public /models surface exposes the
   //      set of models available via the TEE routing layer.
   //
-  //      mancer (Sublote B 2026-04-23) — neuro.mancer.tech/oai/v1/models
+  //      mancer (group B 2026-04-23) — neuro.mancer.tech/oai/v1/models
   //      HTTP 200 PUBLICLY (9 LLaMA-based fiction/RP models). Asymmetric
   //      detail: unlike venice/atlascloud/avian/phala, mancer VALIDATES
   //      the Authorization header when present (invalid Bearer → 401)
@@ -854,28 +857,29 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //    a real provisioned credential → live-validation.
   partial: [
     'bytez', // switch — wire-shape mismatch (OAI-compat adapter vs. vendor's /models/v2 native shape); tier-gated 403 on real path with valid key
-    'venice', // catalog — asymmetric auth: /models 200 public (auth ignored), /chat 401/402 gated. Sublote A 2026-04-23
-    'atlascloud', // catalog — /models 200 public (auth ignored, 107 models, custom {code,msg,data} wrapper). Sublote B 2026-04-23
-    'avian', // catalog — /models 200 public (auth ignored, 6 models, pure OAI shape). Sublote B 2026-04-23
-    'mancer', // catalog — /models 200 public when no header sent (9 models); VALIDATES invalid Bearer → 401 (asymmetric). Sublote B 2026-04-23
-    'phala', // catalog — /models 200 public (auth ignored, 76 models via Phala SGX TEE confidential-compute routing on redpill.ai). Sublote B 2026-04-23
+    'venice', // catalog — asymmetric auth: /models 200 public (auth ignored), /chat 401/402 gated. group A 2026-04-23
+    'atlascloud', // catalog — /models 200 public (auth ignored, 107 models, custom {code,msg,data} wrapper). group B 2026-04-23
+    'avian', // catalog — /models 200 public (auth ignored, 6 models, pure OAI shape). group B 2026-04-23
+    'mancer', // catalog — /models 200 public when no header sent (9 models); VALIDATES invalid Bearer → 401 (asymmetric). group B 2026-04-23
+    'phala', // catalog — /models 200 public (auth ignored, 76 models via Phala SGX TEE confidential-compute routing on redpill.ai). group B 2026-04-23
   ],
 
   // ── 54 canonical providers with no credential reachable this session ─
   //    Breakdown: 47 catalog (39 hosted + 8 self-hosted) + 7 switch
   //    (1 hosted + 5 self-hosted-local-* + 1 generic self-hosted adapter).
-  //    Pre-LOTE-M: 46 (39 catalog + 7 switch). LOTE M added 13 catalog rows;
-  //    Sublote A (2026-04-23) promoted venice → partial and Sublote B
+  //    Pre-2026-04-23: 46 (39 catalog + 7 switch). The 2026-04-23 complement
+  //    added 13 catalog rows;
+  //    group A (2026-04-23) promoted venice → partial and group B
   //    (2026-04-23) promoted atlascloud, avian, mancer, phala → partial on
-  //    proven /models public HTTP 200 probes. Net LOTE M credentials-missing
+  //    proven /models public HTTP 200 probes. Net credentials-missing
   //    contribution: +8 (13 added − 5 promoted to partial).
   //
-  //    2026-04-23 LOTE M (complement lot) initial deltas — 13 providers
-  //    added; 8 remain in credentials-missing, 5 in partial post-Sublote-A+B:
+  //    2026-04-23 complement initial deltas — 13 providers
+  //    added; 8 remain in credentials-missing, 5 in partial post-group-A+B:
   //
   //      + arcee, atlascloud, avian, gmi, infermatic, inflection, mancer,
   //        phala, relace, siliconflow, stepfun
-  //          → secret-absent. Catalog rows added this lot; no GCP secret
+  //          → secret-absent. Catalog rows added in this pass; no GCP secret
   //            under any known alias. Operator must provision
   //            <PROVIDER>_API_KEY to unlock live-validation.
   //
@@ -888,23 +892,23 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //            baidu-{key,secret}. Analogous to aws-sagemaker's
   //            classification reasoning.
   //
-  //      + venice — landed in credentials-missing at LOTE M close, then
-  //        MOVED to `partial` on 2026-04-23 Sublote A after /api/v1/models
+  //      + venice — landed in credentials-missing at the 2026-04-23 close, then
+  //        MOVED to `partial` on 2026-04-23 group A after /api/v1/models
   //        was proven HTTP 200 public (no auth required, 72 models).
   //        Only 1 of 2 canonical surfaces is gated; discovery is live.
   //
   //      + atlascloud, avian, mancer, phala — all landed in credentials-
-  //        missing at LOTE M close, then MOVED to `partial` on 2026-04-23
-  //        Sublote B after /models/v1/models was proven HTTP 200 public
+  //        missing at the 2026-04-23 close, then MOVED to `partial` on 2026-04-23
+  //        group B after /models/v1/models was proven HTTP 200 public
   //        (107 + 6 + 9 + 76 models respectively). Each provider has one
   //        canonical surface live-proven (discovery) and one gated
-  //        (execution). See the `partial` bucket comment and the Sublote B
+  //        (execution). See the `partial` bucket comment and the group B
   //        superseded-claim #7 in NON_CANONICAL_HISTORICAL_CLAIMS for the
   //        probe evidence (16 probes × 12 providers = 192 probe records).
   //
-  //    Previous (pre-LOTE-M) total 46 → now 54 (+8 net after Sublote A+B).
+  //    Previous (pre-2026-04-23) total 46 → now 54 (+8 net after group A+B).
   //
-  //    2026-04-23 SUBLOTE A probe-evidence (operational verification of
+  //    2026-04-23 group A probe-evidence (operational verification of
   //    the 4 Grupo-A providers — qianfan, venice, siliconflow, stepfun.
   //    ONE bucket move occurred: venice → partial on proven live discovery.
   //    The other three confirmed endpoint/base-URL correctness against
@@ -942,11 +946,11 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //        acceptable alt via notes). No <prefix>-stepfun-* secret. Stays
   //        credentials-missing / secret-absent.
   //
-  //    Net matrix delta from Sublote A: ONE bucket move (venice →
+  //    Net matrix delta from group A: ONE bucket move (venice →
   //    partial). 3/4 remain credentials-missing; 1/4 promoted on proven
-  //    public discovery. Sublote A's primary value is OPERATIONAL proof-
+  //    public discovery. group A's primary value is OPERATIONAL proof-
   //    of-reachability — full live-validation of the execution surfaces
-  //    requires secret provisioning (deferred to next sublote).
+  //    requires secret provisioning (deferred to the next pass).
   //
   //    Sub-classification (applied to the credentials-missing bucket only):
   //      secret-absent       — no GCP secret of any known name or alias
@@ -961,7 +965,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //    CREDENTIALS_MISSING_SUBCLASS below (not a matrix column — keeps the
   //    matrix structurally simple; the sub-class is a refinement layer).
   'credentials-missing': [
-    // ── Post Sublote D1 (2026-04-24) ────────────────────────────────────
+    // ── Post Promotion group D1 (2026-04-24) ────────────────────────────────────
     // Operator provisioned 17 GCP secrets on 2026-04-24. Of the 14 providers
     // that left this bucket:
     //   10 → live-validation (real chat-200 with provisioned credential)
@@ -984,15 +988,15 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     //         secret-absent until the actual secret lands.)
     // Net bucket delta: 54 → 40 (−14). No new adds.
     //
-    // 2026-07-30 (LOTE W): −togetherai, −siliconflow, −stepfun, promoted
+    // 2026-07-30: −togetherai, −siliconflow, −stepfun, promoted
     // directly to live-validation. All three were auth-incomplete here
     // since D1; the operator gathered fresh live evidence today with
     // regenerated/corrected keys — real chat completions on all three.
-    // See the `live-validation` bucket entry above (LOTE W) for the full
+    // See the `live-validation` bucket entry above for the full
     // per-provider writeup. Also removed from CREDENTIALS_MISSING_SUBCLASS
     // ['auth-incomplete'] accordingly.
     //
-    // 2026-08-01 (LOTE Y): −minimax, −nscale, −recraft, −zai (all
+    // 2026-08-01: −minimax, −nscale, −recraft, −zai (all
     // promoted directly to live-validation — real, valid, non-PLACEHOLDER
     // secrets confirmed for all four); −bfl, −runwayml, −synthetic,
     // −vercel-ai-gateway, −xiaomi-mimo (all real/valid secrets too, but
@@ -1002,30 +1006,33 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // −watsonx stays here (real WATSONX_APIKEY, but WATSONX_PROJECT_ID is
     // still unprovisioned — a genuine auth-incomplete case, not
     // secret-absent; see CREDENTIALS_MISSING_SUBCLASS). See the
-    // `live-validation` and `upstream-suspended` bucket entries above (LOTE
-    // Y) for the full per-provider writeup, and providers.catalog.ts for
+    // `live-validation` and `upstream-suspended` bucket entries above for
+    // the full per-provider writeup, and providers.catalog.ts for
     // the per-provider notes/baseUrl/lastReviewedAt updates.
     //
-    // 2026-08-02 (LOTE Z): −v0, promoted directly to live-validation now
+    // 2026-08-02: −v0, promoted directly to live-validation now
     // that a dedicated V0Adapter targets the real Platform API (was stuck
-    // here since LOTE Y under CREDENTIALS_MISSING_SUBCLASS
+    // here since 2026-08-01 under CREDENTIALS_MISSING_SUBCLASS
     // ['wrong-integration-shape'], now deleted — v0 was its only member).
-    // See the `live-validation` bucket entry above (LOTE Z) for the full
+    // See the `live-validation` bucket entry above for the full
     // writeup.
     //
-    // Catalog — hosted (7 remaining post-LOTE-Z: 8 − 1)
+    // Catalog — hosted (6 remaining post-2026-11-06: 7 − 1; lambda-ai
+    // MOVED to upstream-suspended — see that bucket entry for the
+    // citation, same move inflection made out of this bucket on
+    // 2026-09-10 for the same reason: the root cause was never a missing
+    // secret)
     'databricks',
-    'lambda-ai',
     'morph',
     'nebius',
     'scaleway',
     'volcano',
     'watsonx',
-    // LOTE M 2026-04-23 survivors post-D1 (2 remain of original 7 as of
+    // 2026-04-23 addition survivors post-D1 (2 remain of original 7 as of
     // 2026-09-10 — inflection moved to defunct-unreachable, see below)
     'gmi', // D1 2026-04-24 — operator claimed provisioned but GCP scan 2026-04-24 found NO matching secret; vault state disagrees. Stays secret-absent until secret actually lands.
     'relace',
-    // 1 auth-incomplete carried from LOTE M close: qianfan has legacy v1
+    // 1 auth-incomplete carried from the 2026-04-23 close: qianfan has legacy v1
     // baidu-{key,secret} secrets in GCP but all are "PLACEHOLDER"; the v2
     // canonical runtime path also requires a bce-v3/... QIANFAN_API_KEY
     // that is not provisioned.
@@ -1086,7 +1093,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //    state, not a whole-provider classification.
   //
   //    2026-07-29: −sakana-ai, promoted to live-validation. It landed here
-  //    on 2026-07-29 (LOTE U, same day as catalog onboarding in PR #234)
+  //    on 2026-07-29 (same day as catalog onboarding in PR #234)
   //    because the account had no active subscription and every
   //    chat/completions call 429'd usage_limit_reached. Later the same day
   //    the operator activated pay-as-you-go billing and re-verified
@@ -1095,8 +1102,8 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //    with correct content. See the 'live-validation' bucket entry below
   //    for the full writeup.
   //
-  //    2026-07-29: −arcee, −chutes, promoted to live-validation (LOTE V).
-  //    Both landed here 2026-04-24 (Sublote D1) on real 402 zero-balance
+  //    2026-07-29: −arcee, −chutes, promoted to live-validation.
+  //    Both landed here 2026-04-24 (promotion group D1) on real 402 zero-balance
   //    responses. The operator topped up both accounts with a small
   //    balance and a fresh live re-verification confirmed genuine, error-
   //    free chat completions (and streaming, for arcee) on both. See the
@@ -1111,7 +1118,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
   //    Authentication is complete, balance is zero → upstream-suspended,
   //    NOT credentials-missing.
   //
-  //    2026-04-24 Sublote D1: +4 (anyscale, arcee, chutes, hyperbolic).
+  //    2026-04-24 promotion group D1: +4 (anyscale, arcee, chutes, hyperbolic).
   //    Three distinct sub-shapes land in this bucket this pass:
   //
   //      (a) Permanent vendor-side shutdown — anyscale: the Anyscale
@@ -1153,8 +1160,20 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'ai302', // 401 on /v1/models — prior session recorded "Insufficient account balance"; endpoint alive, tier-gated
     'palabraai', // switch — /session-storage/session POST returned 403 "Insufficient balance" (code 100050). Auth accepted.
     'anyscale', // D1 2026-04-24 — endpoint returns HTML shutdown notice "Effective August 1, 2024 Anyscale Endpoints API is available exclusively through the fully Hosted Anyscale Platform. Multi-tenant access to LLM models has been removed." <prefix>-anyscale-api-key provisioned (236B, <redacted-key-prefix>…) but cannot be exercised.
+    // 2026-11-06 — github-models, lambda-ai. Both are PERMANENT,
+    // vendor-confirmed shutdowns with a positive, identifiable, branded
+    // signal — same discriminator as anyscale just above, not
+    // inflection/defunct-unreachable's silent generic 404 (see that
+    // bucket's docstring for the distinction). Unlike anyscale, NEITHER
+    // has a private/self-hosted escape hatch (no *_BASE_URL override
+    // target exists for either), so both also moved to
+    // `integrationMode: 'catalog-only'` in providers.catalog.ts — anyscale
+    // stays `discovery+execution` because ANYSCALE_BASE_URL still routes
+    // real traffic for private deployments.
+    'github-models', // moved from live-validation. docs.github.com/en/github-models: "As of July 30, 2026, GitHub Models has been fully retired... no longer available to any customer." The D1 2026-04-24 live-validation probe was real; the service worked for months and was retired later.
+    'lambda-ai', // moved from credentials-missing/secret-absent. Lambda staff on their own forum: "The Lambda Inference API has been sunsetted. The API will be shut down on September 25th." (deeptalk.lambda.ai/t/sunsetting-chat-sunsetting-inference/4744); docsUrl 404s live, confirmed via a 2025-09-14 Wayback snapshot.
     'hyperbolic', // D1 2026-04-24 — /v1/chat returned 402 {"detail":"Insufficient funds, please see https://docs.hyperbolic.xyz/docs/hyperbolic-pricing"}. Auth accepted.
-    // LOTE V (2026-08-01) — maritaca-ai. AUTHENTICATED GET /v1/models 200
+    // 2026-08-01 — maritaca-ai. AUTHENTICATED GET /v1/models 200
     // (real 6-model array); an invalid key gets a distinct 401
     // invalid_api_key, so auth genuinely succeeds with the real key. But
     // POST /v1/chat/completions (and the no-/v1 alias) both return 403
@@ -1166,7 +1185,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     // live-validation if/when the operator funds the MariTalk account and
     // a real 200 chat completion is confirmed.
     'maritaca-ai',
-    // LOTE Y (2026-08-01) — bfl, runwayml, synthetic, vercel-ai-gateway,
+    // 2026-08-01 — bfl, runwayml, synthetic, vercel-ai-gateway,
     // xiaomi-mimo. All five landed in credentials-missing/secret-absent on
     // the (stale) belief no GCP secret existed. Direct Secret Manager
     // inspection confirmed real, non-PLACEHOLDER keys already provisioned
@@ -1230,7 +1249,7 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
     'synthetic',
     'vercel-ai-gateway',
     'xiaomi-mimo',
-    // LOTE AA (2026-08-02) — byteplus (BytePlus ModelArk), new catalog row
+    // 2026-08-02 — byteplus (BytePlus ModelArk), new catalog row
     // + dedicated BytePlusModelArkAdapter. Same operational SHAPE as
     // maritaca-ai above (auth proven, execution gated upstream), but the
     // gate is entitlement rather than billing.
@@ -1356,26 +1375,26 @@ export const CONSOLIDATION_MATRIX: Record<ConsolidationBucket, readonly string[]
  */
 export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
   // Catalog hosted — no GCP secret under any known alias
-  //   pre-LOTE-M count = 29
-  //   LOTE M 2026-04-23 initial additions = 12 (arcee, atlascloud, avian,
+  //   pre-2026-04-23 count = 29
+  //   2026-04-23 initial additions = 12 (arcee, atlascloud, avian,
   //     gmi, infermatic, inflection, mancer, phala, relace, siliconflow,
   //     stepfun, venice)
-  //   Sublote A 2026-04-23 refinement = −1 (venice → partial).
-  //   Sublote B 2026-04-23 refinement = −4 (atlascloud, avian, mancer,
+  //   group A 2026-04-23 refinement = −1 (venice → partial).
+  //   group B 2026-04-23 refinement = −4 (atlascloud, avian, mancer,
   //     phala all promoted to `partial` after HTTP 200 public /models
   //     probe against canonical baseUrl).
-  //   Sublote D1 2026-04-24 refinement = −16:
+  //   promotion group D1 2026-04-24 refinement = −16:
   //     −13 out of credentials-missing entirely (9 secret-absent →
   //        live-validation, 4 secret-absent → upstream-suspended).
   //     −3 same-bucket move (secret-absent → auth-incomplete for
   //        togetherai/siliconflow/stepfun — keys provisioned but
   //        upstream rejects the format).
   //     Post-D1 secret-absent total = 36 − 16 = 20
-  //     (Of those 20: 17 pre-LOTE-M survivors + 3 LOTE-M survivors.
+  //     (Of those 20: 17 pre-2026-04-23 survivors + 3 from the same additions.
   //      gmi is notable — operator announced provisioning on 2026-04-24
   //      but GCP re-scan found no matching secret, so gmi stays here
   //      until the actual secret lands.)
-  // 2026-08-01 (LOTE Y): −bfl, −minimax, −nscale, −recraft, −runwayml,
+  // 2026-08-01: −bfl, −minimax, −nscale, −recraft, −runwayml,
   // −synthetic, −vercel-ai-gateway, −xiaomi-mimo, −zai (9 total). Direct
   // GCP Secret Manager inspection confirmed real, non-PLACEHOLDER keys
   // already provisioned for all nine — none were actually secret-absent.
@@ -1385,19 +1404,23 @@ export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
   // (real WATSONX_APIKEY, moved to auth-incomplete below — project-id is
   // the actual gap, not the key) and −v0 (real, working V0_API_KEY, moved
   // to wrong-integration-shape below — since promoted further to
-  // live-validation in LOTE Z 2026-08-02 once V0Adapter landed; the
+  // live-validation on 2026-08-02 once V0Adapter landed; the
   // subclass is now an empty array). See CONSOLIDATION_MATRIX
-  // live-validation/upstream-suspended bucket entries (LOTE Y/Z) for full
+  // live-validation/upstream-suspended bucket entries for full
   // evidence.
   'secret-absent': [
-    // Pre-LOTE-M survivors post-LOTE-Y (8 of original 29)
+    // Pre-2026-04-23 survivors as of 2026-08-01 (8 of original 29).
+    // lambda-ai moved OUT to CONSOLIDATION_MATRIX['upstream-suspended']
+    // 2026-11-06 — same reasoning inflection used to leave this subclass
+    // on 2026-09-10 (see that entry above): the root cause was never a
+    // missing secret, it just took until 2026-11-06 for the matrix to
+    // catch up to the vendor's own 2025-09-25 shutdown.
     'databricks',
-    'lambda-ai',
     'morph',
     'nebius',
     'scaleway',
     'volcano',
-    // LOTE M 2026-04-23 survivors (2 of original 7 as of 2026-09-10 —
+    // 2026-04-23 addition survivors (2 of original 7 as of 2026-09-10 —
     // infermatic promoted to live by D1; siliconflow/stepfun moved to
     // auth-incomplete by D1; inflection moved OUT to
     // CONSOLIDATION_MATRIX['defunct-unreachable'] 2026-09-10 — see that
@@ -1437,14 +1460,14 @@ export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
     'local-piper',
     'self-hosted', // generic self-hosted adapter
   ],
-  // Multi-piece auth where one component is absent (2 post-LOTE-M)
+  // Multi-piece auth where one component is absent (2 post-2026-04-23)
   //
   // aws-sagemaker: requires classic SigV4 secret access key (40-char base64),
   //   but GCP only holds ABSK-prefixed Bedrock API bearer tokens. The
   //   <prefix>-aws-key-id (AKIA... classic access key id) has no matching
   //   <prefix>-aws-secret-access-key pair in the vault.
   //
-  // qianfan (LOTE M 2026-04-23): Baidu Qianfan exposes two auth paths:
+  // qianfan (2026-04-23): Baidu Qianfan exposes two auth paths:
   //   v1 legacy — AK+SK → OAuth access_token → query-param (backed by
   //     GCP secrets <prefix>-baidu-{key,secret,base-url}, BUT all three are
   //     literal "PLACEHOLDER" strings at HEAD so they cannot drive
@@ -1457,9 +1480,9 @@ export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
   //   v2 has no secret at all. Promotion to live-validation requires
   //   EITHER (a) real baidu-key + baidu-secret for the legacy adapter
   //   that this repo does not ship, OR (b) a new QIANFAN_API_KEY for the
-  //   v2 OAI-compat catalog row that this lot added.
+  //   v2 OAI-compat catalog row added on 2026-04-23.
   //
-  // togetherai (Sublote D1 2026-04-24): <prefix>-togetherai-api-key exists
+  // togetherai (promotion group D1 2026-04-24): <prefix>-togetherai-api-key exists
   //   in GCP (25B, prefix "<redacted-key-prefix>…") but POST /v1/chat/completions returns
   //   HTTP 401 {"error":{"message":"Invalid API key provided. You can find
   //   your API key at https://api.together.ai/settings/api-keys."...}}.
@@ -1469,21 +1492,21 @@ export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
   //   dashboard. Auth-incomplete because the VAULT component exists but
   //   the credential's current state prevents upstream validation.
   //
-  // siliconflow (Sublote D1 2026-04-24): <prefix>-siliconflow-api-key exists
+  // siliconflow (promotion group D1 2026-04-24): <prefix>-siliconflow-api-key exists
   //   (51B, prefix "<redacted-key-prefix>…") but POST /v1/chat/completions returns HTTP
   //   401 with body as a bare JSON string "Api key is invalid" (15 bytes,
   //   oai-compat-quirks shape). The sk- prefix looks OpenAI-style rather
   //   than SiliconFlow's standard format; probable format mismatch or
   //   account-scope issue. Operator must re-issue.
   //
-  // stepfun (Sublote D1 2026-04-24): <prefix>-stepfun-api-key exists (65B)
+  // stepfun (promotion group D1 2026-04-24): <prefix>-stepfun-api-key exists (65B)
   //   but POST /v1/chat/completions returns HTTP 401 with OAI-shape body
   //   {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}}.
   //   Endpoint confirmed alive (verbatim OpenAI error shape). Operator
   //   must verify the key is correctly associated with the StepFun
   //   account and has the required access tier.
   //
-  // 2026-07-30 (LOTE W): −togetherai, −siliconflow, −stepfun, all promoted
+  // 2026-07-30: −togetherai, −siliconflow, −stepfun, all promoted
   // to live-validation. togetherai's key was re-issued in the canonical
   // tgp_v1_* format (the D1 "key_" prefix was the actual problem, exactly
   // as this comment's format-mismatch diagnosis predicted). siliconflow
@@ -1491,11 +1514,11 @@ export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
   // wrong-regional-baseUrl bugs (siliconflow needed .com not .cn; stepfun
   // needed .ai not .com) that happened to also 401 in a way that read as
   // auth-incomplete. See CONSOLIDATION_MATRIX `live-validation` bucket
-  // (LOTE W) and providers.catalog.ts for the full evidence and baseUrl
+  // (2026-07-30) and providers.catalog.ts for the full evidence and baseUrl
   // corrections.
   //
   // watsonx (2026-08-01, auth-completeness review only — NO live call was
-  // attempted, unlike every other LOTE Y entry): WATSONX_APIKEY is real
+  // attempted, unlike every other 2026-08-01 entry): WATSONX_APIKEY is real
   // and provisioned (44 chars, consistent with IBM Cloud API key format)
   // and correctly wired via load-secrets-into-env.ts, moving it OUT of
   // secret-absent. But WATSONX_PROJECT_ID has no matching GCP secret under
@@ -1518,7 +1541,7 @@ export const CREDENTIALS_MISSING_SUBCLASS: Record<string, readonly string[]> = {
   // 'wrong-integration-shape' (2026-08-01 → 2026-08-02): v0 was the SOLE
   // member — the catalog's oai-compat-pure integrationClass targeted a
   // /v1/chat/completions surface that doesn't exist for this vendor (see
-  // the LOTE Z writeup in CONSOLIDATION_MATRIX['live-validation'] for the
+  // the v0 writeup in CONSOLIDATION_MATRIX['live-validation'] for the
   // full before/after). A dedicated V0Adapter now implements the real
   // Platform API and is live-verified, so v0 moved to live-validation and
   // this subclass has no members. Left as an explicit empty array (rather
@@ -1721,7 +1744,7 @@ export type DiscoveryComplianceClass = (typeof DISCOVERY_COMPLIANCE_BUCKETS)[num
  *                                                       runwayml, bfl, inworld, v0, xiaomi-mimo —
  *                                                       all `reason: 'no-list-endpoint'`. NOTE:
  *                                                       xiaomi-mimo left this bucket 2026-08-01
- *                                                       (LOTE Y, wrong-domain fix uncovered a
+ *                                                       (2026-08-01, wrong-domain fix uncovered a
  *                                                       real /v1/models surface) — this count and
  *                                                       list predate that move; see the bucket
  *                                                       array itself for current membership.)
@@ -1753,10 +1776,10 @@ export type DiscoveryComplianceClass = (typeof DISCOVERY_COMPLIANCE_BUCKETS)[num
  * catalog drafting. Surfaced by test J3 (catalog static-inventory must
  * map to a non-compliant bucket).
  *
- * LOTE AT (2026-09-09), GAP-AK-6 closure: `relace` promoted from
+ * 2026-09-09, GAP-AK-6 closure: `relace` promoted from
  * `non-compliant-hardcoded-inventory` (was 2: inflection, relace) to
  * `compliant-dynamic-discovery` (was 62; the "Distribution at HEAD" table
- * above predates several later LOTEs' promotions and is not re-totaled per
+ * above predates several later promotions and is not re-totaled per
  * change — the bucket arrays themselves are the source of truth, checked
  * structurally by discovery-compliance-registry.test.ts J1/J4/J5, not by
  * this literal count). `non-compliant-hardcoded-inventory` now holds only
@@ -1770,7 +1793,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
   // response, and writes canonical Model rows to the DB. The /v1/models
   // response for these providers reflects runtime-materialised inventory.
   'compliant-dynamic-discovery': [
-    // ── LOTE AK (2026-09-04) — 4 promotions from hardcoded inventory ─────
+    // ── 2026-09-04 — 4 promotions from hardcoded inventory ─────
     // Each of these shipped a hand-curated model list while the vendor was
     // in fact serving a real listing endpoint. Route existence was proven
     // per provider by a DISCRIMINATED unauthenticated probe: `/v1/models`
@@ -1787,13 +1810,13 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     //              were stale against the live body.
     'avian', // /v1/models 200 PUBLIC vs control 404; pure OAI body carrying
     //         context_length/display_name the pinned list lacked.
-    // LOTE AL (2026-09-05): qianfan promoted — /v2/models 403 AccessDenied
+    // 2026-09-05: qianfan promoted — /v2/models 403 AccessDenied
     // vs control 404 ResourceNotFound (route real, BCE-signed auth is the
     // gate); official docs confirm a standard {data:[{id,context_length,
     // ...}]} body, already covered by the hub parser. pinnedFallback
     // deleted from the catalog row.
     'qianfan',
-    // LOTE AR (2026-09-06): vivgrid promoted — an authenticated probe with
+    // 2026-09-06: vivgrid promoted — an authenticated probe with
     // the real <prefix>-vivgrid-key found GET /v1/models -> 200, a genuine
     // OpenAI-shaped {object:"list",data:[{id,object,created,owned_by}]}
     // body listing real model ids (BAAI/bge-m3, claude-haiku-4-5, claude-
@@ -1801,7 +1824,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // unauthenticated versions still 401, matching the prior blanket-
     // middleware read). pinnedFallback deleted from the catalog row.
     'vivgrid',
-    // LOTE AT (2026-09-09), GAP-AK-6 closure: relace promoted — the official
+    // 2026-09-09, GAP-AK-6 closure: relace promoted — the official
     // OpenAPI spec (docs.relace.ai/api-reference/openapi.json) documents
     // `GET /models` on models.relace.ai ("the catalog for open-weight
     // models hosted by Relace"), Bearer-authed, returning a standard
@@ -1858,7 +1881,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // 2026-06: alibaba catalog entry added (oai-compat-pure /models discovery
     // on dashscope) — registered here to keep J1 partition complete.
     'alibaba',
-    // Sublote D1 promotions (8 — credential provisioned 2026-04-24)
+    // promotion group D1 promotions (8 — credential provisioned 2026-04-24)
     'groq',
     'deepinfra',
     'huggingface',
@@ -1888,7 +1911,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // pinnedFallback in catalog is the inventory of record). xiaomi-mimo
     // was ALSO demoted 2026-04-28 alongside v0 on the SAME reasoning, but
     // that reasoning was based on the wrong host (platform.xiaomimimo.com,
-    // the marketing SPA). 2026-08-01 LOTE Y corrected baseUrl to
+    // the marketing SPA). 2026-08-01 corrected baseUrl to
     // api.xiaomimimo.com, which has a genuine, working /v1/models endpoint
     // (200, real JSON, 6 models) — promoted BACK to compliant-dynamic-
     // discovery. See registry-sync note above and pinnedFallback-by-design
@@ -1903,7 +1926,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'siliconflow',
     'stepfun',
     'togetherai',
-    // Sublote A/B confirmed /models 200 public against canonical baseUrl (3)
+    // group A/B confirmed /models 200 public against canonical baseUrl (3)
     'venice',
     'mancer',
     'phala',
@@ -1913,7 +1936,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // central discovery service via the catalog `fetcherClass` field;
     // execution path flipped `execution-only` → `discovery+execution`.
     'bytez',
-    // LOTE O (2026-07-10) — apertis, inception. Both confirmed via doc
+    // 2026-07-10 — apertis, inception. Both confirmed via doc
     // research to expose a real `GET /v1/models` (OpenAI-shaped) surface
     // consumed by the generic OpenAICompatibleHubModelFetcher; no probe
     // ran this session (see consolidation-matrix `no-live-validation`),
@@ -1921,29 +1944,29 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // whether a probe has confirmed it live yet.
     'apertis',
     'inception',
-    // LOTE P (2026-07-11) — empiriolabs. Real GET /v1/models confirmed
+    // 2026-07-11 — empiriolabs. Real GET /v1/models confirmed
     // live (134+ models, OpenAI-list shape), consumed by the generic hub
     // fetcher same as apertis/inception.
     'empiriolabs',
-    // LOTE Q (2026-07-12) — concentrate. UNAUTHENTICATED /v1/models/
+    // 2026-07-12 — concentrate. UNAUTHENTICATED /v1/models/
     // confirmed live 2026-07-12 (`{object:"list",data:[{id,owned_by,...}]}`
     // — same shape the generic hub fetcher expects). The provider's own
     // richer per-provider enrichment endpoints are NOT consumed here.
     'concentrate',
-    // LOTE R (2026-07-13) — fastrouter. UNAUTHENTICATED /api/v1/models
+    // 2026-07-13 — fastrouter. UNAUTHENTICATED /api/v1/models
     // confirmed live 2026-07-13 (`{data:[{id,creator,pricing,...}]}` —
     // same shape the generic hub fetcher expects, plus a real `pricing`
     // object directly on the flat list unlike apertis/empiriolabs/
     // concentrate).
     'fastrouter',
-    // LOTE S (2026-07-13) — perplexity-agent. AUTHENTICATED GET /v1/models
+    // 2026-07-13 — perplexity-agent. AUTHENTICATED GET /v1/models
     // confirmed live 2026-07-13 — real OpenAI-list shape
     // (`{data:[{id,object,owned_by,created}]}`), 32 real models across 6
     // vendor families. Unlike the classic `perplexity` row (no /models
     // endpoint at all, pinnedFallback by design), the Agent API surface has
     // genuine dynamic discovery.
     'perplexity-agent',
-    // LOTE T (2026-07-13) — ailin. Compliant by shape, same reasoning as
+    // 2026-07-13 — ailin. Compliant by shape, same reasoning as
     // apertis/inception above (no live probe this session, but the
     // discovery SHAPE is what this bucket classifies). GET /v1/models
     // returns id + a provider-attribution field the generic fetcher
@@ -1958,7 +1981,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // this is a 70k-model, constantly-shifting catalog, and pinning a
     // fallback list would misrepresent it (see catalog entry notes).
     'ailin',
-    // LOTE U (2026-07-29) — sakana-ai. AUTHENTICATED GET /v1/models
+    // 2026-07-29 — sakana-ai. AUTHENTICATED GET /v1/models
     // confirmed live 2026-07-29 with a real key from GCP secret
     // `<prefix>-sakana-ai-key`: HTTP 200, real OpenAI-list shape
     // (`{object:"list",data:[{id,object,created,owned_by}]}`), 5 real
@@ -1969,7 +1992,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // but that's an execution-time/billing concern, not a discovery-shape
     // one; the /v1/models surface itself is genuinely live and compliant.
     'sakana-ai',
-    // LOTE V (2026-08-01) — maritaca-ai. AUTHENTICATED GET /v1/models
+    // 2026-08-01 — maritaca-ai. AUTHENTICATED GET /v1/models
     // confirmed live 2026-08-01 with a real key from GCP secret
     // `<prefix>-maritaca-key`: HTTP 200, real OpenAI-list shape
     // (`{object:"list",data:[{id,object,created,owned_by,context_length,
@@ -1983,7 +2006,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // live and compliant (see upstream-suspended above for the
     // execution-side classification).
     'maritaca-ai',
-    // LOTE AA (2026-08-02) — byteplus (BytePlus ModelArk). AUTHENTICATED
+    // 2026-08-02 — byteplus (BytePlus ModelArk). AUTHENTICATED
     // GET https://ark.ap-southeast.bytepluses.com/api/v3/models confirmed
     // live 2026-08-02 with the real key from GCP secret
     // `<prefix>--byteplus-key`: HTTP 200, `{object, data:[…]}`, 52 real model
@@ -2016,7 +2039,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // on the account), but that is an entitlement/execution concern, not a
     // discovery-shape one; see upstream-suspended above.
     'byteplus',
-    // LOTE AB (2026-08-10) — digitalocean. AUTHENTICATED GET
+    // 2026-08-10 — digitalocean. AUTHENTICATED GET
     // https://inference.do-ai.run/v1/models confirmed live 2026-08-10 with
     // the real key from GCP secret `<prefix>-digitalocean-key`: HTTP 200,
     // `{object:"list",data:[{id,object,created,owned_by,context_length,
@@ -2027,18 +2050,18 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // 'live-validation' above) — this row skipped the upstream-suspended
     // stopover entirely.
     'digitalocean',
-    // LOTE AC (2026-08-21) — wafer. GET https://pass.wafer.ai/v1/models is
+    // 2026-08-21 — wafer. GET https://pass.wafer.ai/v1/models is
     // the documented source of truth for the Serverless catalog
     // (docs.wafer.ai/serverless/api-reference): standard OpenAI
     // `{object:"list",data:[{id,object,created,owned_by,max_model_len,
     // zdr_supported,wafer:{capabilities,pricing}}]}` shape — consumable by
-    // the generic OpenAICompatibleHubModelFetcher (which since this lot
+    // the generic OpenAICompatibleHubModelFetcher (which since onboarding
     // also reads the `wafer` vendor blob: cents→USD pricing,
     // capability booleans, context length). Not live-probed yet (gcloud
     // ADC expired — see CONSOLIDATION_MATRIX 'no-live-validation'), but
     // this registry answers inventory-shape, not reachability.
     'wafer',
-    // LOTE AF (2026-08-21) — umans. GET https://api.code.umans.ai/v1/models
+    // 2026-08-21 — umans. GET https://api.code.umans.ai/v1/models
     // confirmed live UNAUTHENTICATED 2026-08-21: 200, standard
     // `{object:"list",data:[{id,object,created,owned_by,context_length,
     // pricing:{input,output}}]}` (7 models) — generic hub fetcher shape,
@@ -2046,7 +2069,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // map with deprecation + base_model.provider + capabilities) noted
     // for future enrichment.
     'umans',
-    // LOTE AG (2026-08-21) — trustedrouter. GET
+    // 2026-08-21 — trustedrouter. GET
     // https://api.trustedrouter.com/v1/models confirmed live
     // UNAUTHENTICATED 2026-08-21: 200, 559 models in the EXACT OpenRouter
     // shape (`data:[{id,name,context_length,architecture:{input_modalities,
@@ -2054,7 +2077,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // top_provider}]`) — same shape the generic hub fetcher already
     // consumes for openrouter.
     'trustedrouter',
-    // LOTE AE (2026-08-21) — unorouter. Endpoint EXISTENCE proven by
+    // 2026-08-21 — unorouter. Endpoint EXISTENCE proven by
     // differential probe (GET /v1/models -> 401 anon while /v1/<bogus> ->
     // 404, i.e. a per-route auth gate, 2026-08-21); response shape not
     // yet observed (needs the key) but the platform is documented as
@@ -2062,7 +2085,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // expected consumer. Re-verify the shape on first authenticated
     // discovery run.
     'unorouter',
-    // LOTE AH (2026-09-03) — 25 docs-onboarded providers. Each is wired to
+    // 2026-09-03 — 25 docs-onboarded providers. Each is wired to
     // the generic OpenAICompatibleHubModelFetcher at the documented
     // /models path on an OpenAI-compatible host (docs-confirmed shapes;
     // baseten and kilo docs fetched directly this session, the rest from
@@ -2094,13 +2117,13 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'stepfun-cn',
     'minimax-cn',
     'xiaomi-token-plan',
-    // LOTE AI (2026-09-03) — 92 hosted docs-onboarded providers (roster
+    // 2026-09-03 — 92 hosted docs-onboarded providers (roster
     // convergence batch 2). Each is wired to the generic
     // OpenAICompatibleHubModelFetcher at the documented /models path on an
     // OpenAI-compatible host (per first-party docs / roster evidence).
     // No authenticated probe ran this session — this registry answers
     // inventory-shape (docs-declared), not reachability; re-verify each
-    // LOTE AJ (2026-09-03): docs-declared /models surface (merge and
+    // 2026-09-03: docs-declared /models surface (merge and
     // minimax-token-plan[-cn] verified against fetched first-party docs;
     // infomaniak/llmgateway/ebcloud confidence MED/LOW — hosts partly
     // unreachable this session; auriko/saladcloud docs fetched).
@@ -2112,7 +2135,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'auriko',
     'saladcloud',
     'ebcloud',
-    // LOTE AL (2026-09-05): reopened false-NPI rows, round 2 — same
+    // 2026-09-05: reopened false-NPI rows, round 2 — same
     // docs-declared /models shape, no authenticated probe this session.
     'ambient',
     'amd',
@@ -2219,7 +2242,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'vertex-ai', // /publishers/{publisher}/models — deployment-scoped
     'aws-bedrock', // /foundation-models — Bearer or SigV4
     'aws-sagemaker', // /endpoints — operator-provisioned
-    // LOTE AN (2026-09-05, GAP-AK-6): promoted out of
+    // 2026-09-05, GAP-AK-6: promoted out of
     // `non-compliant-runtime-not-materialized`. DatabricksModelFetcher now
     // enumerates GET /api/2.0/serving-endpoints (workspace-scoped, Bearer
     // DATABRICKS_TOKEN) and the row's 9-model pinnedFallback was removed —
@@ -2252,13 +2275,13 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
   // /v1/models was reporting 22 model rows under "non-compliant" when
   // they were operator-curated by-design pins.
   'pinnedFallback-by-design': [
-    // 'vivgrid' REMOVED 2026-09-06 (LOTE AR). The "global 401 gate, route
+    // 'vivgrid' REMOVED 2026-09-06. The "global 401 gate, route
     // existence can't be proven" verdict is obsolete: an authenticated
     // probe with the real <prefix>-vivgrid-key found GET /v1/models -> 200, a
     // genuine OpenAI-shaped model list, vs. 405 on a same-host control path.
     // pinnedFallback dropped from the catalog row; promoted to
     // compliant-dynamic-discovery, see below.
-    // 'perplexity' REMOVED 2026-09-04 (LOTE AK). The "docs explicitly state
+    // 'perplexity' REMOVED 2026-09-04. The "docs explicitly state
     // no /models endpoint" verdict is obsolete. Discriminated live probe:
     // GET /v1/models → 401 invalid_api_key while GET /v1/<nonsense> → 404 on
     // the same host, which proves the listing route exists and is merely
@@ -2269,7 +2292,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     //           (recraftv3, recraftv2); execution-only integrationMode.
     'runwayml', // pinnedFallback.reason: 'no-list-endpoint' — video-only
     //            (gen3*); execution-only integrationMode. RECONFIRMED
-    //            2026-09-06 (LOTE AR) with a real, verified-valid
+    //            2026-09-06 with a real, verified-valid
     //            RUNWAYML_API_KEY: GET /v1/models -> 404 (generic Express
     //            'Cannot GET /v1/models'), byte-for-byte analogous to a
     //            same-host control path 404 — genuinely no route, not an
@@ -2295,7 +2318,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'v0', // pinnedFallback.reason: 'no-list-endpoint' — api.v0.dev/v1/models
     //      returns HTTP 404 not_found_error; public docs describe
     //      chats/projects/deployments shape, not a model selector.
-    // xiaomi-mimo REMOVED 2026-08-01 (LOTE Y) — the 'no-list-endpoint'
+    // xiaomi-mimo REMOVED 2026-08-01 — the 'no-list-endpoint'
     // verdict was based on the wrong host (platform.xiaomimimo.com); the
     // corrected host api.xiaomimimo.com has a genuine, working /v1/models
     // endpoint. pinnedFallback dropped from the catalog row; promoted to
@@ -2304,7 +2327,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     //         image-enhance pipelines (standard/high-fidelity); moved here
     //         from not-applicable-non-model-surface when the runnable-gap
     //         pass gave it a curated pinned inventory (2026-06-11, J3).
-    //         RECONFIRMED 2026-09-06 (LOTE AR) with a real, verified-valid
+    //         RECONFIRMED 2026-09-06 with a real, verified-valid
     //         TOPAZ_API_KEY: GET /image/v1/models -> 404 {"message":"Not
     //         Found"}, identical JSON shape to a same-host control path.
     //         The SAME key against the adapter's real endpoint (POST
@@ -2321,12 +2344,12 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
   // the static array, move to `compliant-dynamic-discovery`. This
   // bucket should shrink over time.
   //
-  // relace REMOVED 2026-09-09 (LOTE AT, GAP-AK-6 closure): the official
+  // relace REMOVED 2026-09-09 (GAP-AK-6 closure): the official
   // OpenAPI spec confirms a real GET /models on models.relace.ai (see the
   // `compliant-dynamic-discovery` entry above) — parser written, pin
   // dropped, moved there.
   'non-compliant-hardcoded-inventory': [
-    'inflection', // pinnedFallback.reason: 'proprietary-schema' — Sublote B
+    'inflection', // pinnedFallback.reason: 'proprietary-schema' — group B
     //              confirmed 404 on candidate OAI paths; vendor's discovery
     //              surface, when available, is non-OAI shape.
   ],
@@ -2335,7 +2358,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
   // has nothing to list in /v1/models. Promotion path: vendor publishes
   // a discovery API.
   'non-compliant-no-machine-readable-discovery': [
-    // LOTE AJ (2026-09-03): execution-only rows whose upstreams expose NO
+    // 2026-09-03: execution-only rows whose upstreams expose NO
     // machine-readable model listing (cloudflare-ai-gateway gateway host,
     // tinker SDK/CLI-only checkpoints, modal workspace-scoped endpoints,
     // meta preview). No fabricated inventory — models enter only via
@@ -2343,15 +2366,15 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'cloudflare-ai-gateway',
     'tinker',
     'modal',
-    // 'meta' REMOVED 2026-09-04 (LOTE AK) — the row was a duplicate of
+    // 'meta' REMOVED 2026-09-04 — the row was a duplicate of
     // 'llama' pointed at the docs host; 'llama' has a probe-confirmed
     // /compat/v1/models (401, i.e. real and auth-gated) and lives in
     // compliant-dynamic-discovery.
     'sap', // SAP AI Core — workspace-local deployment IDs, no model-listing
     'snowflake', // Cortex — function-based API, no model-listing endpoint
-    // LOTE AU (2026-09-08): aivideoapi (third-party Runway aggregator) — no
+    // 2026-09-08: aivideoapi (third-party Runway aggregator) — no
     // /models route documented anywhere across all 11 reference pages
-    // fetched this lot; `model` is a closed literal (gen2|gen3|gen4)
+    // fetched this session; `model` is a closed literal (gen2|gen3|gen4)
     // validated by AivideoapiAdapter itself, not discovered.
     'aivideoapi',
   ],
@@ -2366,10 +2389,10 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // via BytezNativeModelFetcher; entry removed from this bucket.
     'voyage', // /v1/models exists upstream, fetcher not wired
     'azure-openai', // /openai/deployments exists, deployment-listing not wired
-    // LOTE AN (2026-09-05) — 'databricks' CLOSED and promoted to
+    // 2026-09-05 — 'databricks' CLOSED and promoted to
     // compliant-deployment-discovery: DatabricksModelFetcher wires
     // GET /api/2.0/serving-endpoints; pinnedFallback removed from the row.
-    // LOTE AK (2026-09-04) — writer / atlascloud / avian CLOSED and promoted
+    // 2026-09-04 — writer / atlascloud / avian CLOSED and promoted
     // to compliant-dynamic-discovery. All three sat in this bucket since
     // 2026-04 with the surface already documented as existing; the blocker
     // was believed to be the parser. It is not: the hub fetcher's
@@ -2377,7 +2400,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     // which covers Writer's `{models:[…]}` and AtlasCloud's
     // `{code,msg,data:[…]}` wrapper as well as Avian's pure OAI body.
     // pinnedFallback removed from all three catalog rows.
-    // LOTE AL (2026-09-05) — qianfan CLOSED and promoted to
+    // 2026-09-05 — qianfan CLOSED and promoted to
     // compliant-dynamic-discovery. Official docs
     // (cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y) confirm GET /v2/models
     // returns a standard {data:[{id,context_length,...}]} body — the
@@ -2421,7 +2444,7 @@ export const DISCOVERY_COMPLIANCE_REGISTRY: Record<DiscoveryComplianceClass, rea
     'lm-studio',
     'xinference',
     'triton',
-    // LOTE AI (2026-09-03) — three more opt-in localhost OAI-compat
+    // 2026-09-03 — three more opt-in localhost OAI-compat
     // runtimes mirroring ollama/lm-studio semantics (authScheme none,
     // apiKeyOptional, opt-in via *_URL env). Discovery is a function of
     // the operator's local runtime by design.
@@ -2480,9 +2503,9 @@ export function getDiscoveryComplianceClass(
  * accidentally include them. They are NOT part of the consolidation matrix
  * proper (the test asserts disjointness).
  *
- * ## Triage decision (2026-04-23 — Lot B closure applied + backlog cleared):
+ * ## Triage decision (2026-04-23 — Pass B closure applied + backlog cleared):
  *
- *   - `writer`, `upstage`, `rekaai`: CLOSED as of 2026-04-23 via Lot B
+ *   - `writer`, `upstage`, `rekaai`: CLOSED as of 2026-04-23 via pass B
  *     (catalog rows, factory registrations, secret mappings added). They
  *     are no longer orphans — they are canonical providers in the
  *     `live-validation` bucket above.
@@ -2499,9 +2522,9 @@ export function getDiscoveryComplianceClass(
  *     removed to avoid re-breaking a settled decision.
  */
 export const NON_CANONICAL_PROVIDERS = {
-  // Empty as of 2026-04-23 — Lot B closed writer/upstage/rekaai. If a
+  // Empty as of 2026-04-23 — Pass B closed writer/upstage/rekaai. If a
   // future orphan needs transient tracking (adapter on disk, no catalog
-  // row, no factory), it goes here until the closure lot is shipped.
+  // row, no factory), it goes here until the closure pass is shipped.
   pending_closure: [] as const,
   // Empty as of 2026-04-23 — backlog verified clean via grep. See
   // triage note above for the full reasoning.
@@ -2522,34 +2545,34 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
     claim: '0 live probes this session',
     superseded_at: '2026-04-23',
     reason:
-      '41 HTTP probes were executed in the 2026-04-23 consolidation session; 28 canonical providers classified as live-validation at first-pass, 31 after Lot B closure of writer/upstage/rekaai.',
+      '41 HTTP probes were executed in the 2026-04-23 consolidation session; 28 canonical providers classified as live-validation at first-pass, 31 after pass B closure of writer/upstage/rekaai.',
   },
   {
     claim: '29 providers live-validated',
     superseded_at: '2026-04-23',
     reason:
-      'The 29 figure belonged to a prior probe session. Pre-Lot-B this consolidation recorded 28 canonical live-validated providers; post-Lot-B (writer/upstage/rekaai promoted from orphan to canonical in the same turn) the figure is 31.',
+      'The 29 figure belonged to a prior probe session. pre-pass-B this consolidation recorded 28 canonical live-validated providers; post-pass-B (writer/upstage/rekaai promoted from orphan to canonical in the same turn) the figure is 31.',
   },
   {
     claim: '32 providers live-validated',
     superseded_at: '2026-04-23',
     reason:
-      'The 32 figure counted writer/upstage/rekaai/ai21 as canonical, but at the time only ai21 remained non-canonical. As of Lot B closure in this session, writer/upstage/rekaai ARE canonical (with probe-pre-closure-200 evidence); ai21 remains non-canonical pending removal. The correct canonical count for that probe set is now 31.',
+      'The 32 figure counted writer/upstage/rekaai/ai21 as canonical, but at the time only ai21 remained non-canonical. As of pass B closure in this session, writer/upstage/rekaai ARE canonical (with probe-pre-closure-200 evidence); ai21 remains non-canonical pending removal. The correct canonical count for that probe set is now 31.',
   },
   {
     claim: 'canonical count = 87',
     superseded_at: '2026-04-23',
     reason:
-      'At first-pass of this session the audit recorded catalog=65 + switch=22 = 87. Lot B closure (writer/upstage/rekaai orphan-to-canonical) brings catalog=68 + switch=22 = 90. The invariant test does NOT pin the number; it pins structural identity (matrix total equals canonical union size).',
+      'At first-pass of this session the audit recorded catalog=65 + switch=22 = 87. Pass B closure (writer/upstage/rekaai orphan-to-canonical) brings catalog=68 + switch=22 = 90. The invariant test does NOT pin the number; it pins structural identity (matrix total equals canonical union size).',
   },
   {
     claim: 'canonical count = 90',
     superseded_at: '2026-04-23',
     reason:
-      'Post Lot B and pre LOTE M the audit recorded catalog=68 + switch=22 = 90. LOTE M 2026-04-23 complement lot (arcee, atlascloud, avian, gmi, infermatic, inflection, mancer, phala, qianfan, relace, siliconflow, stepfun, venice — 13 net adds: 12 hosted OAI-compat + 1 catalog-only) brings catalog=81 + switch=22 = 103. The invariant test still pins structural identity, not the number; this claim exists so a grep for `= 90` against the matrix surfaces as explicitly superseded rather than looking authoritative.',
+      'Post pass B and pre-2026-04-23 the audit recorded catalog=68 + switch=22 = 90. The 2026-04-23 catalog-complement pass (arcee, atlascloud, avian, gmi, infermatic, inflection, mancer, phala, qianfan, relace, siliconflow, stepfun, venice — 13 net adds: 12 hosted OAI-compat + 1 catalog-only) brings catalog=81 + switch=22 = 103. The invariant test still pins structural identity, not the number; this claim exists so a grep for `= 90` against the matrix surfaces as explicitly superseded rather than looking authoritative.',
   },
   {
-    claim: '31 providers live-validated (post Lot B, pre late-pass)',
+    claim: '31 providers live-validated (post pass B, pre late-pass)',
     superseded_at: '2026-04-23',
     reason:
       'Late-pass probes on 2026-04-23 promoted 5 providers to live-validation (edenai re-probed with correct secret → 200/330 models; openrouter /api/v1/models → 200/349 models; cartesia /voices → 200/751 voices; deepgram /v1/models → 200 using Token auth scheme; elevenlabs /v1/voices → 200) and demoted 1 (moonshot /v1/models → 401, previously 200). Net +4 → 35 live-validated providers (24 catalog + 11 switch).',
@@ -2576,7 +2599,7 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
     claim: 'moonshot live-validated (from earlier session)',
     superseded_at: '2026-04-23',
     reason:
-      'Re-probe of api.moonshot.cn/v1/models with the same secret (<prefix>-moonshot-key) returned 401 this pass, where the previous session recorded 200. Whether the key was rotated or the public API tier changed is undetermined; moonshot is reclassified defunct-unreachable until next probe lot establishes the cause.',
+      'Re-probe of api.moonshot.cn/v1/models with the same secret (<prefix>-moonshot-key) returned 401 this pass, where the previous session recorded 200. Whether the key was rotated or the public API tier changed is undetermined; moonshot is reclassified defunct-unreachable until next probe pass establishes the cause.',
   },
   {
     claim: 'moonshot is defunct-unreachable (from the pre-final late-pass)',
@@ -2597,16 +2620,16 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
       'GCP secrets <prefix>-palabraai-id (ClientId) and <prefix>-palabraai-key (ClientSecret) exist. Probe of POST api.palabra.ai/session-storage/session with both headers returned HTTP 403 with body {"detail":"Insufficient balance","error_code":100050} — the Palabra public error-code table documents 100050 as post-authentication credit exhaustion. This is upstream-suspended (auth accepted, tier-gated), NOT credentials-missing.',
   },
   {
-    claim: 'complement lot (2026-04-23) — 21 brand names to integrate',
+    claim: 'catalog complement (2026-04-23) — 21 brand names to integrate',
     superseded_at: '2026-04-23',
     reason:
-      'Mapping table produced for Arcee/AtlasCloud/Avian/BaiduQianfan/BFL/Chutes/GMICloud/Infermatic/Inflection/Liquid/Mancer/MiniMax/ModelRun/nCompass/Phala/Reka/Relace/SiliconFlow/StepFun/Upstage/Venice. Outcome: 5 already-canonical (bfl, chutes, minimax, rekaai, upstage); 1 orphan-with-material (baidu-qianfan — has BaiduModelFetcher + secret mapping <prefix>-baidu-{key,secret,base-url}, but all 3 secrets are literal "PLACEHOLDER" and the fetcher uses deprecated ERNIE OAuth2 shape; canonical promotion deferred to a dedicated lot that (a) adds baidu-qianfan catalog row with qianfan.baidubce.com/v2 OAI-compat base URL, (b) replaces the ERNIE OAuth2 fetcher with Bearer auth, (c) requires real secret provisioning); 15 absent (arcee, atlascloud, avian, gmicloud, infermatic, inflection, liquid, mancer, modelrun, ncompass, phala, relace, siliconflow, stepfun, venice — no material in-tree, no secrets provisioned). Per the directive exigência final ("Não quero provider adicionado só porque ganhou row no catálogo"), catalog row additions were NOT committed in this lot; they await operator secret provisioning to ensure each row ships with live-validation evidence. Proposed row shapes captured in the lot report (section 14 "Próximo lote objetivo").',
+      'Mapping table produced for Arcee/AtlasCloud/Avian/BaiduQianfan/BFL/Chutes/GMICloud/Infermatic/Inflection/Liquid/Mancer/MiniMax/ModelRun/nCompass/Phala/Reka/Relace/SiliconFlow/StepFun/Upstage/Venice. Outcome: 5 already-canonical (bfl, chutes, minimax, rekaai, upstage); 1 orphan-with-material (baidu-qianfan — has BaiduModelFetcher + secret mapping <prefix>-baidu-{key,secret,base-url}, but all 3 secrets are literal "PLACEHOLDER" and the fetcher uses deprecated ERNIE OAuth2 shape; canonical promotion deferred to a dedicated pass that (a) adds baidu-qianfan catalog row with qianfan.baidubce.com/v2 OAI-compat base URL, (b) replaces the ERNIE OAuth2 fetcher with Bearer auth, (c) requires real secret provisioning); 15 absent (arcee, atlascloud, avian, gmicloud, infermatic, inflection, liquid, mancer, modelrun, ncompass, phala, relace, siliconflow, stepfun, venice — no material in-tree, no secrets provisioned). Per the directive exigência final ("Não quero provider adicionado só porque ganhou row no catálogo"), catalog row additions were NOT committed in this pass; they await operator secret provisioning to ensure each row ships with live-validation evidence. Proposed row shapes captured in the pass report.',
   },
   {
-    claim: 'LOTE M deferral — await operator secret provisioning before adding rows',
+    claim: '2026-04-23 deferral — await operator secret provisioning before adding rows',
     superseded_at: '2026-04-23',
     reason:
-      'Operator decision 2026-04-23 (message #2 of complement-lot session): "#1 Escopo completo #2 A #3 Prossiga com a melhor recomendação para cada" authorized catalog-row additions without waiting for secret provisioning. The deferral rationale (every row should ship with live-validation evidence) was superseded by the operator-level decision to land the rows now AND track each one explicitly in credentials-missing/secret-absent (or auth-incomplete for qianfan). This makes the "missing work" visible in the matrix — operators see 12 rows waiting for <PROVIDER>_API_KEY provisioning — rather than invisible in a narrative-only backlog. 13 rows added this lot (arcee, atlascloud, avian, gmi, infermatic, inflection, mancer, phala, qianfan, relace, siliconflow, stepfun, venice); the 3 NOT_ELIGIBLE providers (liquid, modelrun, ncompass) are recorded in separate historical claims below.',
+      'Operator decision 2026-04-23 (message #2 of the catalog-complement session): "#1 Escopo completo #2 A #3 Prossiga com a melhor recomendação para cada" authorized catalog-row additions without waiting for secret provisioning. The deferral rationale (every row should ship with live-validation evidence) was superseded by the operator-level decision to land the rows now AND track each one explicitly in credentials-missing/secret-absent (or auth-incomplete for qianfan). This makes the "missing work" visible in the matrix — operators see 12 rows waiting for <PROVIDER>_API_KEY provisioning — rather than invisible in a narrative-only backlog. 13 rows added this pass (arcee, atlascloud, avian, gmi, infermatic, inflection, mancer, phala, qianfan, relace, siliconflow, stepfun, venice); the 3 NOT_ELIGIBLE providers (liquid, modelrun, ncompass) are recorded in separate historical claims below.',
   },
   {
     claim: 'liquid (Liquid AI) eligible for canonical catalog inclusion',
@@ -2618,7 +2641,7 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
     claim: 'modelrun eligible for canonical catalog inclusion',
     superseded_at: '2026-04-23',
     reason:
-      'ModelRun (modelrun.xyz and known alternative domains) returned ECONNREFUSED on all probed endpoints during the 2026-04-23 complement-lot evaluation. No indexed public service fronted by the expected base URL. No adapter material exists in-tree. Cannot be canonicalized because the base URL itself is unverifiable. Status: NOT_ELIGIBLE until operator identifies the correct hostname (if the brand still operates) or confirms the service is defunct.',
+      'ModelRun (modelrun.xyz and known alternative domains) returned ECONNREFUSED on all probed endpoints during the 2026-04-23 complement evaluation. No indexed public service fronted by the expected base URL. No adapter material exists in-tree. Cannot be canonicalized because the base URL itself is unverifiable. Status: NOT_ELIGIBLE until operator identifies the correct hostname (if the brand still operates) or confirms the service is defunct.',
   },
   {
     claim: 'ncompass eligible for canonical catalog inclusion',
@@ -2627,59 +2650,59 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
       'nCompass Technologies (ncompass.tech) base URL for its production inference API is not published in public docs accessible from the probe environment. The landing pages reference a private signup flow; the actual api.* or inference.* subdomain is gated behind operator registration. Cannot add a catalog row without a verifiable baseUrl — Zod validation requires it, and a wrong URL creates silent 404-loops. Status: NOT_ELIGIBLE until operator signs up, discovers the base URL, and provisions NCOMPASS_API_KEY.',
   },
   {
-    claim: 'venice is credentials-missing / secret-absent (from LOTE M close)',
+    claim: 'venice is credentials-missing / secret-absent (from the 2026-04-23 close)',
     superseded_at: '2026-04-23',
     reason:
-      'Sublote A 2026-04-23 probed venice directly. /api/v1/models returned HTTP 200 PUBLICLY (no auth header required; even with an invalid Bearer the same 200 response body was returned — auth is IGNORED on /models), carrying 72 text models in OAI-conformant shape ({data:[{id,object,owned_by,...}]}). /api/v1/chat/completions returned HTTP 402 with a full x402 crypto-payment-protocol body (network eip155:8453 Base, USDC token 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913) when no Bearer was sent, and HTTP 401 {"error":"Authentication failed"} when an invalid Bearer was sent. Discovery surface is live-proven against the canonical adapter target; execution surface is credential-gated. Under the Sublote A rule "se houver probe real bem-sucedida, não rebaixar", venice was promoted from credentials-missing → partial. GCP still has no <prefix>-venice-* secret under any alias, so live-validation of the chat surface remains blocked. This claim is documented here (rather than silently updating the earlier claim) to make the Sublote A bucket move visible to future auditors grepping for venice.',
+      'group A 2026-04-23 probed venice directly. /api/v1/models returned HTTP 200 PUBLICLY (no auth header required; even with an invalid Bearer the same 200 response body was returned — auth is IGNORED on /models), carrying 72 text models in OAI-conformant shape ({data:[{id,object,owned_by,...}]}). /api/v1/chat/completions returned HTTP 402 with a full x402 crypto-payment-protocol body (network eip155:8453 Base, USDC token 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913) when no Bearer was sent, and HTTP 401 {"error":"Authentication failed"} when an invalid Bearer was sent. Discovery surface is live-proven against the canonical adapter target; execution surface is credential-gated. Under the group A rule "se houver probe real bem-sucedida, não rebaixar", venice was promoted from credentials-missing → partial. GCP still has no <prefix>-venice-* secret under any alias, so live-validation of the chat surface remains blocked. This claim is documented here (rather than silently updating the earlier claim) to make the group A bucket move visible to future auditors grepping for venice.',
   },
   {
-    claim: 'Sublote A (2026-04-23) produced zero bucket moves',
+    claim: 'group A (2026-04-23) produced zero bucket moves',
     superseded_at: '2026-04-23',
     reason:
-      'First-pass Sublote A narrative incorrectly concluded "4/4 stay in credentials-missing; zero moves". The rule "se houver probe real bem-sucedida, não rebaixar" is satisfied by venice /api/v1/models returning HTTP 200 against the canonical adapter base URL. Revised outcome: ONE bucket move (venice credentials-missing → partial). The other three (qianfan, siliconflow, stepfun) stay credentials-missing because their probes returned only error responses against the canonical surface — endpoint liveness is confirmed but no canonical surface is live-proven. Concrete impact: credentials-missing 59→58, partial 1→2.',
+      'First-pass group A narrative incorrectly concluded "4/4 stay in credentials-missing; zero moves". The rule "se houver probe real bem-sucedida, não rebaixar" is satisfied by venice /api/v1/models returning HTTP 200 against the canonical adapter base URL. Revised outcome: ONE bucket move (venice credentials-missing → partial). The other three (qianfan, siliconflow, stepfun) stay credentials-missing because their probes returned only error responses against the canonical surface — endpoint liveness is confirmed but no canonical surface is live-proven. Concrete impact: credentials-missing 59→58, partial 1→2.',
   },
   {
-    claim: 'Sublote A second-pass verification found new promotion opportunities',
+    claim: 'group A second-pass verification found new promotion opportunities',
     superseded_at: '2026-04-23',
     reason:
-      'Sublote A re-run 2026-04-23 with deeper probes. (1) GCP Secret Manager re-scanned WITHOUT the ailin- prefix constraint across all 82 secrets — zero matches for qianfan/venice/siliconflow/stepfun under any alias (qianfan-*, baidu-qianfan-*, silicon-flow-*, step-*, venice-ai-*). Only <prefix>-baidu-{key,secret,base-url} exist, all three still literal "PLACEHOLDER" (11 bytes each). (2) Baidu v1 AK+SK OAuth token endpoint https://aip.baidubce.com/oauth/2.0/token probed with client_id=PLACEHOLDER&client_secret=PLACEHOLDER → HTTP 401 "invalid_client / unknown client id". This is STRONGER evidence than the previous "material is placeholder" framing: Baidu\'s OAuth provider does not even recognize the client_id — the string is unregistered upstream, not merely format-wrong. qianfan classification is unchanged but the auth-incomplete subclass is now supported by upstream server-side rejection, not just local placeholder heuristic. (3) Venice /api/v1/models re-probed WITH an invalid Bearer header → HTTP 200, identical 78617-byte body to the no-auth request. Confirms the Authorization header is actively IGNORED on discovery — venice discovery is truly unauthenticated public, not "optional auth accepted". (4) siliconflow and stepfun probed on common unauth paths /health, /ping, /, /v1/health, /v1/ping → all HTTP 404 on both .cn/.com (siliconflow) and .com/.ai (stepfun). No public discovery surface exists; discovery IS credential-gated. This forecloses the Venice-style "promote on public /models" path for these two — they will move only when real secrets are provisioned. Net bucket delta this second pass: ZERO (matrix state is already consistent post first-pass Sublote A). Evidence strengthening only. .env.production, .env.test, .env.example, .env.example.clean all scanned — zero mentions of baidu/qianfan/venice/siliconflow/stepfun/ernie/step aliases.',
+      'group A re-run 2026-04-23 with deeper probes. (1) GCP Secret Manager re-scanned WITHOUT the ailin- prefix constraint across all 82 secrets — zero matches for qianfan/venice/siliconflow/stepfun under any alias (qianfan-*, baidu-qianfan-*, silicon-flow-*, step-*, venice-ai-*). Only <prefix>-baidu-{key,secret,base-url} exist, all three still literal "PLACEHOLDER" (11 bytes each). (2) Baidu v1 AK+SK OAuth token endpoint https://aip.baidubce.com/oauth/2.0/token probed with client_id=PLACEHOLDER&client_secret=PLACEHOLDER → HTTP 401 "invalid_client / unknown client id". This is STRONGER evidence than the previous "material is placeholder" framing: Baidu\'s OAuth provider does not even recognize the client_id — the string is unregistered upstream, not merely format-wrong. qianfan classification is unchanged but the auth-incomplete subclass is now supported by upstream server-side rejection, not just local placeholder heuristic. (3) Venice /api/v1/models re-probed WITH an invalid Bearer header → HTTP 200, identical 78617-byte body to the no-auth request. Confirms the Authorization header is actively IGNORED on discovery — venice discovery is truly unauthenticated public, not "optional auth accepted". (4) siliconflow and stepfun probed on common unauth paths /health, /ping, /, /v1/health, /v1/ping → all HTTP 404 on both .cn/.com (siliconflow) and .com/.ai (stepfun). No public discovery surface exists; discovery IS credential-gated. This forecloses the Venice-style "promote on public /models" path for these two — they will move only when real secrets are provisioned. Net bucket delta this second pass: ZERO (matrix state is already consistent post first-pass group A). Evidence strengthening only. .env.production, .env.test, .env.example, .env.example.clean all scanned — zero mentions of baidu/qianfan/venice/siliconflow/stepfun/ernie/step aliases.',
   },
   {
-    claim: 'LOTE M remainder (12 providers) is a uniform credentials-missing block',
+    claim: 'Remainder of the 2026-04-23 additions (12 providers) is a uniform credentials-missing block',
     superseded_at: '2026-04-23',
     reason:
-      'Sublote B 2026-04-23 applied the same probe method that promoted venice (Sublote A) to the 12 LOTE M providers still in credentials-missing/secret-absent (11 providers + 1 auth-incomplete qianfan). Method: for each provider, probe canonical adapter baseUrl across 8 paths ({/models, /v1/models, /health, /ping, /status, /info, /v1/info, /}) × 2 auth modes (no Authorization header vs invalid Bearer) = 16 probes × 12 providers = 192 probes total. Result: 4 PROMOTIONS from credentials-missing → partial on confirmed HTTP 200 public /models, 7 CONFIRMED-blocked (discovery credential-gated, no public surface), 1 catalog-only inventory (no OAI discovery surface at all, POST-only execution endpoint). Evidence per provider: (a) PROMOTED — atlascloud: api.atlascloud.ai/v1/models HTTP 200 59503 bytes (107 models, custom {code:200,msg:"succeed",data:[...]} wrapper; other 7 paths asymmetric: noauth 401 vs badauth 404, revealing server differentiates absent-header vs invalid-header). avian: api.avian.io/v1/models HTTP 200 1782 bytes (6 models, pure OAI shape; other 7 paths uniform 404). mancer: neuro.mancer.tech/oai/v1/models HTTP 200 2379 bytes no-header (9 LLaMA fiction/RP models) but HTTP 401 80 bytes with invalid Bearer — asymmetric VALIDATION where server accepts enumeration when no credential is CLAIMED but rejects claimed-invalid credentials. phala: api.redpill.ai/v1/models HTTP 200 72119 bytes (76 models via Phala SGX TEE confidential-compute routing, same body with and without invalid Bearer; other paths uniform 400 "Internal server error"). (b) CONFIRMED-BLOCKED — arcee: /models 401 both modes (other paths 404). gmi: /models 401 both modes (other paths 405 Method Not Allowed — endpoints exist but POST-only, not queryable unauth). infermatic: /models 401 both modes (other paths 404). relace: ALL 8 paths return 401 uniformly (catch-all auth middleware — no public discovery). siliconflow: /models 401 with 15-byte body (bare JSON string "Invalid token" confirming oai-compat-quirks class; other paths 404). stepfun: /models 401 with 75-byte OAI-shape error {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}} (other paths 404, 0-byte bodies). qianfan (v2 surface qianfan.baidubce.com/v2): /models 401 with 120-byte BCE-shape error (other paths 404). (c) CATALOG-ONLY CONFIRMED — inflection: /models 404 on inference.ai.inflection.ai across ALL 8 paths (root / returns 307 redirect). The correct execution surface is /external/api/inference (POST-only, no discovery sidecar); inflection is a catalog-only-inventory-candidate operationally but retains secret-absent subclass because INFLECTION_API_KEY is still the expected unblock vector. Net bucket delta: partial 2→6 (+4), credentials-missing 58→54 (−4). Secret-absent subclass 40→36 (−4: atlascloud/avian/mancer/phala removed; 7 LOTE M rows remain: arcee/gmi/infermatic/inflection/relace/siliconflow/stepfun). No other buckets touched. Invariants I1–I6 hold: |catalog ∪ switch| unchanged at 103, every canonical id still in exactly one bucket, credentials-missing subclass partition preserved. The probe evidence is replicable from /tmp/subb/{provider}.out (12 files × 16 probes each) and model payloads /tmp/subb/payloads/{atlascloud,avian,mancer,phala}.json.',
+      'group B 2026-04-23 applied the same probe method that promoted venice (group A) to the 12 remaining 2026-04-23 providers still in credentials-missing/secret-absent (11providers + 1 auth-incomplete qianfan). Method: for each provider, probe canonical adapter baseUrl across 8 paths ({/models, /v1/models, /health, /ping, /status, /info, /v1/info, /}) × 2 auth modes (no Authorization header vs invalid Bearer) = 16 probes × 12 providers = 192 probes total. Result: 4 PROMOTIONS from credentials-missing → partial on confirmed HTTP 200 public /models, 7 CONFIRMED-blocked (discovery credential-gated, no public surface), 1 catalog-only inventory (no OAI discovery surface at all, POST-only execution endpoint). Evidence per provider: (a) PROMOTED — atlascloud: api.atlascloud.ai/v1/models HTTP 200 59503 bytes (107 models, custom {code:200,msg:"succeed",data:[...]} wrapper; other 7 paths asymmetric: noauth 401 vs badauth 404, revealing server differentiates absent-header vs invalid-header). avian: api.avian.io/v1/models HTTP 200 1782 bytes (6 models, pure OAI shape; other 7 paths uniform 404). mancer: neuro.mancer.tech/oai/v1/models HTTP 200 2379 bytes no-header (9 LLaMA fiction/RP models) but HTTP 401 80 bytes with invalid Bearer — asymmetric VALIDATION where server accepts enumeration when no credential is CLAIMED but rejects claimed-invalid credentials. phala: api.redpill.ai/v1/models HTTP 200 72119 bytes (76 models via Phala SGX TEE confidential-compute routing, same body with and without invalid Bearer; other paths uniform 400 "Internal server error"). (b) CONFIRMED-BLOCKED — arcee: /models 401 both modes (other paths 404). gmi: /models 401 both modes (other paths 405 Method Not Allowed — endpoints exist but POST-only, not queryable unauth). infermatic: /models 401 both modes (other paths 404). relace: ALL 8 paths return 401 uniformly (catch-all auth middleware — no public discovery). siliconflow: /models 401 with 15-byte body (bare JSON string "Invalid token" confirming oai-compat-quirks class; other paths 404). stepfun: /models 401 with 75-byte OAI-shape error {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}} (other paths 404, 0-byte bodies). qianfan (v2 surface qianfan.baidubce.com/v2): /models 401 with 120-byte BCE-shape error (other paths 404). (c) CATALOG-ONLY CONFIRMED — inflection: /models 404 on inference.ai.inflection.ai across ALL 8 paths (root / returns 307 redirect). The correct execution surface is /external/api/inference (POST-only, no discovery sidecar); inflection is a catalog-only-inventory-candidate operationally but retains secret-absent subclass because INFLECTION_API_KEY is still the expected unblock vector. Net bucket delta: partial 2→6 (+4), credentials-missing 58→54 (−4). Secret-absent subclass 40→36 (−4: atlascloud/avian/mancer/phala removed; 7 of the 2026-04-23 rows remain: arcee/gmi/infermatic/inflection/relace/siliconflow/stepfun). No other buckets touched. Invariants I1–I6 hold: |catalog ∪ switch| unchanged at 103, every canonical id still in exactly one bucket, credentials-missing subclass partition preserved. The probe evidence is replicable from /tmp/subb/{provider}.out (12 files × 16 probes each) and model payloads /tmp/subb/payloads/{atlascloud,avian,mancer,phala}.json.',
   },
   {
     claim:
-      'LOTE M remainder (6 providers in Sublote C1 scope) can be unblocked by provisioning alone',
+      'Remainder of the 2026-04-23 additions (6 providers in group C1 scope) can be unblocked by provisioning alone',
     superseded_at: '2026-04-23',
     reason:
-      'Sublote C1 2026-04-23 attempted credential resolution + per-surface live probes for arcee/gmi/infermatic/siliconflow/stepfun/qianfan. (1) GCP Secret Manager exhaustively re-scanned: 82 secrets × 27 alias patterns (arcee, conductor, gmi, gmicloud, gmi-cloud, gmi-serving, gmiserv, infermatic, totalgpt, total-gpt, siliconflow, silicon-flow, siliconcloud, silicon-cloud, stepfun, step, step-ai, stepai, qianfan, baidu, ernie, baidu-qianfan, wenxin, wenxinworkshop, bce, ai21, api-ernie) — zero matches except the known 3 <prefix>-baidu-{key,secret,base-url}, all confirmed this session as literal "PLACEHOLDER" (11 bytes). Environment variables checked at runtime: zero set. .env/.env.production/.env.test on disk: zero mentions. (2) Per-surface live probes executed with invalid bearer against canonical adapter baseUrls. Key doc-vs-impl discoveries: (a) INFERMATIC — api.totalgpt.ai badauth response echoes \'LiteLLM Virtual Key expected. Received=INVALID_TEST_KEY_12345, expected to start with sk-\'. Confirmed: infermatic is a LiteLLM proxy in front of the vLLM backend, not direct vLLM. API keys must be sk-prefixed LiteLLM Virtual Keys (generated via LiteLLM Admin UI or /key/generate). Notes updated. (b) GMI — api.gmi-serving.com/v1/chat and /v1/embeddings return HTTP 404 "No matching target server found for model X" BEFORE auth validation (pre-auth routing layer). This means a 404 on gmi chat does NOT imply bad credentials — it implies the model ID is not registered. Notes updated. (c) QIANFAN v1 — aip.baidubce.com/oauth/2.0/token with client_id=PLACEHOLDER returned 401 invalid_client/unknown client id (confirms upstream does not recognize), but the v1 chat endpoint aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/ernie-4.0-8k with access_token=PLACEHOLDER returned HTTP 200 with body-encoded {error_code:3,"Unsupported openapi method"} — Baidu\'s API uses 200+error_code pattern, and the v1 endpoint IS reachable and would route a real token if provisioned. (d) SILICONFLOW — 6 surfaces (models.cn, models.com, chat, embed, rerank, audio) all uniform 401 bare-JSON-string "Invalid token" (15 bytes) — confirms integrationClass oai-compat-quirks across every surface. Both .cn and .com hosts equivalent. (e) STEPFUN — 5 surfaces (models.com, models.ai, chat, embed, audio/speech) all uniform 401 OAI-shape {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}} (75 bytes) — confirms integrationClass oai-compat-pure. Both .com and .ai hosts equivalent. (f) ARCEE — /api/v1/models and /api/v1/chat both 401 with Arcee-specific {"detail":"Missing or invalid Authorization header. Expected: Bearer <api_key>"} (80 bytes noauth) / {"detail":"Invalid or expired API key"} (39 bytes badauth). Root / returns 200 "OK" (health check, not discovery). Net bucket delta: ZERO. All 6 providers remain in same bucket as pre-Sublote-C1 because no credential became available during this session. However, Sublote C1 produced: (i) 2 catalog notes updates (infermatic LiteLLM proxy, gmi pre-auth routing), (ii) 1 new historical claim (this entry), (iii) definitive proof that unblocking all 6 is PURE credential-provisioning work (no adapter changes, no endpoint changes, no structural refactoring required). Probe evidence in /tmp/subc1/clean.out and /tmp/subc1/bodies/*.body.',
+      'group C1 2026-04-23 attempted credential resolution + per-surface live probes for arcee/gmi/infermatic/siliconflow/stepfun/qianfan. (1) GCP Secret Manager exhaustively re-scanned: 82 secrets × 27 alias patterns (arcee, conductor, gmi, gmicloud, gmi-cloud, gmi-serving, gmiserv, infermatic, totalgpt, total-gpt, siliconflow, silicon-flow, siliconcloud, silicon-cloud, stepfun, step, step-ai, stepai, qianfan, baidu, ernie, baidu-qianfan, wenxin, wenxinworkshop, bce, ai21, api-ernie) — zero matches except the known 3 <prefix>-baidu-{key,secret,base-url}, all confirmed this session as literal "PLACEHOLDER" (11 bytes). Environment variables checked at runtime: zero set. .env/.env.production/.env.test on disk: zero mentions. (2) Per-surface live probes executed with invalid bearer against canonical adapter baseUrls. Key doc-vs-impl discoveries: (a) INFERMATIC — api.totalgpt.ai badauth response echoes \'LiteLLM Virtual Key expected. Received=INVALID_TEST_KEY_12345, expected to start with sk-\'. Confirmed: infermatic is a LiteLLM proxy in front of the vLLM backend, not direct vLLM. API keys must be sk-prefixed LiteLLM Virtual Keys (generated via LiteLLM Admin UI or /key/generate). Notes updated. (b) GMI — api.gmi-serving.com/v1/chat and /v1/embeddings return HTTP 404 "No matching target server found for model X" BEFORE auth validation (pre-auth routing layer). This means a 404 on gmi chat does NOT imply bad credentials — it implies the model ID is not registered. Notes updated. (c) QIANFAN v1 — aip.baidubce.com/oauth/2.0/token with client_id=PLACEHOLDER returned 401 invalid_client/unknown client id (confirms upstream does not recognize), but the v1 chat endpoint aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/ernie-4.0-8k with access_token=PLACEHOLDER returned HTTP 200 with body-encoded {error_code:3,"Unsupported openapi method"} — Baidu\'s API uses 200+error_code pattern, and the v1 endpoint IS reachable and would route a real token if provisioned. (d) SILICONFLOW — 6 surfaces (models.cn, models.com, chat, embed, rerank, audio) all uniform 401 bare-JSON-string "Invalid token" (15 bytes) — confirms integrationClass oai-compat-quirks across every surface. Both .cn and .com hosts equivalent. (e) STEPFUN — 5 surfaces (models.com, models.ai, chat, embed, audio/speech) all uniform 401 OAI-shape {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}} (75 bytes) — confirms integrationClass oai-compat-pure. Both .com and .ai hosts equivalent. (f) ARCEE — /api/v1/models and /api/v1/chat both 401 with Arcee-specific {"detail":"Missing or invalid Authorization header. Expected: Bearer <api_key>"} (80 bytes noauth) / {"detail":"Invalid or expired API key"} (39 bytes badauth). Root / returns 200 "OK" (health check, not discovery). Net bucket delta: ZERO. All 6 providers remain in same bucket as pre-group-C1 because no credential became available during this session. However, group C1 produced: (i) 2 catalog notes updates (infermatic LiteLLM proxy, gmi pre-auth routing), (ii) 1 new historical claim (this entry), (iii) definitive proof that unblocking all 6 is PURE credential-provisioning work (no adapter changes, no endpoint changes, no structural refactoring required). Probe evidence in /tmp/subc1/clean.out and /tmp/subc1/bodies/*.body.',
   },
   {
-    claim: 'LOTE M remainder mostly blocked by credential provisioning (pre-Sublote-D1)',
+    claim: 'Remainder of the 2026-04-23 additions mostly blocked by credential provisioning (pre-group-D1)',
     superseded_at: '2026-04-24',
     reason:
-      'Sublote D1 2026-04-24 — operator provisioned 17 GCP secrets (<prefix>-{provider}-*-key(s)). Live probes (GET /v1/models + POST /v1/chat/completions with minimal body {"model":"X","messages":[{"role":"user","content":"hi"}],"max_tokens":5}) executed against canonical adapter baseUrls with the provisioned credentials. Result summary: (1) TEN promotions to live-validation (real HTTP 200 with completion body on /v1/chat): groq (llama-3.1-8b-instant 592B), deepinfra (Meta-Llama-3.1-8B-Instruct 455B), huggingface (Llama-3.1-8B-Instruct 668B via router.huggingface.co), cloudflare-workers-ai (@cf/meta/llama-3-8b-instruct 360B; /models 405 is expected per CF docs — their discovery uses /ai/models/search), github-models (openai/gpt-4o-mini 1252B; models at /catalog/models not /v1/models), perplexity (sonar 2992B; /models 404 by design), fireworks-ai (accounts/fireworks/models/glm-5p1 447B — re-probed after first-pick llama-v3p1-8b returned 404 deprecated), sambanova (Meta-Llama-3.3-70B-Instruct 910B — re-probed after first-pick 3.1 returned 410 Gone), infermatic (Qwen-Qwen3-30B-A3B 476B — confirmed LiteLLM Virtual Key with sk- prefix; key has a model-scoped ACL), heliconeai (gpt-4o-mini 1003B — new <prefix>-heliconeai-api-key <redacted-key-prefix>… 43B SUPERSEDES the legacy <prefix>-heliconeai-key "PLACEHOLDER" 11B that caused the prior mis-classification in CREDENTIALS_MISSING_SUBCLASS.placeholder). (2) FOUR promotions to upstream-suspended: anyscale (endpoint returns HTML shutdown notice "Effective August 1, 2024 Anyscale Endpoints API is available exclusively through the fully Hosted Anyscale Platform; Multi-tenant access to LLM models has been removed." — the key <prefix>-anyscale-api-key 236B exists but cannot be exercised), arcee (trinity-mini → 402 {"detail":"Insufficient credits. Required: 0.000037, Available: 0.000000"}), chutes (Qwen/Qwen3-32B-TEE → 402 {"detail":{"message":"Quota exceeded and account balance is $0.0, please pay with fiat or send tao..."}}), hyperbolic (→ 402 {"detail":"Insufficient funds"}). All four have valid credentials (auth-accepted) but gated execution — operationally identical to ai302/palabraai. (3) THREE stay in credentials-missing but move sub-class secret-absent → auth-incomplete: togetherai (<redacted-key-prefix>… 25B; /v1/chat returns OpenAI-shape 401 "Invalid API key provided. You can find your API key at https://api.together.ai/settings/api-keys" — the "key_" prefix is non-canonical for Together AI, probable format mismatch), siliconflow (<redacted-key-prefix>… 51B; /v1/chat returns bare JSON "Api key is invalid" 15B oai-compat-quirks shape — probable format mismatch, sk-prefix looks OpenAI-style rather than SiliconFlow native), stepfun (65B; /v1/chat returns OAI-shape {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}} 75B — verbatim OpenAI error shape, operator must verify the key maps to their StepFun account). (4) ONE operator-claim-vs-vault mismatch: gmi — the operator announcement listed gmi among the 16 provisioned but GCP Secret Manager scan 2026-04-24 against all known aliases (<prefix>-gmi-*, <prefix>-gmicloud-*, <prefix>-gmi-cloud-*, <prefix>-gmi-serving-*, <prefix>-gmiserv-*) found ZERO matches. gmi stays secret-absent until the actual secret lands in the vault. Net matrix deltas: live-validation 37→47 (+10), credentials-missing 54→40 (−14), upstream-suspended 2→6 (+4). Sub-class deltas: secret-absent 36→20 (−16: 9 to live-validation [all 10 promotees except heliconeai which was in placeholder sub-class], 4 to upstream-suspended, 3 to auth-incomplete), placeholder 2→1 (heliconeai promoted — legacy secret superseded by new api-key form), auth-incomplete 2→5 (+togetherai,siliconflow,stepfun). All invariants I1–I6 hold post-D1: 103 canonical total unchanged, every providerId in exactly one bucket, sub-class partition of credentials-missing covers all 40 entries. Probe evidence: /tmp/subd1/probe.out + /tmp/subd1/reprobe.out + /tmp/subd1/bodies/*.{models,chat,rechat}.body (17 providers × 2–3 surfaces each = ~50 probe records).',
+      'promotion group D1 2026-04-24 — operator provisioned 17 GCP secrets (<prefix>-{provider}-*-key(s)). Live probes (GET /v1/models + POST /v1/chat/completions with minimal body {"model":"X","messages":[{"role":"user","content":"hi"}],"max_tokens":5}) executed against canonical adapter baseUrls with the provisioned credentials. Result summary: (1) TEN promotions to live-validation (real HTTP 200 with completion body on /v1/chat): groq (llama-3.1-8b-instant 592B), deepinfra (Meta-Llama-3.1-8B-Instruct 455B), huggingface (Llama-3.1-8B-Instruct 668B via router.huggingface.co), cloudflare-workers-ai (@cf/meta/llama-3-8b-instruct 360B; /models 405 is expected per CF docs — their discovery uses /ai/models/search), github-models (openai/gpt-4o-mini 1252B; models at /catalog/models not /v1/models), perplexity (sonar 2992B; /models 404 by design), fireworks-ai (accounts/fireworks/models/glm-5p1 447B — re-probed after first-pick llama-v3p1-8b returned 404 deprecated), sambanova (Meta-Llama-3.3-70B-Instruct 910B — re-probed after first-pick 3.1 returned 410 Gone), infermatic (Qwen-Qwen3-30B-A3B 476B — confirmed LiteLLM Virtual Key with sk- prefix; key has a model-scoped ACL), heliconeai (gpt-4o-mini 1003B — new <prefix>-heliconeai-api-key <redacted-key-prefix>… 43B SUPERSEDES the legacy <prefix>-heliconeai-key "PLACEHOLDER" 11B that caused the prior mis-classification in CREDENTIALS_MISSING_SUBCLASS.placeholder). (2) FOUR promotions to upstream-suspended: anyscale (endpoint returns HTML shutdown notice "Effective August 1, 2024 Anyscale Endpoints API is available exclusively through the fully Hosted Anyscale Platform; Multi-tenant access to LLM models has been removed." — the key <prefix>-anyscale-api-key 236B exists but cannot be exercised), arcee (trinity-mini → 402 {"detail":"Insufficient credits. Required: 0.000037, Available: 0.000000"}), chutes (Qwen/Qwen3-32B-TEE → 402 {"detail":{"message":"Quota exceeded and account balance is $0.0, please pay with fiat or send tao..."}}), hyperbolic (→ 402 {"detail":"Insufficient funds"}). All four have valid credentials (auth-accepted) but gated execution — operationally identical to ai302/palabraai. (3) THREE stay in credentials-missing but move sub-class secret-absent → auth-incomplete: togetherai (<redacted-key-prefix>… 25B; /v1/chat returns OpenAI-shape 401 "Invalid API key provided. You can find your API key at https://api.together.ai/settings/api-keys" — the "key_" prefix is non-canonical for Together AI, probable format mismatch), siliconflow (<redacted-key-prefix>… 51B; /v1/chat returns bare JSON "Api key is invalid" 15B oai-compat-quirks shape — probable format mismatch, sk-prefix looks OpenAI-style rather than SiliconFlow native), stepfun (65B; /v1/chat returns OAI-shape {"error":{"message":"Incorrect API key provided","type":"invalid_api_key"}} 75B — verbatim OpenAI error shape, operator must verify the key maps to their StepFun account). (4) ONE operator-claim-vs-vault mismatch: gmi — the operator announcement listed gmi among the 16 provisioned but GCP Secret Manager scan 2026-04-24 against all known aliases (<prefix>-gmi-*, <prefix>-gmicloud-*, <prefix>-gmi-cloud-*, <prefix>-gmi-serving-*, <prefix>-gmiserv-*) found ZERO matches. gmi stays secret-absent until the actual secret lands in the vault. Net matrix deltas: live-validation 37→47 (+10), credentials-missing 54→40 (−14), upstream-suspended 2→6 (+4). Sub-class deltas: secret-absent 36→20 (−16: 9 to live-validation [all 10 promotees except heliconeai which was in placeholder sub-class], 4 to upstream-suspended, 3 to auth-incomplete), placeholder 2→1 (heliconeai promoted — legacy secret superseded by new api-key form), auth-incomplete 2→5 (+togetherai,siliconflow,stepfun). All invariants I1–I6 hold post-D1: 103 canonical total unchanged, every providerId in exactly one bucket, sub-class partition of credentials-missing covers all 40 entries. Probe evidence: /tmp/subd1/probe.out + /tmp/subd1/reprobe.out + /tmp/subd1/bodies/*.{models,chat,rechat}.body (17 providers × 2–3 surfaces each = ~50 probe records).',
   },
 ] as const;
 
 /**
  * Sum of all canonical providers across the matrix. Convenience function —
  * the test asserts this equals |catalog ∪ switch| (structural identity, no
- * pinned number). At 2026-04-23 post-LOTE-M: catalog=81 + switch=22 = 103.
+ * pinned number). At 2026-04-23 after the additions: catalog=81 + switch=22 = 103.
  *
- * Bucket distribution post-Sublote-D1 (2026-04-24):
- *   live-validation       = 47 (34 catalog + 13 switch) — +10 this sublote
+ * Bucket distribution post-group-D1 (2026-04-24):
+ *   live-validation       = 47 (34 catalog + 13 switch) — +10 this pass
  *   no-live-validation    = 0
  *   partial               = 6  (bytez — wire-shape mismatch;
- *                                venice — asymmetric auth (Sublote A);
+ *                                venice — asymmetric auth (group A);
  *                                atlascloud, avian, mancer, phala —
- *                                /models 200 public (Sublote B).)
- *                                — unchanged by Sublote D1.
+ *                                /models 200 public (group B).)
+ *                                — unchanged by promotion group D1.
  *   credentials-missing   = 40 (33 catalog + 7 switch/self-hosted) — −14
- *                                net this sublote (10 to live, 4 to
+ *                                net this pass (10 to live, 4 to
  *                                upstream-suspended). Sub-class partition:
  *                                  secret-absent          = 20
  *                                  placeholder            = 1
@@ -2688,7 +2711,7 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
  *                                  total                  = 40 ✓
  *   vendor-side-failure   = 1  (google — GOOGLE_API_KEY still suspended)
  *   upstream-suspended    = 6  (ai302, palabraai, anyscale, arcee,
- *                                chutes, hyperbolic — +4 this sublote)
+ *                                chutes, hyperbolic — +4 this pass)
  *   defunct-unreachable   = 0
  *   catalog-only-inventory = 3 (sap, snowflake, topaz)
  *   switch-only-legitimate = 0
@@ -2696,12 +2719,12 @@ export const NON_CANONICAL_HISTORICAL_CLAIMS = [
  *   TOTAL                 = 103 (matches |catalog ∪ switch|)
  *
  * Historical progression (each transition has a supersession entry):
- *   Pre-LOTE-M      : live=37 partial=1 creds=46 vendor=1 susp=2 cat-only=3 → 90
- *   LOTE M close    : live=37 partial=1 creds=59 vendor=1 susp=2 cat-only=3 → 103
- *   Sublote A       : live=37 partial=2 creds=58 vendor=1 susp=2 cat-only=3 → 103  (venice → partial)
- *   Sublote B       : live=37 partial=6 creds=54 vendor=1 susp=2 cat-only=3 → 103  (+atlascloud,avian,mancer,phala → partial)
- *   Sublote C1      : live=37 partial=6 creds=54 vendor=1 susp=2 cat-only=3 → 103  (no moves — probe evidence strengthening only)
- *   Sublote D1      : live=47 partial=6 creds=40 vendor=1 susp=6 cat-only=3 → 103  (+10 live, −14 creds, +4 upstream-suspended)
+ *   Pre-2026-04-23  : live=37 partial=1 creds=46 vendor=1 susp=2 cat-only=3 → 90
+ *   2026-04-23 close : live=37 partial=1 creds=59 vendor=1 susp=2 cat-only=3 → 103
+ *   group A       : live=37 partial=2 creds=58 vendor=1 susp=2 cat-only=3 → 103  (venice → partial)
+ *   group B       : live=37 partial=6 creds=54 vendor=1 susp=2 cat-only=3 → 103  (+atlascloud,avian,mancer,phala → partial)
+ *   group C1      : live=37 partial=6 creds=54 vendor=1 susp=2 cat-only=3 → 103  (no moves — probe evidence strengthening only)
+ *   promotion group D1      : live=47 partial=6 creds=40 vendor=1 susp=6 cat-only=3 → 103  (+10 live, −14 creds, +4 upstream-suspended)
  */
 export function totalCanonicalInMatrix(): number {
   return CONSOLIDATION_BUCKETS.reduce(

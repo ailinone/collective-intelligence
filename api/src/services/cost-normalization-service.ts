@@ -44,6 +44,15 @@ export type CostSource =
 
 export type CostConfidence = 'high' | 'medium' | 'low' | 'none';
 
+/**
+ * True only for a figure the provider (or the hub) itself reported. Costs
+ * computed from a pricing table, a token estimate or a model-family average
+ * are estimates, not data, and must not gate behavior as if they were real spend.
+ */
+export function isReportedCostSource(source: CostSource | null | undefined): boolean {
+  return source === 'provider_reported' || source === 'hub_reported';
+}
+
 export interface CostRecord {
   rawCostUsd: number | null;
   normalizedCostUsd: number | null;
@@ -62,7 +71,7 @@ export interface CostRecord {
  * These are intentionally slightly ABOVE market rates to avoid
  * under-counting costs.
  */
-const DEFAULT_PRICING_PER_1K: Record<string, { input: number; output: number }> = {
+export const DEFAULT_PRICING_PER_1K: Record<string, { input: number; output: number }> = {
   // Frontier models
   'gpt-5': { input: 0.015, output: 0.06 },
   'gpt-4': { input: 0.01, output: 0.03 },
@@ -201,7 +210,7 @@ export function normalizeCost(
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
-function matchFamilyPricing(
+export function matchFamilyPricing(
   modelId: string
 ): { family: string; input: number; output: number } | null {
   const lowered = modelId.toLowerCase();
@@ -234,4 +243,26 @@ export function effectiveCostForSorting(costRecord: CostRecord): number {
     return costRecord.normalizedCostUsd;
   if (costRecord.costSource === 'missing') return Number.MAX_SAFE_INTEGER;
   return costRecord.normalizedCostUsd ?? Number.MAX_SAFE_INTEGER;
+}
+
+/**
+ * Kill-switch for the media-cost "zero vs. unknown" rollout (2026-11-08
+ * follow-up to the media-cost-observability audit). Several media-generation
+ * call sites hardcode `cost: 0` / `costSource: 'unknown_modality_pricing'`
+ * (an ad-hoc label, not a member of {@link CostSource}) for executions whose
+ * real cost was never reported by the provider — indistinguishable on the
+ * wire from a model that is genuinely free. Read fresh on every call (no
+ * boot-time caching) so it can be flipped without a restart.
+ *
+ * OFF (default, any value other than the literal 'on'): behavior is
+ * byte-for-byte identical to before this flag existed.
+ * ON: call sites that only touch fields with zero/low fan-out (e.g. the
+ * already-optional `costSource` string, or a response-only field proven NOT
+ * to feed `OrchestrationResult.totalCost` / the wallet debit) report the
+ * honest 'missing' CostSource / `null` cost instead of the fabricated zero.
+ * It deliberately does NOT touch `ModelExecution.cost` or any accumulator
+ * that feeds billing — see the call sites' own comments for why.
+ */
+export function isMediaCostNullOnUnknownEnabled(): boolean {
+  return process.env.MEDIA_COST_NULL_ON_UNKNOWN === 'on';
 }

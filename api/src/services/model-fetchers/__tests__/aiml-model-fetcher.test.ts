@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * AIML model fetcher — `type` field capability mapping (LOTE BA, 2026-09).
+ * AIML model fetcher — `type` field capability mapping (2026-09).
  *
  * Confirmed live production bug: AIML's real `/models` endpoint returns
  * `type` as a namespaced endpoint path (`openai/image-generations`,
@@ -42,7 +42,7 @@ async function fetchWithType(type: string) {
   return models[0];
 }
 
-describe('AimlModelFetcher — real AIML `type` values (LOTE BA)', () => {
+describe('AimlModelFetcher — real AIML `type` values', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });

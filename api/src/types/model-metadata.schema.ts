@@ -24,7 +24,7 @@
  *   meta.sourceType // SourceType | undefined (not `unknown`)
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 
 // ─── Source Type Classification ──────────────────────────────────────────
 

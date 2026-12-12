@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Retrieval Orchestration Service (LOTE AP, 2026-09-05)
+ * Retrieval Orchestration Service (2026-09-05)
  *
  * The `retrieval` capability, executed for real.
  *
@@ -23,7 +23,7 @@
  *   - `VectorStoreIngestService.search()` — the kNN itself.
  *   - `CapabilityEmbedder` — the query embedding (TEI sidecar / OpenAI).
  *   - `RerankOrchestrationService` — the cross-encoder second stage
- *     (also new in LOTE AP).
+ *     (also new here).
  *
  * Before this, the `retrieval` capability dispatched to generic chat
  * orchestration: an LLM was asked to answer a retrieval request with no

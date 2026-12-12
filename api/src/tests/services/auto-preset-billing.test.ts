@@ -248,3 +248,141 @@ describe('chat-routes wiring (source-level pins)', () => {
     }
   });
 });
+
+// ── #722: self-authenticated PAT arm ─────────────────────────────────────
+describe('sandbox subscription exception (#722)', () => {
+  it('a SANDBOX subscription does NOT engage billable_plan — falls through to the wallet', async () => {
+    // The exact live shape observed 2026-10-20: referral onboarding auto-creates
+    // an active sandbox Subscription, billing reports source="subscription"
+    // plan_id="sandbox". Without the exception this preempted the user's real
+    // US$10 referral credit forever (no carrier, no wallet, no counter).
+    getEntitlements.mockResolvedValue({ source: 'subscription', planId: 'sandbox', limits: {} });
+    walletGetAvailableUsd.mockResolvedValue(10);
+    const d = await resolve();
+    expect(d).toEqual({ kind: 'billable_wallet', organizationId: USER_ORG });
+  });
+
+  it('sandbox subscription + zero balance → free (with the org, for credits-continue)', async () => {
+    getEntitlements.mockResolvedValue({ source: 'subscription', planId: 'sandbox', limits: {} });
+    walletGetAvailableUsd.mockResolvedValue(0);
+    const d = await resolve();
+    expect(d).toEqual({ kind: 'free', reason: 'no_balance_no_subscription', organizationId: USER_ORG });
+  });
+
+  it('a PAID plan keeps plan-first priority over the wallet (owner decision 2026-10-03 unchanged)', async () => {
+    getEntitlements.mockResolvedValue({ source: 'subscription', planId: 'pro', limits: {} });
+    walletGetAvailableUsd.mockResolvedValue(10);
+    const d = await resolve();
+    expect(d).toEqual({ kind: 'billable_plan', organizationId: USER_ORG });
+  });
+
+  it('plan id matching is slug-normalized (case/whitespace)', async () => {
+    getEntitlements.mockResolvedValue({ source: 'subscription', planId: '  Sandbox ', limits: {} });
+    walletGetAvailableUsd.mockResolvedValue(10);
+    const d = await resolve();
+    expect(d).toEqual({ kind: 'billable_wallet', organizationId: USER_ORG });
+  });
+
+  it('legacy entitlements payloads without planId still count as plan-first (backward compatible)', async () => {
+    getEntitlements.mockResolvedValue({ source: 'subscription' });
+    walletGetAvailableUsd.mockResolvedValue(10);
+    const d = await resolve();
+    expect(d).toEqual({ kind: 'billable_plan', organizationId: USER_ORG });
+  });
+});
+
+describe('principalIsActingUser (PAT arm, #722)', () => {
+  it('a PAT owner resolving to their OWN (principal) org is billable — the swap guard must not fire', () => {
+    // This is the exact shape of every PAT request: apiKeyAuthMiddleware
+    // derives userId AND organizationId from the same api_keys->users row,
+    // so lookup(userId) === principalOrganizationId is EXPECTED here.
+    lookupUserOrganizationId.mockResolvedValue(PRINCIPAL_ORG);
+    walletGetAvailableUsd.mockResolvedValue(10);
+    return resolve({ principalIsActingUser: true }).then((d) => {
+      expect(d).toEqual({ kind: 'billable_wallet', organizationId: PRINCIPAL_ORG });
+    });
+  });
+
+  it('subscription still has priority over the wallet on the PAT arm', () => {
+    lookupUserOrganizationId.mockResolvedValue(PRINCIPAL_ORG);
+    walletGetAvailableUsd.mockResolvedValue(10);
+    getEntitlements.mockResolvedValue({ source: 'subscription' });
+    return resolve({ principalIsActingUser: true }).then((d) => {
+      expect(d).toEqual({ kind: 'billable_plan', organizationId: PRINCIPAL_ORG });
+    });
+  });
+
+  it('zero balance + no subscription on the PAT arm → free (with the org, for credits-continue)', () => {
+    lookupUserOrganizationId.mockResolvedValue(PRINCIPAL_ORG);
+    walletGetAvailableUsd.mockResolvedValue(0);
+    getEntitlements.mockResolvedValue(null);
+    return resolve({ principalIsActingUser: true }).then((d) => {
+      expect(d).toEqual({
+        kind: 'free',
+        reason: 'no_balance_no_subscription',
+        organizationId: PRINCIPAL_ORG,
+      });
+    });
+  });
+
+  it('WITHOUT the flag the same resolution is identity_not_swapped — the guard stays intact for the chat arm', () => {
+    lookupUserOrganizationId.mockResolvedValue(PRINCIPAL_ORG);
+    walletGetAvailableUsd.mockResolvedValue(10);
+    return resolve().then((d) => {
+      expect(d).toEqual({ kind: 'free', reason: 'identity_not_swapped' });
+    });
+  });
+
+  it('probe failures still fail to free on the PAT arm (never bill blind, never throw)', async () => {
+    lookupUserOrganizationId.mockRejectedValue(new Error('db down'));
+    await expect(resolve({ principalIsActingUser: true })).resolves.toEqual({
+      kind: 'free',
+      reason: 'billing_probe_failed',
+    });
+    lookupUserOrganizationId.mockResolvedValue(PRINCIPAL_ORG);
+    walletGetAvailableUsd.mockRejectedValue(new Error('wallet down'));
+    await expect(resolve({ principalIsActingUser: true })).resolves.toEqual({
+      kind: 'free',
+      reason: 'billing_probe_failed',
+      organizationId: PRINCIPAL_ORG,
+    });
+  });
+});
+
+describe('chat-routes PAT-arm wiring (source-level pins, #722)', () => {
+  const code = readFileSync(
+    fileURLToPath(new URL('../../routes/chat/chat-routes.ts', import.meta.url)),
+    'utf8'
+  );
+
+  it('the route computes patAutoBillingScope and ORs it into the per-user billing block', () => {
+    expect(code).toContain('const patAutoBillingScope = isPatAutoBillingScope({');
+    expect(code).toContain(
+      'if (isFreeTierAutoQuotaEnabled() && (chatFreeTierScope || patAutoBillingScope)) {'
+    );
+  });
+
+  it('the disposition runs for the PAT arm without x-acting-user, and passes principalIsActingUser', () => {
+    const condAt = code.indexOf('(patAutoBillingScope || getHeaderString(anonHeaders');
+    expect(condAt).toBeGreaterThan(-1);
+    const dispositionAt = code.indexOf('disposition = await resolveAutoBillingDisposition({');
+    expect(dispositionAt).toBeGreaterThan(condAt);
+    const block = code.slice(dispositionAt, dispositionAt + 700);
+    expect(block).toContain('principalIsActingUser: patAutoBillingScope');
+  });
+
+  it('the free counter for the PAT arm keys on the DESIGNATED chat key id — one bucket per person across chat and API', () => {
+    expect(code).toContain(
+      'patAutoBillingScope ? (chatFreeTierApiKeyId() as string) : (requestApiKeyId as string)'
+    );
+  });
+
+  it('the designated-key 403 misuse branch still fires only for the designated key (PATs never match it)', () => {
+    const misuseAt = code.indexOf('requestApiKeyId === chatFreeTierApiKeyId() &&');
+    expect(misuseAt).toBeGreaterThan(-1);
+    const scopeAt = code.indexOf('const chatFreeTierScope = isInChatFreeTierScope({');
+    expect(scopeAt).toBeGreaterThan(-1);
+    const block = code.slice(misuseAt, misuseAt + 300);
+    expect(block).toContain('!chatFreeTierScope');
+  });
+});

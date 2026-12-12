@@ -22,7 +22,7 @@ import type {
 import type { ProviderCatalogEntry } from '@/services/model-catalog-service';
 import { syncModelCatalog } from '@/services/model-catalog-service';
 
-class MockProviderAdapter extends ProviderAdapter {
+export class MockProviderAdapter extends ProviderAdapter {
   private models: Model[];
   private readonly providerId: string;
 

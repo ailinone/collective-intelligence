@@ -190,6 +190,9 @@ export interface ConsensusStrategyArtifacts {
     /** `false` when scores were undefined / non-numeric or when the
      *  evaluator could not be compared (unavailable / structural). */
     readonly comparable: boolean;
+    /** SOTA wave 4.3 — present only when the pairwise judge informed the
+     *  fallback margin (flag COLLECTIVE_PAIRWISE_MARGIN_ENABLED). */
+    readonly marginSource?: 'pairwise_informed';
   };
 
   /**
@@ -208,8 +211,10 @@ export interface ConsensusStrategyArtifacts {
 
   /**
    * Best-of-N verification telemetry (#2) — present only when the request carried
-   * an objective `answerVerifier`. Records what the checker saw and whether it
-   * overrode the judge-driven selection (source='verified_individual' when it did).
+   * an objective `answerVerifier` OR the internal oracle was distilled (D-15,
+   * COLLECTIVE_INTERNAL_ANSWER_CHECK_ENABLED). Records what the checker saw and
+   * whether it overrode the judge-driven selection (source='verified_individual'
+   * when it did).
    */
   readonly verification?: {
     readonly decision: 'keep_synthesis' | 'override_to_voter' | 'no_signal';
@@ -219,10 +224,38 @@ export interface ConsensusStrategyArtifacts {
     readonly totalCount: number;
     readonly synthesisVerified: boolean;
     readonly verifiedModelId?: string;
+    /** Provenance of the checker (D-15). 'external_spec' = request-carried
+     *  `ailin_constraints.answer_check` (objective); 'internal_self_consistency'
+     *  = distilled from voter agreement (WEAK — shared blind spots apply in
+     *  full, never present this as objective verification). Always stamped on
+     *  D-15+ runs; absent only on artifacts produced before D-15 (external). */
+    readonly source?: 'external_spec' | 'internal_self_consistency';
+    /** Set only when source='internal_self_consistency'. */
+    readonly internalProvenance?: {
+      readonly agreement: number;
+      readonly modeAnswer: string;
+      readonly parseableCount: number;
+      readonly voterCount: number;
+    };
   };
 
   readonly partialDegradation?: boolean;
   readonly partialDegradationReason?: string;
+
+  /**
+   * SOTA wave 4.3 — pairwise preference telemetry. Present only when
+   * COLLECTIVE_PAIRWISE_MARGIN_ENABLED is ON and the evaluator ran the
+   * head-to-head comparison (synthesis = A, best individual = B). The
+   * informed margin this produced is mirrored in
+   * `finalSelection.marginSource` / `FinalSelectionResult`.
+   */
+  readonly pairwisePreference?: {
+    readonly preferred: 'a' | 'b' | 'tie';
+    readonly margin: number;
+    readonly informedFallbackMargin: number;
+    readonly judgeModelId?: string;
+    readonly costUsd: number;
+  };
 
   /**
    * Strategy 01C.0.1 — plan parity. Always present (planSource='none'

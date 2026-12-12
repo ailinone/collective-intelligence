@@ -39,14 +39,26 @@
  * key id, so it can never be counted or capped here — structurally, not by
  * convention. See docs/chat-free-tier-key-setup.md for provisioning.
  *
- * Scope, by construction:
- *  - Only ever evaluated when BOTH (a) the request authenticated with the
- *    ONE designated key id (`CHAT_FREE_TIER_API_KEY_ID`) AND (b) the RAW,
- *    client-submitted `model` field (read BEFORE `normalizeChatRequest`
- *    rewrites it to `'auto'` for every `ailin-*` alias) is literally
- *    `ailin-auto` — mirrors `anonymous-quota-gate.ts`'s `inAnonymousQuotaScope`
- *    exactly, including reading the RAW field so normalization can't cause a
- *    mismatch. Any other key or model is a complete no-op.
+ * Scope, by construction — TWO arms since #722:
+ *  - CHAT arm: only ever evaluated when BOTH (a) the request authenticated
+ *    with the ONE designated key id (`CHAT_FREE_TIER_API_KEY_ID`) AND (b)
+ *    the RAW, client-submitted `model` field (read BEFORE
+ *    `normalizeChatRequest` rewrites it to `'auto'` for every `ailin-*`
+ *    alias) is literally `ailin-auto` — mirrors
+ *    `anonymous-quota-gate.ts`'s `inAnonymousQuotaScope` exactly, including
+ *    reading the RAW field so normalization can't cause a mismatch.
+ *  - PAT arm (`isPatAutoBillingScope`, #722): any OTHER API key — a user's
+ *    personal `ai1sk_…` — with the same literal raw `ailin-auto` model.
+ *    Closes the leak where PAT traffic executed with no quota, no wallet
+ *    gate and no debit. Structurally excludes (i) the designated key (that
+ *    is the chat arm), (ii) keys listed in `INTERNAL_SERVICE_API_KEY_IDS`
+ *    (platform M2M credentials — billing them would drain the platform's
+ *    own wallet and the counter would starve internal products), and
+ *    (iii) everything that is not an API key (JWT/org-session traffic:
+ *    financial/guide/id's shared product surface, out of scope on purpose).
+ *    The per-user billing identity for this arm is the key OWNER — see
+ *    `principalIsActingUser` in auto-preset-billing.ts. Any model other
+ *    than the literal `ailin-auto` remains a complete no-op for both arms.
  *  - If `CHAT_FREE_TIER_API_KEY_ID` is unset, the gate never fires for
  *    anyone (safe default). If it resolves to no active `api_keys` row, same
  *    silent-inert failure mode as the anonymous key — see
@@ -123,7 +135,9 @@ export function chatFreeTierApiKeyId(): string | undefined {
  * this file).
  */
 export function isFreeTierAutoQuotaEnabled(): boolean {
-  return process.env.FREE_TIER_AUTO_QUOTA_ENABLED === 'true' && chatFreeTierApiKeyId() !== undefined;
+  return (
+    process.env.FREE_TIER_AUTO_QUOTA_ENABLED === 'true' && chatFreeTierApiKeyId() !== undefined
+  );
 }
 
 function dailyLimit(): number {
@@ -186,11 +200,85 @@ export function isInChatFreeTierScope(input: {
   return typeof input.userId === 'string' && input.userId.length > 0;
 }
 
+// ── PAT (self-authenticated) arm, #722 ───────────────────────────────────
+// Closes the revenue leak where a personal API key (`ai1sk_…` / legacy
+// `ak_…`) calling POST /v1/chat/completions with model "ailin-auto"
+// executed with NO quota counter, NO wallet gate and NO debit: the whole
+// per-user billing block in chat-routes.ts used to sit behind
+// `isInChatFreeTierScope`, which structurally requires the ONE designated
+// chat key — so every other API key (i.e. the entire public PAT surface)
+// fell through it. See `isPatAutoBillingScope` below for the scope rules
+// and auto-preset-billing.ts for the self-authenticated disposition.
+
+/**
+ * INTERNAL SERVICE KEYS (denylist): API keys owned by platform service
+ * principals — chat's two designated keys, financial's default gateway
+ * token, any future M2M credential. These must NEVER enter the PAT arm
+ * below: their principal is a service account, so "bill the key owner"
+ * would drain the PLATFORM's own wallet, and the free 5/day counter would
+ * rate-limit internal products to five calls a day. Comma/whitespace-
+ * separated `api_keys.id` UUIDs in INTERNAL_SERVICE_API_KEY_IDS. Unset =>
+ * the PAT arm sees every non-designated key — only safe while every key in
+ * the DB is a real user PAT (see the PR checklist for the production
+ * enumeration).
+ */
+export function internalServiceApiKeyIds(): Set<string> {
+  const raw = process.env.INTERNAL_SERVICE_API_KEY_IDS ?? '';
+  return new Set(
+    raw
+      .split(/[,\s]+/)
+      .map((id) => id.trim())
+      .filter((id) => id.length > 0)
+  );
+}
+
+export function isInternalServiceApiKeyId(apiKeyId: string): boolean {
+  return internalServiceApiKeyIds().has(apiKeyId);
+}
+
+/**
+ * Whether this request is in scope for the PAT (self-authenticated) arm of
+ * the ailin-auto per-user billing path. True when the request authenticated
+ * with a NON-designated, NON-internal-service API key, the RAW client-
+ * submitted model is the literal `ailin-auto` alias, and a userId is
+ * present. The designated chat key itself is excluded here — it flows
+ * through `isInChatFreeTierScope` above, the only path that carries the
+ * X-Acting-User identity swap and the JIT-provisioning hints. JWT/org-
+ * session requests carry no apiKeyId and stay out of scope ON PURPOSE:
+ * they are the platform's own product surface (financial/guide/id share
+ * org-scoped JWTs; ci has no per-request signal for which product a JWT
+ * request came from — the exact reason this whole gate family keys on API
+ * key ids, never organizationId). Bringing them in is a separately-scoped
+ * product decision, tracked in the PR that introduced this arm (#722).
+ */
+export function isPatAutoBillingScope(input: {
+  apiKeyId: string | undefined;
+  rawModel: string | undefined;
+  userId: string | undefined;
+}): boolean {
+  const designatedId = chatFreeTierApiKeyId();
+  // No designated key => the free-tier feature is structurally off; the PAT
+  // arm must not engage either (its counter bucket keys on that id).
+  if (!designatedId) {
+    return false;
+  }
+  if (!input.apiKeyId || input.apiKeyId === designatedId) {
+    return false;
+  }
+  if (isInternalServiceApiKeyId(input.apiKeyId)) {
+    return false;
+  }
+  if (!isFreeTierAutoRawModel(input.rawModel)) {
+    return false;
+  }
+  return typeof input.userId === 'string' && input.userId.length > 0;
+}
+
 /**
  * Atomically check + increment today's `ailin-auto` count for
  * (apiKeyId, userId). Callers MUST only invoke this when
- * `isInChatFreeTierScope(...)` is true AND `isFreeTierAutoQuotaEnabled()` is
- * true.
+ * `isInChatFreeTierScope(...) || isPatAutoBillingScope(...)` is true AND
+ * `isFreeTierAutoQuotaEnabled()` is true.
  *
  * Keyed on (apiKeyId, userId), NOT organizationId — apiKeyId is the safety
  * boundary (see file header); userId is included so the daily allowance is
@@ -413,7 +501,10 @@ export async function logChatFreeTierApiKeyConfigStatus(): Promise<void> {
   try {
     const { prisma } = await import('@/database/client');
     const result = await checkChatFreeTierApiKeyConfig(async (id) => {
-      const row = await prisma.apiKey.findUnique({ where: { id }, select: { id: true, status: true } });
+      const row = await prisma.apiKey.findUnique({
+        where: { id },
+        select: { id: true, status: true },
+      });
       return row ?? null;
     });
     if (result.status === 'unset' || result.status === 'ok') {

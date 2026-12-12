@@ -20,6 +20,7 @@ import {
   diversifyProviders,
 } from '@/services/modality/modality-execution-helpers';
 import { runModalityFallback } from '@/services/modality/modality-fallback-driver';
+import { paidJobOptions, throwIfCancelled } from '@/utils/paid-job-poll';
 import { toModalityCostFields } from '@/services/modality-cost';
 import type { CostRecord } from '@/services/cost-normalization-service';
 import type { CandidateAttempt } from '@/core/orchestration/execute-with-fallback';
@@ -44,6 +45,7 @@ import {
   muxAudioIntoVideo,
   MediaToolkitUnavailableError,
 } from '@/services/media/ffmpeg-media-toolkit';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 const log = logger.child({ service: 'video-orchestration' });
 
@@ -73,7 +75,7 @@ export interface VideoGenerationOptions {
   aspectRatio?: string;
   size?: string;
   /**
-   * LOTE AS (2026-09-06): structural resolution request (e.g. '4K', '1080p'),
+   * 2026-09-06: structural resolution request (e.g. '4K', '1080p'),
    * distinct from the free-form `size` string. Reaches BytePlus's real
    * RESOLUTIONS enum (byteplus-adapter.ts's `opts.resolution`) and Google's
    * Veo `parameters.resolution` (google-adapter.ts's `options.resolution`,
@@ -82,7 +84,7 @@ export interface VideoGenerationOptions {
    */
   resolution?: string;
   /**
-   * LOTE AS (2026-09-06): request a native, vendor-generated video
+   * 2026-09-06: request a native, vendor-generated video
    * soundtrack — BytePlus Seedance's real, vendor-documented `generate_audio`
    * field (see providers.catalog.ts's byteplus note: "a video soundtrack,
    * not TTS"), and Google Veo's own `parameters.generateAudio`. This is NOT
@@ -123,6 +125,17 @@ export interface VideoGenerationOptions {
   allowFallback?: boolean;
   userContext: OrchestrationContext;
   requestId: string;
+  /**
+   * Asynchronous jobs only (`POST /v1/videos`). Fires when the client cancels:
+   * no further candidate is submitted and the adapters stop polling.
+   */
+  abortSignal?: AbortSignal;
+  /**
+   * Asynchronous jobs only: once a provider accepted the paid submit, its poll
+   * runs until this epoch-ms deadline instead of the fallback search share, so
+   * a job already paid for is not abandoned (see `utils/paid-job-poll.ts`).
+   */
+  paidJobDeadlineAt?: number;
 }
 
 export interface VideoResult {
@@ -293,11 +306,36 @@ export class VideoOrchestrationService {
     return 'video_generation';
   }
 
-  private hasVideoCapability(model: Model, capability: ModelCapability): boolean {
-    if (model.capabilities.includes(capability)) return true;
-    if (capability !== 'video_generation' && model.capabilities.includes('video_generation'))
-      return true;
-    return false;
+  /**
+   * 2026-11-07: a model tagged `video_to_video` or `image_to_video` is NOT
+   * independent proof it also accepts a bare text-only prompt - in the
+   * capability ontology those are declared NARROWER than 'video_generation'
+   * (the umbrella every mode rolls up into), not siblings. Live-proven:
+   * runwayml/act-one (capabilities video_generation+video_to_video) errors
+   * explicitly ("promptImage required") and imagerouter/alibaba-happyhorse-1.1
+   * (same combination) silently returns an empty generation - both burn a
+   * real, billed API call on a request shape the model never accepts. A
+   * bare video_generation request must exclude a model whose only declared
+   * mode needs conditioning input the caller never supplied.
+   */
+  private hasVideoCapability(
+    model: Model,
+    capability: ModelCapability,
+    conditioning: { hasImageInput: boolean; hasVideoInput: boolean }
+  ): boolean {
+    const matches =
+      model.capabilities.includes(capability) ||
+      (capability !== 'video_generation' && model.capabilities.includes('video_generation'));
+    if (!matches) return false;
+    if (capability === 'video_generation') {
+      if (model.capabilities.includes('video_to_video') && !conditioning.hasVideoInput) {
+        return false;
+      }
+      if (model.capabilities.includes('image_to_video') && !conditioning.hasImageInput) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -369,6 +407,7 @@ export class VideoOrchestrationService {
     explicitModel: string | undefined,
     requiredCapability: ModelCapability,
     userContext: OrchestrationContext,
+    conditioning: { hasImageInput: boolean; hasVideoInput: boolean },
     strategy:
       | 'single'
       | 'cost'
@@ -392,7 +431,9 @@ export class VideoOrchestrationService {
       if (rows.length === 0) {
         throw new Error(`Model ${explicitModel} not found`);
       }
-      const capable = rows.filter((model) => this.hasVideoCapability(model, requiredCapability));
+      const capable = rows.filter((model) =>
+        this.hasVideoCapability(model, requiredCapability, conditioning)
+      );
       if (capable.length === 0) {
         throw new Error(
           `Model ${explicitModel} does not support required capability ${requiredCapability}`
@@ -437,7 +478,7 @@ export class VideoOrchestrationService {
       if (!unique.has(key)) unique.set(key, model);
     }
 
-    // LOTE AS (2026-09-06): additive attribute-aware pre-filter, ahead of
+    // 2026-09-06: additive attribute-aware pre-filter, ahead of
     // cost/quality/latency ranking. A candidate whose DECLARED
     // videoCapabilityAttributes conflict with the request's duration/
     // resolution/aspectRatio/audio need is excluded here; a candidate with
@@ -445,7 +486,7 @@ export class VideoOrchestrationService {
     // canSatisfyVideoAttributes's fail-open/fail-closed contract.
     const candidatesByCapability = Array.from(unique.values()).filter(
       (model) =>
-        this.hasVideoCapability(model, requiredCapability) &&
+        this.hasVideoCapability(model, requiredCapability, conditioning) &&
         canSatisfyVideoAttributes(
           this.getCatalogEntry(model.provider)?.capabilityAttributes?.video_generation,
           requestAttrs
@@ -528,7 +569,7 @@ export class VideoOrchestrationService {
       'Video orchestration started'
     );
 
-    // LOTE AS (2026-09-06): the request-side view of VideoAttributeRequest,
+    // 2026-09-06: the request-side view of VideoAttributeRequest,
     // derived from the public options — `audioRequested` maps ONLY from the
     // new `generateAudio` (soundtrack) field, never from `audio` (an input
     // conditioning clip, a different concept entirely).
@@ -555,10 +596,15 @@ export class VideoOrchestrationService {
       audioRequested: audioRequested && !options.soundtrackAudioBase64,
     };
 
+    const conditioning = {
+      hasImageInput: Boolean(options.image || options.startImage || options.endImage),
+      hasVideoInput: Boolean(options.video),
+    };
     const candidates = await this.selectVideoCandidateModels(
       options.model,
       requiredCapability,
       options.userContext,
+      conditioning,
       strategyUsed,
       filterAttrs
     );
@@ -596,7 +642,17 @@ export class VideoOrchestrationService {
         supportsCapability: (adapter) =>
           typeof (adapter as { videoGenerate?: unknown }).videoGenerate === 'function',
         parallelDegree: maxParallel,
+        modality: 'video',
+        // Requested seconds across the requested clips; without a requested
+        // duration the provider decides the length, so count one request.
+        units: () =>
+          typeof options.duration === 'number' &&
+          Number.isFinite(options.duration) &&
+          options.duration > 0
+            ? [{ unit: 'video_second', quantity: options.duration * (options.n ?? 1) }]
+            : [{ unit: 'request', quantity: 1 }],
         execute: async (selectedModel, adapter, { deadlineAt }) => {
+          throwIfCancelled(options.abortSignal, `video job ${options.requestId}`);
           const response = await adapter.videoGenerate(selectedModel, {
             prompt: options.prompt,
             image: options.image,
@@ -607,7 +663,7 @@ export class VideoOrchestrationService {
             duration: options.duration,
             aspectRatio: options.aspectRatio,
             size: options.size,
-            // LOTE AS (2026-09-06): FIX THE DEAD OPTIONS BAG. This nested bag
+            // 2026-09-06: FIX THE DEAD OPTIONS BAG. This nested bag
             // used to carry only {n, response_format, video} — duration/
             // aspectRatio/size/audio/resolution/generateAudio never reached
             // it, even though several adapters read THIS bag (not the
@@ -648,6 +704,7 @@ export class VideoOrchestrationService {
               // where a 300000ms poll ran to completion under a 30000ms
               // search deadline. Adapters with no internal wait ignore it.
               orchestrationDeadlineAt: deadlineAt,
+              ...paidJobOptions(options),
             },
           });
           // Empty-generation guard (2026-07-04, c3-v4 defect A): a candidate that
@@ -666,8 +723,21 @@ export class VideoOrchestrationService {
           return response;
         },
         onFallbackExhausted: (error, durationMs) => {
+          // A cancelled job is not a pool exhaustion and is not reported as one.
+          throwIfCancelled(options.abortSignal, `video job ${options.requestId}`);
+          // 2026-11-07: this used to report candidates.length (the full
+          // DECLARED pool size, e.g. 164 for video_generation) as if that
+          // many models had actually been tried. In production the real
+          // queue is almost always far smaller (observed: 8 attempted out
+          // of a 164-model pool, search ended well before the deadline —
+          // most catalog rows for this capability have no resolvable
+          // adapter right now). Report the number ACTUALLY attempted
+          // (error.attempts.length) so the message cannot overstate a
+          // two-provider credit outage as a catalog-wide failure; the full
+          // pool size stays available as `details.candidateCount` below.
           const err = new Error(
-            `Video orchestration exhausted ${candidates.length} candidate model(s) without success`
+            `Video orchestration exhausted ${error.attempts.length} attempted candidate(s) ` +
+              `(${candidates.length} in pool) without success`
           ) as Error & { statusCode?: number; code?: string; details?: Record<string, unknown> };
           // Pool exhaustion is terminal; 422 avoids route-level retries.
           err.statusCode = 422;
@@ -947,9 +1017,7 @@ export class VideoOrchestrationService {
         return Buffer.from(video.url.slice(commaIdx + 1), 'base64');
       }
       if (video.url?.startsWith('http://') || video.url?.startsWith('https://')) {
-        const response = await fetch(video.url, { signal: AbortSignal.timeout(30_000) });
-        if (!response.ok) return null;
-        return Buffer.from(await response.arrayBuffer());
+        return (await downloadProviderAsset(video.url, 'video')).body;
       }
     } catch {
       return null;
@@ -960,9 +1028,8 @@ export class VideoOrchestrationService {
   /**
    * Resolve a normalized video entry to raw bytes for muxing. Handles
    * `b64_json` directly, a `data:` URL directly, and an `http(s)://` URL via
-   * a bounded fetch — that URL was returned by the PROVIDER we just called
-   * (not supplied by the end user), so fetching it is not a new SSRF surface
-   * distinct from the request we already made to reach that provider.
+   * the guarded egress client: that URL was returned by a provider, which is
+   * third-party input, so it is resolved, pinned and bounded like any other.
    * Returns `null` (never throws) when nothing usable is present, matching
    * `tryComposeSoundtrack`'s fail-soft contract.
    */
@@ -980,10 +1047,11 @@ export class VideoOrchestrationService {
       return Buffer.from(video.url.slice(commaIdx + 1), 'base64');
     }
     if (video.url?.startsWith('http://') || video.url?.startsWith('https://')) {
-      const response = await fetch(video.url, { signal: AbortSignal.timeout(30_000) });
-      if (!response.ok) return null;
-      const arrayBuffer = await response.arrayBuffer();
-      return Buffer.from(arrayBuffer);
+      try {
+        return (await downloadProviderAsset(video.url, 'video')).body;
+      } catch {
+        return null;
+      }
     }
     // An id-only entry (async job handle with no retrievable bytes yet) —
     // nothing to compose against.

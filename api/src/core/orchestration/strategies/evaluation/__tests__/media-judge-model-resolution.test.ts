@@ -7,9 +7,37 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Source: https://github.com/ailinone/collective-intelligence
 
-import { describe, it, expect, vi } from 'vitest';
-import { resolveMediaJudgeModelId, resolveDocumentJudgeModelId } from '../media-judge-model-resolution';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Model } from '@/types';
+
+// vi.hoisted + beforeEach re-arm: the project's global vitest config uses
+// mockReset:true, which wipes vi.mock factory implementations between
+// tests, same pattern as consensus-judge-model-resolution.test.ts.
+const hubState = vi.hoisted(() => ({
+  states: new Map<string, { operabilityState: string; balanceStatus: string }>(),
+  throwOnGet: false,
+}));
+
+vi.mock('@/core/provider-operability-hub', () => ({
+  getProviderOperabilityHub: () => ({
+    getProviderState: (providerKey: string) => {
+      if (hubState.throwOnGet) throw new Error('hub unreachable');
+      const rec = hubState.states.get(providerKey);
+      return rec ?? { operabilityState: 'unknown', balanceStatus: 'has-credits' };
+    },
+  }),
+}));
+
+import {
+  resolveMediaJudgeModelId,
+  resolveMediaJudgeModelIds,
+  resolveDocumentJudgeModelId,
+} from '../media-judge-model-resolution';
+
+beforeEach(() => {
+  hubState.states = new Map();
+  hubState.throwOnGet = false;
+});
 
 function makeModel(overrides: Partial<Model> & { id: string }): Model {
   return {
@@ -94,5 +122,151 @@ describe('resolveDocumentJudgeModelId', () => {
     const listCatalogModels = vi.fn().mockResolvedValue([]);
     const modelId = await resolveDocumentJudgeModelId({ listCatalogModels });
     expect(modelId).toBeUndefined();
+  });
+});
+
+// resolveMediaJudgeModelId(s) consults the same provider operability hub as
+// other orchestration call sites (dead-candidate-skip.ts,
+// consensus-judge-model-resolution.ts) instead of assuming every candidate
+// healthy.
+describe('resolveMediaJudgeModelId(s): operability hub awareness', () => {
+  it('prefers a healthy-provider candidate over an unhealthy one', async () => {
+    hubState.states.set('provider-down', {
+      operabilityState: 'down',
+      balanceStatus: 'has-credits',
+    });
+    hubState.states.set('provider-ok', {
+      operabilityState: 'healthy',
+      balanceStatus: 'has-credits',
+    });
+
+    const listCatalogModels = vi
+      .fn()
+      .mockResolvedValue([
+        makeModel({
+          id: 'down-judge',
+          provider: 'provider-down',
+          capabilities: ['chat', 'vision'],
+        }),
+        makeModel({ id: 'ok-judge', provider: 'provider-ok', capabilities: ['chat', 'vision'] }),
+      ]);
+
+    const ids = await resolveMediaJudgeModelIds({ listCatalogModels }, 2);
+    expect(ids).toEqual(['ok-judge']);
+  });
+
+  it('hard-excludes a provider with no credits per the hub', async () => {
+    hubState.states.set('provider-broke', {
+      operabilityState: 'healthy',
+      balanceStatus: 'no_credits',
+    });
+    hubState.states.set('provider-ok', {
+      operabilityState: 'healthy',
+      balanceStatus: 'has-credits',
+    });
+
+    const listCatalogModels = vi
+      .fn()
+      .mockResolvedValue([
+        makeModel({
+          id: 'broke-judge',
+          provider: 'provider-broke',
+          capabilities: ['chat', 'vision'],
+        }),
+        makeModel({ id: 'ok-judge', provider: 'provider-ok', capabilities: ['chat', 'vision'] }),
+      ]);
+
+    const modelId = await resolveMediaJudgeModelId({ listCatalogModels });
+    expect(modelId).toBe('ok-judge');
+  });
+
+  it('graceful fallback: when NO eligible candidate has a healthy provider, still returns a judge instead of failing', async () => {
+    hubState.states.set('provider-down', {
+      operabilityState: 'down',
+      balanceStatus: 'has-credits',
+    });
+    hubState.states.set('provider-broke', {
+      operabilityState: 'healthy',
+      balanceStatus: 'no_credits',
+    });
+
+    const listCatalogModels = vi
+      .fn()
+      .mockResolvedValue([
+        makeModel({
+          id: 'down-judge',
+          provider: 'provider-down',
+          capabilities: ['chat', 'vision'],
+        }),
+        makeModel({
+          id: 'broke-judge',
+          provider: 'provider-broke',
+          capabilities: ['chat', 'vision'],
+        }),
+      ]);
+
+    const modelId = await resolveMediaJudgeModelId({ listCatalogModels });
+    expect(modelId).toBeDefined();
+    expect(['down-judge', 'broke-judge']).toContain(modelId);
+  });
+
+  it('falls back to assume-healthy when the hub itself is unreachable (throws)', async () => {
+    hubState.throwOnGet = true;
+    const listCatalogModels = vi
+      .fn()
+      .mockResolvedValue([makeModel({ id: 'fallback-judge', capabilities: ['chat', 'vision'] })]);
+
+    const modelId = await resolveMediaJudgeModelId({ listCatalogModels });
+    expect(modelId).toBe('fallback-judge');
+  });
+
+  it('still returns undefined for an empty catalog (no candidates to fall back to)', async () => {
+    const modelId = await resolveMediaJudgeModelId({
+      listCatalogModels: vi.fn().mockResolvedValue([]),
+    });
+    expect(modelId).toBeUndefined();
+  });
+});
+
+// resolveMediaJudgeModelIds can resolve more than one distinct eligible model,
+// which media-critics-factory.ts uses to diversify the 3 critic roles.
+describe('resolveMediaJudgeModelIds: multiple distinct models', () => {
+  it('returns up to `count` distinct eligible model ids when several are healthy', async () => {
+    hubState.states.set('provider-a', {
+      operabilityState: 'healthy',
+      balanceStatus: 'has-credits',
+    });
+    hubState.states.set('provider-b', {
+      operabilityState: 'healthy',
+      balanceStatus: 'has-credits',
+    });
+    hubState.states.set('provider-c', {
+      operabilityState: 'healthy',
+      balanceStatus: 'has-credits',
+    });
+
+    const listCatalogModels = vi
+      .fn()
+      .mockResolvedValue([
+        makeModel({ id: 'judge-a', provider: 'provider-a', capabilities: ['chat', 'vision'] }),
+        makeModel({ id: 'judge-b', provider: 'provider-b', capabilities: ['chat', 'vision'] }),
+        makeModel({ id: 'judge-c', provider: 'provider-c', capabilities: ['chat', 'vision'] }),
+      ]);
+
+    const ids = await resolveMediaJudgeModelIds({ listCatalogModels }, 3);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+    expect(ids).toContain('judge-a');
+    expect(ids).toContain('judge-b');
+    expect(ids).toContain('judge-c');
+  });
+
+  it('returns an array of length 1 when only one model is eligible', async () => {
+    const listCatalogModels = vi
+      .fn()
+      .mockResolvedValue([makeModel({ id: 'solo-judge', capabilities: ['chat', 'vision'] })]);
+
+    const ids = await resolveMediaJudgeModelIds({ listCatalogModels }, 3);
+    expect(ids).toEqual(['solo-judge']);
   });
 });

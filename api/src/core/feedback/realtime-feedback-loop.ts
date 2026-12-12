@@ -27,6 +27,7 @@ import { getQualityValidator } from '@/core/validation/quality-validator';
 import { getQualityScorer, type QualityScore } from '@/core/quality/quality-scorer';
 import type { BaseStrategy } from '@/core/orchestration/base-strategy';
 import type { ValidationResult } from '@/core/validation/quality-validator';
+import { evaluateAdmission } from '@/core/orchestration/strategy-admission';
 import { LANGUAGE_MIRROR_DIRECTIVE } from '@/core/orchestration/prompts/language-directive';
 
 export interface RealtimeFeedbackConfig {
@@ -250,7 +251,21 @@ export class RealtimeFeedbackLoop {
     if (
       config.escalationStrategy &&
       bestResult &&
-      (bestResult.qualityScore ?? 0) < qualityThreshold
+      (bestResult.qualityScore ?? 0) < qualityThreshold &&
+      // SAC-01/I4 (G1, defense-in-depth): OI-10 escalation is an automatic
+      // path — the engine pre-vets the escalation candidate against the auto
+      // policy table when it selects it; this second check at the execution
+      // boundary guarantees an explicit-level strategy can never execute on
+      // auto traffic even if a future caller wires the config directly.
+      // A4-07 (CFM v4): this boundary check now runs through the contextual
+      // admission choke point instead of the policy table directly, so the
+      // COGS-ceiling pre-flight and ci_admission_rejected_total apply here
+      // like on every other automatic path. With no COGS ceiling configured
+      // (prod today) admission is behavior-identical to evaluateAutoPolicy.
+      evaluateAdmission(config.escalationStrategy.getMetadata().name, {
+        qualityTarget: context.qualityTarget,
+        budgetUsd: context.budget ?? context.maxCost,
+      }).allowed
     ) {
       this.log.info(
         {

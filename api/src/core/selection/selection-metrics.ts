@@ -8,15 +8,15 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Selection / runtime metrics (Lote 5 — S2).
+ * Selection / runtime metrics (phase 5 — S2).
  *
- * Extends the prompt-metrics vocabulary introduced in Lote 3 with a second
+ * Extends the prompt-metrics vocabulary introduced in phase 3 with a second
  * bank of counters for the `DynamicModelSelector` and provider runtime. Uses
  * the same `incrementPromptMetric` backend so all metrics flow through one
  * exporter and one log format.
  *
  * The counters here answer the operational questions that were impossible to
- * answer during the Lote 4 benchmark post-mortem:
+ * answer during the phase 4 benchmark post-mortem:
  *
  *   - How many candidates did the selector return?
  *   - How many were rejected, and by which filter?
@@ -28,7 +28,7 @@
  *
  * Every counter is labelled and named `ailin_selection_*` so a Prometheus
  * scraper can discover them via the existing `/metrics/prompts` exporter
- * (the Lote 5 exporter upgrade now propagates attribute labels).
+ * (the phase 5 exporter upgrade now propagates attribute labels).
  */
 
 import { incrementPromptMetric } from '@/core/orchestration/prompts/prompt-metrics';

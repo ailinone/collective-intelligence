@@ -20,8 +20,8 @@
  *
  * NO HARDCODED MODELS - All selection is dynamic via capabilities
  *
- * NATIVE-WHEN-AVAILABLE, PROMPT-ENGINEERED FALLBACK OTHERWISE (LOTE AZ
- * follow-up, 2026-09). Both routes below resolve the caller's intent through
+ * NATIVE-WHEN-AVAILABLE, PROMPT-ENGINEERED FALLBACK OTHERWISE (2026-09
+ * follow-up). Both routes below resolve the caller's intent through
  * the canonical `resolveReasoningEffort()` (`@/utils/reasoning-effort`) and,
  * for a candidate/model that carries the `thinking_mode` capability (or the
  * defensive name heuristic in `modelHasNativeThinking()`), attach
@@ -59,9 +59,11 @@ import {
   getOrchestrationEngine,
   isOrchestrationEngineInitialized,
 } from '@/core/orchestration/orchestration-engine';
+import { applyEffectiveCatalogCosts } from '@/core/orchestration/effective-cost-enrichment';
 import { ModelRepository } from '@/services/model-repository';
 import { nanoid } from 'nanoid';
 import { trackChatUsage } from '@/services/billing-usage-tracker';
+import { getRequestLogger } from '@/services/request-logger';
 import { resolveTierCarrier } from '@/services/ailin-virtual-model-service';
 import { gateChatRequest } from '@/services/prepaid-wallet-gate';
 import { prepaidWalletResponses } from '@/services/prepaid-wallet-openapi';
@@ -72,6 +74,8 @@ import {
   resolveReasoningEffort,
 } from '@/utils/reasoning-effort';
 import { sendSSEChunk, sendSSEDone, setupSSEHeaders } from '@/utils/sse';
+import { moderationGuard } from '@/services/inference-moderation-gate';
+import { checkRequestLimits, requestLimitBody } from '@/config/request-limits';
 
 const log = logger.child({ module: 'extended-thinking-routes' });
 
@@ -85,7 +89,7 @@ interface ExtendedThinkingRequest {
   max_tokens?: number;
   temperature?: number;
   thinking_budget?: number; // Max tokens for thinking (Claude-style). Wins verbatim over reasoning_effort — see resolveReasoningEffort().
-  /** Canonical graded effort dial (LOTE AZ). Resolved together with
+  /** Canonical graded effort dial. Resolved together with
    *  `thinking_budget` via `resolveReasoningEffort()` — see module doc. */
   reasoning_effort?: ReasoningEffort;
   stream?: boolean;
@@ -200,7 +204,7 @@ export class ExtendedThinkingService {
     }
 
     // Step 3: Resolve the caller's reasoning-effort intent ONCE via the
-    // canonical resolver (LOTE AZ). Hitting this endpoint at all is an
+    // canonical resolver. Hitting this endpoint at all is an
     // explicit ask for extended thinking, so — unlike the generic
     // `/v1/chat/completions` resolution — a caller who supplied neither
     // `reasoning_effort` nor `thinking_budget` still gets a concrete budget
@@ -232,6 +236,9 @@ export class ExtendedThinkingService {
     let selectedModelIsNative = modelHasNativeThinking(selectedModel);
     let result: Awaited<ReturnType<typeof engine.execute>> | null = null;
     let lastError: unknown = null;
+    // The winning candidate's ChatRequest — block-scoped inside the loop, so
+    // hoist a copy for the systems trace below (only set when execute won).
+    let executedChatRequest: ChatRequest | null = null;
 
     for (const candidate of candidates) {
       // Per-candidate, NOT assumed from the `thinking_mode` capability filter
@@ -292,6 +299,7 @@ export class ExtendedThinkingService {
 
       try {
         result = await engine.execute(chatRequest, context.organizationId, context.userId);
+        executedChatRequest = chatRequest;
         selectedModel = candidate;
         selectedModelIsNative = isNative;
         break;
@@ -315,6 +323,29 @@ export class ExtendedThinkingService {
       throw lastError instanceof Error
         ? lastError
         : new Error(`All extended-thinking candidates failed (${candidates.length} tried)`);
+    }
+
+    // Systems trace (2026-10-20): this route was a total blind spot — no
+    // request_logs row, no operational stages, no sealed content. Mirror the
+    // main completion path's fire-and-forget logOrchestration so the vault
+    // gets the pipeline (structure plane) and the reasoning-heavy content
+    // (input/output/participant reasoning) that makes this route audit-able.
+    if (executedChatRequest) {
+      getRequestLogger()
+        .logOrchestration(
+          result,
+          context.organizationId,
+          context.userId,
+          '/v1/chat/completions/extended-thinking',
+          'POST',
+          executedChatRequest
+        )
+        .catch((error: unknown) => {
+          log.error(
+            { error, requestId: context.requestId },
+            'Failed to log extended-thinking trace'
+          );
+        });
     }
 
     // Step 5: Extract the thinking content. For a native model, prefer the
@@ -446,7 +477,7 @@ export class ExtendedThinkingService {
       ...request.messages,
     ];
 
-    // Step 2.5: Resolve the caller's reasoning-effort intent (LOTE AZ). Ultra
+    // Step 2.5: Resolve the caller's reasoning-effort intent. Ultra
     // thinking's whole point is maximum reasoning depth, so — same rationale
     // as executeExtendedThinking — an unset caller value here defaults to
     // 'high' rather than 'medium' or "no signal".
@@ -492,7 +523,12 @@ export class ExtendedThinkingService {
     // Update context with strategy-specific settings
     const ultraContext: OrchestrationContext = {
       ...context,
-      models,
+      // Effective catalog costs (CFM_EFFECTIVE_COST): same enrichment the
+      // engine applies in buildContext, so this route-supplied pool can never
+      // reintroduce zero-priced-but-billable rows as "free" if it starts being
+      // consumed downstream (engine.execute currently rebuilds its own
+      // context; see orchestration-engine.ts buildContext).
+      models: applyEffectiveCatalogCosts(models),
       qualityTarget: 0.95,
       taskType: 'reasoning',
     };
@@ -502,6 +538,21 @@ export class ExtendedThinkingService {
       ultraContext.organizationId,
       ultraContext.userId
     );
+
+    // Systems trace (2026-10-20): same blind-spot fix as executeExtendedThinking
+    // — the route now mirrors the main completion path's logOrchestration.
+    getRequestLogger()
+      .logOrchestration(
+        result,
+        ultraContext.organizationId,
+        ultraContext.userId,
+        '/v1/chat/completions/ultra-thinking',
+        'POST',
+        chatRequest
+      )
+      .catch((error: unknown) => {
+        log.error({ error, requestId: context.requestId }, 'Failed to log ultra-thinking trace');
+      });
 
     // Step 5: Build response with collective thinking metadata. Prefer real
     // native reasoning traces (see executeExtendedThinking's Step 5 doc for
@@ -857,6 +908,8 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
   server.post<{ Body: ExtendedThinkingRequest }>(
     '/v1/chat/completions/extended-thinking',
     {
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): wallet hold (gateChatRequest) before execution, trackChatUsage after.
+      config: { paidGate: 'chat-wallet' },
       schema: {
         tags: ['Chat', 'Extended Thinking'],
         summary: 'Extended thinking mode',
@@ -1082,11 +1135,18 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
         authenticateRequest,
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
+        moderationGuard({ route: 'extended_thinking' }),
       ],
     },
     async (request: FastifyRequest<{ Body: ExtendedThinkingRequest }>, reply: FastifyReply) => {
       const extendedRequest = request as ExtendedFastifyRequest;
       const thinkingRequest = request.body;
+      const limitViolation = checkRequestLimits(thinkingRequest, {
+        tier: extendedRequest.tenantContext?.tier,
+      });
+      if (limitViolation) {
+        return reply.status(400).send(requestLimitBody(limitViolation));
+      }
       // SECURITY (billing identity, P0 fix 2026-10-03 audit): the prepaid
       // wallet gate prefers `req.ailin_wallet_org` over the authenticated
       // key's org, and this route never runs normalizeChatRequest — the body
@@ -1142,6 +1202,7 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
         // tier carrier is derived from the model string here because this
         // route never runs normalizeChatRequest. Real messages are available,
         // so the worst-case hold estimate sees the actual prompt.
+        let walletHoldId: string | undefined;
         if (userContext.organizationId) {
           const walletGate = await gateChatRequest(userContext.organizationId, {
             ...thinkingRequest,
@@ -1150,6 +1211,7 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
           if (!walletGate.allowed) {
             return reply.status(walletGate.status ?? 402).send(walletGate.body);
           }
+          walletHoldId = walletGate.holdId;
         }
 
         // Execute extended thinking
@@ -1181,6 +1243,9 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
               promptTokens: response.usage?.prompt_tokens ?? 0,
               completionTokens: response.usage?.completion_tokens ?? 0,
             },
+            // Settle the pre-execution hold instead of letting it eat the
+            // available balance until TTL (wallet review 2026-10-23, P1-1).
+            holdId: walletHoldId,
           });
         }
 
@@ -1213,6 +1278,8 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
   server.post<{ Body: ExtendedThinkingRequest }>(
     '/v1/chat/completions/ultra-thinking',
     {
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): wallet hold (gateChatRequest) before execution, trackChatUsage after.
+      config: { paidGate: 'chat-wallet' },
       schema: {
         tags: ['Chat', 'Extended Thinking'],
         summary: 'Ultra thinking mode (Collective Intelligence)',
@@ -1467,11 +1534,18 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
         authenticateRequest,
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
+        moderationGuard({ route: 'extended_thinking' }),
       ],
     },
     async (request: FastifyRequest<{ Body: ExtendedThinkingRequest }>, reply: FastifyReply) => {
       const extendedRequest = request as ExtendedFastifyRequest;
       const thinkingRequest = request.body;
+      const limitViolation = checkRequestLimits(thinkingRequest, {
+        tier: extendedRequest.tenantContext?.tier,
+      });
+      if (limitViolation) {
+        return reply.status(400).send(requestLimitBody(limitViolation));
+      }
       // SECURITY (billing identity, P0 fix 2026-10-03 audit): the prepaid
       // wallet gate prefers `req.ailin_wallet_org` over the authenticated
       // key's org, and this route never runs normalizeChatRequest — the body
@@ -1516,6 +1590,7 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
         // Prepaid wallet gate. `model` is nominally unused on this route, but
         // a tiered cell there still bills exactly like the chat path, so the
         // same gate applies (no carrier => no-op).
+        let walletHoldId: string | undefined;
         if (userContext.organizationId) {
           const walletGate = await gateChatRequest(userContext.organizationId, {
             ...thinkingRequest,
@@ -1524,6 +1599,7 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
           if (!walletGate.allowed) {
             return reply.status(walletGate.status ?? 402).send(walletGate.body);
           }
+          walletHoldId = walletGate.holdId;
         }
 
         // Execute ultra thinking with collective intelligence
@@ -1552,6 +1628,9 @@ export async function registerExtendedThinkingRoutes(server: FastifyInstance): P
               promptTokens: response.usage?.prompt_tokens ?? 0,
               completionTokens: response.usage?.completion_tokens ?? 0,
             },
+            // Settle the pre-execution hold instead of letting it eat the
+            // available balance until TTL (wallet review 2026-10-23, P1-1).
+            holdId: walletHoldId,
           });
         }
 

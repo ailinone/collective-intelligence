@@ -42,6 +42,8 @@ import torch
 from datasets.load import load_dataset
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from registry.hub_pins import hub_load_kwargs
+
 logger = logging.getLogger("quantize")
 
 
@@ -150,14 +152,14 @@ def quantize_fp8(
             "pip install -e '.[gpu]' (2026-10: llmcompressor>=0.14)"
         ) from exc
 
-    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_path, **hub_load_kwargs(model_path))
     calibration = _tokenized_calibration(
         tokenizer, num_samples=num_calibration_samples, seq_length=calibration_seq_length
     )
 
     logger.info("Loading model %s for FP8 quantization ...", model_path)
     model = AutoModelForCausalLM.from_pretrained(
-        model_path, device_map="auto", trust_remote_code=True
+        model_path, device_map="auto", **hub_load_kwargs(model_path)
     )
 
     ignore = ["lm_head"] if ignore_lm_head else []
@@ -207,7 +209,7 @@ def quantize_gptq(
             "the gptqmodel backend (pip install -e '.[gpu]')"
         ) from exc
 
-    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_path, **hub_load_kwargs(model_path))
     calibration = _tokenized_calibration(
         tokenizer, num_samples=num_calibration_samples, seq_length=calibration_seq_length
     )
@@ -228,7 +230,7 @@ def quantize_gptq(
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
         quantization_config=quantize_config,
-        trust_remote_code=True,
+        **hub_load_kwargs(model_path),
     )
 
     out = Path(output_path)
@@ -264,12 +266,12 @@ def quantize_bitsandbytes(
     )
 
     logger.info("Loading model %s with bitsandbytes quantization ...", model_path)
-    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(model_path, **hub_load_kwargs(model_path))
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
         quantization_config=quantization_config,
         device_map="auto",
-        trust_remote_code=True,
+        **hub_load_kwargs(model_path),
     )
 
     out = Path(output_path)
@@ -300,7 +302,9 @@ def validate_quantized_model(
     """
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    tokenizer = AutoTokenizer.from_pretrained(original_model_path, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(
+        original_model_path, **hub_load_kwargs(original_model_path)
+    )
     calibration = load_calibration_data(
         tokenizer=tokenizer,
         num_samples=num_samples,
@@ -309,7 +313,7 @@ def validate_quantized_model(
 
     logger.info("Computing original model perplexity ...")
     orig_model = AutoModelForCausalLM.from_pretrained(
-        original_model_path, device_map="auto", trust_remote_code=True
+        original_model_path, device_map="auto", **hub_load_kwargs(original_model_path)
     )
     orig_ppl = compute_perplexity(orig_model, tokenizer, calibration, device)
     del orig_model
@@ -317,7 +321,7 @@ def validate_quantized_model(
 
     logger.info("Computing quantized model perplexity ...")
     quant_model = AutoModelForCausalLM.from_pretrained(
-        quantized_model_path, device_map="auto", trust_remote_code=True
+        quantized_model_path, device_map="auto", **hub_load_kwargs(quantized_model_path)
     )
     quant_ppl = compute_perplexity(quant_model, tokenizer, calibration, device)
     del quant_model

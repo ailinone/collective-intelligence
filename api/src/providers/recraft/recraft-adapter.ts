@@ -70,6 +70,7 @@ import type {
 } from '@/types/model-client';
 import { narrowAs } from '@/utils/type-guards';
 import { logger } from '@/utils/logger';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 export interface RecraftAdapterConfig extends BaseProviderConfig {
   baseUrl?: string;
@@ -253,14 +254,7 @@ export class RecraftAdapter extends ProviderAdapter {
       // ImageGenResponse.image is strictly Buffer — we fetch the CDN URL so
       // callers get the binary regardless of which response_format they asked
       // for. Recraft's URLs are signed but require no auth re-attachment.
-      const binRes = await fetch(first.url, {
-        method: 'GET',
-        signal: AbortSignal.timeout(60_000),
-      });
-      if (!binRes.ok) {
-        throw new Error(`recraft: download HTTP ${binRes.status} for ${first.url}`);
-      }
-      const buf = Buffer.from(await binRes.arrayBuffer());
+      const { body: buf } = await downloadProviderAsset(first.url, 'image');
       return { image: buf, format: inferRecraftFormat(first.url), raw };
     }
     throw new Error('recraft: response data entry has neither url nor b64_json');

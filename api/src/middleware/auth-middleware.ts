@@ -80,6 +80,7 @@ export async function attachForwardedActorIdentity(
   }
 
   extendedRequest.userId = actingUserId;
+  extendedRequest.forwardedActorVerified = true;
   if (extendedRequest.user && typeof extendedRequest.user === 'object') {
     (extendedRequest.user as { userId?: string }).userId = actingUserId;
   }

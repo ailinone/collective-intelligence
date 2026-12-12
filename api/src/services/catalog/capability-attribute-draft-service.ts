@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Tier 3 — LLM-drafted attributes + auto-promotion (LOTE AZ, 2026-09-23).
+ * Tier 3 — LLM-drafted attributes + auto-promotion (2026-09-23).
  *
  * `llm_draft`-sourced rows are written by a (separate, not-yet-wired-here)
  * doc-reading LLM pass and are NEVER used by `canSatisfyCapabilityAttributes`

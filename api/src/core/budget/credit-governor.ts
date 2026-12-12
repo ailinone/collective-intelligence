@@ -54,8 +54,84 @@ export class CreditGovernor {
   private readonly exhaustedRoutes = new Map<string, RouteExhaustionRecord>();
   private totalSpendUsd = 0;
   private readonly armSpend = new Map<string, number>();
+  /**
+   * Optimistic-concurrency revision (OpenSandbox vault "Revision and
+   * acknowledgement" pattern): bumped by EVERY state mutation, read by
+   * callers that need check-then-act integrity across an async gap
+   * (canExecute → [await provider call] → commit). A commit against a
+   * stale revision is rejected and leaves the state untouched.
+   */
+  private revision = 0;
 
   constructor(private readonly budget: BudgetAllocation) {}
+
+  /** Current state revision — capture before building a mutation candidate. */
+  getRevision(): number {
+    return this.revision;
+  }
+
+  /**
+   * Generic compare-and-swap mutation: applies `mutator` ONLY when the state
+   * is still at `expectedRevision`; on mismatch nothing is applied (the
+   * previous revision stays active) and the result is `stale_revision`.
+   */
+  mutate<T>(
+    expectedRevision: number,
+    mutator: () => T
+  ): { applied: true; revision: number; result: T } | { applied: false; reason: 'stale_revision'; revision: number } {
+    if (expectedRevision !== this.revision) {
+      return { applied: false, reason: 'stale_revision', revision: this.revision };
+    }
+    const result = mutator();
+    this.revision += 1;
+    return { applied: true, revision: this.revision, result };
+  }
+
+  /**
+   * Budget-guarded spend commit: re-validates BOTH caps INSIDE the CAS, so
+   * the check-then-act gap between canExecute and recordSpend (two concurrent
+   * approvals at the same remaining budget) can no longer overshoot. On any
+   * rejection — stale revision or cap breach — spend is NOT recorded and the
+   * previous revision stays active.
+   */
+  tryCommitSpend(
+    expectedRevision: number,
+    executionProvider: string,
+    modelId: string,
+    costUsd: number,
+    armKey?: string,
+    requestId?: string
+  ):
+    | { committed: true; revision: number }
+    | {
+        committed: false;
+        reason: 'stale_revision' | 'experiment_budget_exceeded' | 'arm_budget_exceeded';
+        revision: number;
+      } {
+    // Single-threaded guard: a synchronous check-then-mutate is atomic in the
+    // event loop, so the revision equality at entry is the whole CAS. If it
+    // holds, no mutation happened since the caller captured the revision and
+    // the checks below are atomic with recordSpend. Rejections (cap breach)
+    // change no state and stay revision-neutral.
+    if (expectedRevision !== this.revision) {
+      return { committed: false, reason: 'stale_revision', revision: this.revision };
+    }
+    if (this.totalSpendUsd + costUsd > this.budget.experimentBudgetUsd) {
+      return {
+        committed: false,
+        reason: 'experiment_budget_exceeded',
+        revision: this.revision,
+      };
+    }
+    if (armKey && this.budget.armBudgets) {
+      const armBudget = this.budget.armBudgets[armKey];
+      if (armBudget !== undefined && (this.armSpend.get(armKey) ?? 0) + costUsd > armBudget) {
+        return { committed: false, reason: 'arm_budget_exceeded', revision: this.revision };
+      }
+    }
+    this.recordSpend(executionProvider, modelId, costUsd, armKey, requestId);
+    return { committed: true, revision: this.revision };
+  }
 
   // ── Pre-flight Check ──────────────────────────────────────────────
 
@@ -187,6 +263,8 @@ export class CreditGovernor {
     if (this.spendRecords.length > MAX_SPEND_RECORDS) {
       this.spendRecords.splice(0, this.spendRecords.length - MAX_SPEND_RECORDS);
     }
+
+    this.revision += 1;
   }
 
   /**
@@ -205,6 +283,7 @@ export class CreditGovernor {
     });
 
     log.warn({ routeKey, reason, retryAfterMs: ROUTE_RECOVERY_MS }, 'Route marked as exhausted');
+    this.revision += 1;
   }
 
   /**
@@ -215,6 +294,7 @@ export class CreditGovernor {
     const routeKey = buildRouteKey(executionProvider, modelFamily);
     if (this.exhaustedRoutes.delete(routeKey)) {
       log.info({ routeKey }, 'Route recovered from exhaustion');
+      this.revision += 1;
     }
   }
 

@@ -1001,7 +1001,9 @@
       ],
       "title": "Model Quality Trend (Median, 10m window)",
       "type": "timeseries"
-    }
+    },
+    {"datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"custom": {"drawStyle": "line", "fillOpacity": 10}, "unit": "percentunit"}}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 53}, "id": 27, "options": {"legend": {"calcs": ["mean"], "displayMode": "table", "placement": "right", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "expr": "histogram_quantile(0.5, sum(rate(ci_strategy_quality_score_bucket[30m])) by (le, task_type))", "legendFormat": "{{task_type}}", "refId": "A"}], "title": "Quality by Task Type (Median, 30m window)", "type": "timeseries"},
+    {"datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "fieldConfig": {"defaults": {"custom": {"drawStyle": "bars", "fillOpacity": 50}, "unit": "currencyUSD"}}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 53}, "id": 28, "options": {"legend": {"calcs": ["mean"], "displayMode": "table", "placement": "right", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "expr": "sum(increase(ci_strategy_cost_usd_sum[1h])) by (task_type)", "legendFormat": "{{task_type}}", "refId": "A"}], "title": "Cost by Task Type (Hourly)", "type": "timeseries"}
   ],
   "refresh": "30s",
   "schemaVersion": 38,

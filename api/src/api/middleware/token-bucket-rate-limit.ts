@@ -16,14 +16,15 @@
  * v5.0 - INTEGRATED: Replaces @fastify/rate-limit with custom implementation
  */
 
+import { consumeLocalTokenBucket, isLocalQuotaFallbackEnabled } from '@/services/local-quota-fallback';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { tokenBucketManager, safeLogIdentifier } from '@/core/resilience/token-bucket-limiter';
 import { logger } from '@/utils/logger';
 import { resolveEffectiveTierConfigForHotPath, type TierConfig } from '@/config/multi-tenancy-config';
 import type { TenantContext } from '@/api/middleware/tenant-isolation-middleware';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
-import { getHeaderString } from '@/utils/type-guards';
-import { resolveOrganizationId } from '@/utils/context-headers';
+import { isApiKeyCarriedByHeader } from '@/utils/api-key-format';
+import { getClientIp, hasForwardingHeaders, normalizeIp } from '@/utils/client-ip';
 
 /**
  * Operational endpoints that MUST NOT be subject to product-level rate limits.
@@ -193,7 +194,59 @@ export interface RateLimitConfig {
 }
 
 /**
- * Get identifier from request for rate limiting
+ * The validated API-key id, but ONLY when the key reached the server in the
+ * `x-api-key` header; `undefined` for Bearer / bare `Authorization` keys, JWTs
+ * and anything unauthenticated.
+ *
+ * `request.apiKey` does not record which credential carried the key, so this is
+ * derived from the validated result and is never taken from the header alone:
+ *   1. `request.apiKey.id` exists — the auth hook validated a key (the header
+ *      value by itself proves nothing; on public routes auth never runs); and
+ *   2. the `x-api-key` header is present AND key-shaped. `extractApiKey` in
+ *      api-key-auth-middleware.ts gives a key-shaped `x-api-key` header
+ *      priority over `Authorization` and does not fall back to it when that
+ *      key is invalid (401), so a key-shaped header plus a validated key means
+ *      the validated key IS the header key. A non-key-shaped header is ignored
+ *      by auth, so it can never be the carrier.
+ */
+function getHeaderCarriedApiKeyId(request: FastifyRequest): string | undefined {
+  const validatedKeyId = (request as ExtendedFastifyRequest).apiKey?.id;
+  if (!validatedKeyId) {
+    return undefined;
+  }
+  return isApiKeyCarriedByHeader(request.headers) ? validatedKeyId : undefined;
+}
+
+/**
+ * Get the rate-limit identifiers for a request.
+ *
+ * SECURITY — identity comes ONLY from VALIDATED authentication.
+ * `apiKeyAuthMiddleware` (a `preValidation` hook, so it always runs before this
+ * `preHandler` for protected routes — see index.ts) attaches `request.apiKey`,
+ * `request.userId`, `request.organizationId` and `request.tenantContext` after
+ * it has verified the credential. Those are the only sources trusted here.
+ *
+ * The RAW `x-api-key` / `x-user-id` / `x-organization-id` / `x-tenant-id`
+ * headers and the `?organizationId=` query are attacker-controlled and are
+ * deliberately NEVER consulted. They used to be the fallback whenever auth had
+ * not populated the request (every PUBLIC route, e.g. /v1/auth/login and
+ * /v1/auth/register), and "an identifier is present" disables the per-IP tier
+ * (see `hasAuthenticatedIdentifier` below), so a fresh random header value on
+ * every request bought a fresh, full bucket forever; a victim's organization id
+ * in `x-organization-id` let an anonymous caller drain that tenant's bucket.
+ *
+ * The api-key bucket is keyed on the validated key's database ID, not on the
+ * raw secret (which therefore never reaches Redis keys or log bindings). It
+ * applies ONLY to requests whose key was carried by the `x-api-key` header, as
+ * before: OpenAI-compatible clients and the chat backend's shared service key
+ * authenticate with `Authorization: Bearer`, never had this scope, and must not
+ * start being throttled by it (its capacity, 0.8 x tier rpm, is lower than the
+ * per-key limiter's allowance). See `getHeaderCarriedApiKeyId`.
+ *
+ * `ip` is resolved by `getClientIp` (utils/client-ip.ts), never `request.ip`
+ * raw: X-Forwarded-For is read right-to-left and only across hops that are
+ * trusted proxies (`TRUSTED_PROXY_CIDRS`), so entries a caller prepends are
+ * never used as a bucket key.
  */
 function getIdentifiers(request: FastifyRequest): {
   apiKey?: string;
@@ -204,26 +257,58 @@ function getIdentifiers(request: FastifyRequest): {
   const extendedRequest = request as ExtendedFastifyRequest;
   const tenantContext = extendedRequest.tenantContext;
   return {
-    apiKey: getHeaderString(request.headers, 'x-api-key'),
-    ip: request.ip,
-    userId:
-      tenantContext?.userId ||
-      extendedRequest.userId ||
-      getHeaderString(request.headers, 'x-user-id'),
-    organizationId:
-      tenantContext?.organizationId ||
-      extendedRequest.organizationId ||
-      resolveOrganizationId(request.headers, request.query),
+    apiKey: getHeaderCarriedApiKeyId(request),
+    ip: getClientIp(request),
+    userId: tenantContext?.userId || extendedRequest.userId || undefined,
+    organizationId: tenantContext?.organizationId || extendedRequest.organizationId || undefined,
   };
 }
 
 /**
- * Check if IP is whitelisted
+ * The actual TCP peer of the connection, normalized. Unlike `request.ip` (and
+ * unlike `getSocketAddress`, which falls back to `request.ip` for request
+ * doubles) this can NOT be influenced by request headers. Returns `undefined`
+ * when it cannot be proven (e.g. a synthetic request with no socket) — callers
+ * must treat that as "not whitelisted".
  */
-function isWhitelisted(ip: string, whitelist?: string[]): boolean {
-  if (!whitelist || whitelist.length === 0) return false;
+function getSocketPeerAddress(request: FastifyRequest): string | undefined {
+  const withSocket = request as {
+    socket?: { remoteAddress?: string };
+    raw?: { socket?: { remoteAddress?: string } };
+  };
+  const peer = withSocket.socket?.remoteAddress ?? withSocket.raw?.socket?.remoteAddress;
+  return typeof peer === 'string' && peer.length > 0 ? normalizeIp(peer) : undefined;
+}
 
-  return whitelist.includes(ip) || (whitelist.includes('127.0.0.1') && ip.startsWith('127.'));
+function isLoopbackAddress(ip: string): boolean {
+  return ip === '::1' || ip.startsWith('127.');
+}
+
+/**
+ * Whether the request comes from a whitelisted source (bypasses the limiter).
+ *
+ * SECURITY: matched against the real SOCKET PEER, never `request.ip`. With a
+ * trusting proxy setup `request.ip` derives from X-Forwarded-For — i.e. from
+ * what the caller typed — so `X-Forwarded-For: 127.0.0.1` used to match the
+ * default `127.0.0.1` whitelist entry and skip every limiter.
+ *
+ * A request carrying ANY forwarding header (X-Forwarded-For, Forwarded,
+ * X-Real-IP, CF-Connecting-IP) is relayed traffic from someone else and is
+ * never whitelisted, whatever the peer: a loopback peer with those headers is
+ * a local reverse proxy (nginx/WAF on the same host), and trusting it would
+ * turn the whitelist into "rate limiting is off for the whole internet". A
+ * direct connection from a whitelisted peer (local dev, in-container probes)
+ * stays whitelisted.
+ */
+function isWhitelisted(request: FastifyRequest, whitelist?: string[]): boolean {
+  if (!whitelist || whitelist.length === 0) return false;
+  if (hasForwardingHeaders(request.headers)) return false;
+
+  const peer = getSocketPeerAddress(request);
+  if (!peer) return false;
+
+  const entries = whitelist.map((entry) => normalizeIp(entry) ?? entry.trim());
+  return entries.includes(peer) || (entries.includes('127.0.0.1') && isLoopbackAddress(peer));
 }
 
 /**
@@ -278,15 +363,16 @@ export async function tokenBucketRateLimitMiddleware(
     },
   });
 
-  // Check whitelist
-  if (identifiers.ip && isWhitelisted(identifiers.ip, config.whitelist)) {
+  // Check whitelist (real socket peer only — see isWhitelisted)
+  if (isWhitelisted(request, config.whitelist)) {
     requestLog.debug('IP whitelisted, bypassing rate limit');
     return;
   }
 
   // The IP tier exists to cap **unauthenticated** traffic (anti-DoS for the
-  // unauth surface). Once a request carries an authenticated identifier
-  // (api-key OR user), the IP tier becomes counter-productive: every
+  // unauth surface). Once a request carries a VALIDATED authenticated
+  // identifier (api-key OR user — taken from the auth hook's output, never from
+  // raw headers, see getIdentifiers), the IP tier becomes counter-productive: every
   // authenticated client behind the same IP shares one 100-burst/1-RPS bucket
   // (see `defaultConfigs.ipAddress` in token-bucket-limiter.ts), even though
   // the per-key/per-user/per-org tiers already isolate them. Validated with
@@ -319,8 +405,10 @@ export async function tokenBucketRateLimitMiddleware(
   // enforcement becomes correct (a request counts against key AND user AND org
   // budgets) at the wall-clock cost of max(tier RTTs), not their sum.
   //
-  // Per-tier error handling stays fail-open (a tier whose Redis call throws is
-  // treated as passed), matching the old "continue to next tier on error".
+  // A tier whose Redis call throws is decided by an in-process bucket with the
+  // same capacity and refill (local-quota-fallback.ts): bounded per replica,
+  // never unlimited. TOKEN_BUCKET_LOCAL_FALLBACK_ENABLED=false restores the
+  // previous fail-open (the tier is treated as passed).
   const activeChecks = checks.filter(
     (check): check is { scope: string; identifier: string; enabled: boolean } =>
       check.enabled && typeof check.identifier === 'string' && check.identifier.length > 0
@@ -355,7 +443,17 @@ export async function tokenBucketRateLimitMiddleware(
           },
           'Rate limit check failed'
         );
-        return { check, allowed: true, stats: null }; // fail-open for this tier
+        if (!isLocalQuotaFallbackEnabled('TOKEN_BUCKET_LOCAL_FALLBACK_ENABLED')) {
+          return { check, allowed: true, stats: null }; // fail-open for this tier
+        }
+        const local = resolveScopeConfig(check.scope, tierConfig);
+        const allowed = consumeLocalTokenBucket(
+          'token_bucket',
+          `${check.scope}:${check.identifier}`,
+          local.capacity,
+          local.refillRate
+        );
+        return { check, allowed, stats: null };
       }
     })
   );
@@ -363,10 +461,11 @@ export async function tokenBucketRateLimitMiddleware(
   // `checks` is ordered strictest-first, so the first rejection is the one to report.
   const rejected = results.find((result) => !result.allowed);
   if (rejected) {
-    const retryAfter = await tokenBucketManager.getRetryAfter(
-      rejected.check.scope,
-      rejected.check.identifier
-    );
+    // A local-fallback rejection happens while Redis is failing: one token is
+    // at most a second away at the minimum refill rate.
+    const retryAfter = await tokenBucketManager
+      .getRetryAfter(rejected.check.scope, rejected.check.identifier)
+      .catch(() => 1_000);
     const retryAfterSeconds = Math.ceil(retryAfter / 1000);
 
     requestLog.warn(

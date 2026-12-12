@@ -13,8 +13,8 @@ Source: https://github.com/ailinone/collective-intelligence
 
 This page is generated from `ci/openapi-spec.json`.
 
-- Total paths: 224
-- Total operations: 261
+- Total paths: 239
+- Total operations: 282
 
 ## Auth Semantics
 
@@ -24,10 +24,10 @@ This page is generated from `ci/openapi-spec.json`.
 
 ## Surface Split
 
-- Public operations (`security: []`): 15
-- Authenticated operations: 246
+- Public operations (`security: []`): 16
+- Authenticated operations: 266
 
-## Public API (No Auth Required) (15)
+## Public API (No Auth Required) (16)
 
 ### Advanced (6)
 
@@ -60,13 +60,14 @@ This page is generated from `ci/openapi-spec.json`.
 |---|---|---|---|
 | GET | `/v1/status` | Service status and capability negotiation endpoint | `getStatus` |
 
-### Models (3)
+### Models (4)
 
 | Method | Path | Summary | Operation ID |
 |---|---|---|---|
 | GET | `/v1/models` | Retrieve models | `getModels` |
 | GET | `/v1/models/{id}` | Retrieve models id | `getModelsById` |
 | GET | `/v1/models/list` | Retrieve models list | `getModelsList` |
+| GET | `/v1/models/strategies` | Retrieve models strategies | `getModelsStrategies` |
 
 ### Status (1)
 
@@ -74,12 +75,21 @@ This page is generated from `ci/openapi-spec.json`.
 |---|---|---|---|
 | GET | `/v1/hcra/health` | HCRA search-stack liveness probe | `getHcraHealth` |
 
-## Authenticated API (246)
+## Authenticated API (266)
 
-### Advanced (91)
+### Advanced (108)
 
 | Method | Path | Summary | Auth | Operation ID |
 |---|---|---|---|---|
+| GET | `/v1/agents` | Retrieve agents | Bearer or API Key | `getAgents` |
+| POST | `/v1/agents` | Create or execute agents | Bearer or API Key | `postAgents` |
+| DELETE | `/v1/agents/{agentId}` | Delete agents agentId | Bearer or API Key | `deleteAgentsByagentId` |
+| GET | `/v1/agents/{agentId}` | Retrieve agents agentId | Bearer or API Key | `getAgentsByagentId` |
+| PATCH | `/v1/agents/{agentId}` | Update agents agentId | Bearer or API Key | `patchAgentsByagentId` |
+| GET | `/v1/agents/{agentId}/runs` | Retrieve agents agentId runs | Bearer or API Key | `getAgentsByagentIdRuns` |
+| POST | `/v1/agents/{agentId}/runs` | Create or execute agents agentId runs | Bearer or API Key | `postAgentsByagentIdRuns` |
+| GET | `/v1/agents/runs/{runId}` | Retrieve agents runs runId | Bearer or API Key | `getAgentsRunsByrunId` |
+| POST | `/v1/agents/runs/{runId}/cancel` | Create or execute agents runs runId cancel | Bearer or API Key | `postAgentsRunsByrunIdCancel` |
 | GET | `/v1/auth/api-keys` | Retrieve auth api keys | Bearer or API Key | `getAuthApikeys` |
 | POST | `/v1/auth/api-keys` | Create or execute auth api keys | Bearer or API Key | `postAuthApikeys` |
 | DELETE | `/v1/auth/api-keys/{id}` | Delete auth api keys id | Bearer or API Key | `deleteAuthApikeysById` |
@@ -104,6 +114,10 @@ This page is generated from `ci/openapi-spec.json`.
 | POST | `/v1/codebase/sync` | Create or execute codebase sync | Bearer or API Key | `postCodebaseSync2` |
 | GET | `/v1/collective-intelligence/learning-scope` | Retrieve collective intelligence learning scope | Bearer or API Key | `getCollectiveintelligenceLearningscope` |
 | GET | `/v1/critique/config` | Retrieve critique config | Bearer or API Key | `getCritiqueConfig2` |
+| GET | `/v1/decisions` | Retrieve decisions | Bearer or API Key | `getDecisions` |
+| POST | `/v1/decisions` | Create or execute decisions | Bearer or API Key | `postDecisions` |
+| GET | `/v1/decisions/{decisionId}` | Retrieve decisions decisionId | Bearer or API Key | `getDecisionsBydecisionId` |
+| PATCH | `/v1/decisions/{decisionId}` | Update decisions decisionId | Bearer or API Key | `patchDecisionsBydecisionId` |
 | GET | `/v1/enterprise/billing/config` | Retrieve enterprise billing config | Bearer or API Key | `getEnterpriseBillingConfig2` |
 | GET | `/v1/enterprise/billing/invoices` | Retrieve enterprise billing invoices | Bearer or API Key | `getEnterpriseBillingInvoices2` |
 | GET | `/v1/enterprise/billing/invoices/{invoiceId}` | Retrieve enterprise billing invoices invoiceId | Bearer or API Key | `getEnterpriseBillingInvoicesByinvoiceId` |
@@ -147,6 +161,10 @@ This page is generated from `ci/openapi-spec.json`.
 | POST | `/v1/pdf/analyze` | Create or execute pdf analyze | Bearer or API Key | `postPdfAnalyze2` |
 | GET | `/v1/reasoning/{requestId}` | Retrieve reasoning requestId | Bearer or API Key | `getReasoningByrequestId` |
 | GET | `/v1/reasoning/{requestId}/explain` | Retrieve reasoning requestId explain | Bearer or API Key | `getReasoningByrequestIdExplain` |
+| GET | `/v1/routing-decisions` | Retrieve routing decisions | Bearer or API Key | `getRoutingdecisions` |
+| GET | `/v1/runs/{runId}` | Retrieve runs runId | Bearer or API Key | `getRunsByrunId` |
+| POST | `/v1/runs/{runId}/cancel` | Create or execute runs runId cancel | Bearer or API Key | `postRunsByrunIdCancel` |
+| GET | `/v1/runs/{runId}/events` | Retrieve runs runId events | Bearer or API Key | `getRunsByrunIdEvents` |
 | POST | `/v1/search` | Create or execute search | Bearer or API Key | `postSearch2` |
 | POST | `/v1/search/codebase` | Create or execute search codebase | Bearer or API Key | `postSearchCodebase2` |
 | POST | `/v1/search/semantic` | Create or execute search semantic | Bearer or API Key | `postSearchSemantic2` |
@@ -230,7 +248,7 @@ This page is generated from `ci/openapi-spec.json`.
 | GET | `/v1/caching/contexts/{context_id}` | Retrieve caching contexts context id | Bearer or API Key | `getCachingContextsBycontextid` |
 | POST | `/v1/caching/contexts/{context_id}/use` | Create or execute caching contexts context id use | Bearer or API Key | `postCachingContextsBycontextidUse` |
 
-### Capabilities (7)
+### Capabilities (8)
 
 | Method | Path | Summary | Auth | Operation ID |
 |---|---|---|---|---|
@@ -238,6 +256,7 @@ This page is generated from `ci/openapi-spec.json`.
 | POST | `/v1/capabilities/{capability}/execute` | Create or execute capabilities capability execute | Bearer or API Key | `postCapabilitiesByCapabilityExecute` |
 | GET | `/v1/capabilities/{capability}/health` | Retrieve capabilities capability health | Bearer or API Key | `getCapabilitiesByCapabilityHealth` |
 | POST | `/v1/capabilities/{capability}/stream` | Create or execute capabilities capability stream | Bearer or API Key | `postCapabilitiesByCapabilityStream` |
+| POST | `/v1/capabilities/media-plan/execute` | Execute the agentic media-composition planner | Bearer or API Key | `postCapabilitiesMediaPlanExecute` |
 | GET | `/v1/capabilities/models/search` | Retrieve capabilities models search | Bearer or API Key | `getCapabilitiesModelsSearch` |
 | GET | `/v1/capabilities/ontology/search` | Retrieve capabilities ontology search | Bearer or API Key | `getCapabilitiesOntologySearch` |
 | GET | `/v1/provider-capabilities` | Retrieve provider capabilities | Bearer or API Key | `getProvidercapabilities` |
@@ -336,6 +355,13 @@ This page is generated from `ci/openapi-spec.json`.
 |---|---|---|---|---|
 | GET | `/v1/realtime` | Retrieve realtime | Bearer or API Key | `getRealtime` |
 | POST | `/v1/realtime/session` | Create or execute realtime session | Bearer or API Key | `postRealtimeSession` |
+
+### Rerank (2)
+
+| Method | Path | Summary | Auth | Operation ID |
+|---|---|---|---|---|
+| POST | `/v1/rerank` | Rerank documents against a query | Bearer or API Key | `postRerank` |
+| POST | `/v1/retrieval` | Two-stage retrieval over ingested vector stores | Bearer or API Key | `postRetrieval` |
 
 ### Responses (3)
 

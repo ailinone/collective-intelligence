@@ -57,6 +57,46 @@ export class SabEncodeCapacityError extends Error {}
 interface CuratedRow {
   slot: number;
   idStr: string;
+  /** Measured quality in [0, 1], or -1 when the row only carries a prior. */
+  measuredQuality: number;
+}
+
+/**
+ * Same rule as `isMeasuredPerformance` (services/model-performance-baseline.ts),
+ * kept local so the encoder (which runs in the index worker) does not import
+ * the database client. A test pins that the two agree.
+ */
+export function sabIsMeasuredPerformance(performance: unknown): boolean {
+  if (!performance || typeof performance !== 'object' || Array.isArray(performance)) return false;
+  const record = performance as Record<string, unknown>;
+  if (record.source === 'measured') return true;
+  const samples = Number(record.samples);
+  return Number.isFinite(samples) && samples > 0;
+}
+
+export function sabMeasuredQuality(performance: unknown): number {
+  if (!sabIsMeasuredPerformance(performance)) return -1;
+  const q = Number((performance as Record<string, unknown>).quality);
+  return Number.isFinite(q) ? Math.min(1, Math.max(0, q)) : -1;
+}
+
+/**
+ * OP045-F06: order inside a provider by a real signal before the id. With
+ * usageCount uniformly 0 on this path the order used to be purely alphabetical,
+ * so each provider contributed its first ids by name ("claude-3-..." before
+ * "claude-opus-4..."). Now measured quality comes first (descending), rows
+ * without a measurement follow, and the id only breaks ties.
+ * `SELECTION_SAB_CURATED_ORDER=id` restores the alphabetical order.
+ */
+export function compareCuratedRows(a: CuratedRow, b: CuratedRow, order: 'measured' | 'id'): number {
+  if (order === 'measured' && a.measuredQuality !== b.measuredQuality) {
+    return b.measuredQuality - a.measuredQuality;
+  }
+  return a.idStr < b.idStr ? -1 : a.idStr > b.idStr ? 1 : 0;
+}
+
+export function sabCuratedOrderMode(): 'measured' | 'id' {
+  return process.env.SELECTION_SAB_CURATED_ORDER === 'id' ? 'id' : 'measured';
 }
 
 function metadataJson(m: Model): string {
@@ -266,10 +306,10 @@ export function encodeGeneration(models: readonly Model[], views: GenerationView
         list = [];
         curatedByProvider.set(m.providerId, list);
       }
-      list.push({ slot: i, idStr: m.id });
+      list.push({ slot: i, idStr: m.id, measuredQuality: sabMeasuredQuality(m.performance) });
     } else if (serverlessCallable) {
       views.bucketFlag[i] = 1; // aggregated
-      aggregatedSlots.push({ slot: i, idStr: m.id });
+      aggregatedSlots.push({ slot: i, idStr: m.id, measuredQuality: -1 });
     } else {
       views.bucketFlag[i] = 2; // invisible/orphan — structurally excluded from both buckets, same as the SQL/Map paths
     }
@@ -281,8 +321,9 @@ export function encodeGeneration(models: readonly Model[], views: GenerationView
   //    existing flag-gated path already documents), providers laid out in
   //    the flat curatedOrder array in ascending-providerId order (matches
   //    selectCuratedFairUids' own provider ordering).
+  const orderMode = sabCuratedOrderMode();
   for (const list of curatedByProvider.values()) {
-    list.sort((a, b) => (a.idStr < b.idStr ? -1 : a.idStr > b.idStr ? 1 : 0));
+    list.sort((a, b) => compareCuratedRows(a, b, orderMode));
   }
   const providerIdsSorted = [...curatedByProvider.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (providerIdsSorted.length > maxProviders) {

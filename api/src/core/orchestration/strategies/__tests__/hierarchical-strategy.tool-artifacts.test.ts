@@ -8,17 +8,17 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Batch1 — collective-strategy tool-call artifact passthrough.
+ * Batch1 — collective-strategy tool-call artifact passthrough (superseded
+ * for the REAL wave-2 delegation: the single-manager-passthrough posture this
+ * file originally pinned no longer exists — minModels is 2 and executions
+ * flow through plan → topological dispatch → synthesis).
  *
- * A participant's `ModelExecution.artifacts` (populated when a tool call
- * during that execution surfaced media — see PR1 #476 / PR2 #479) must
- * reach the outgoing `OrchestrationResult.toolArtifacts`, not be dropped.
- *
- * HierarchicalStrategy is a single-manager passthrough (worker delegation
- * is not implemented — see the class doc) that calls
- * `executeModelWithTools()` whenever the request carries `tools`.
+ * The invariant survives unchanged: a participant's `ModelExecution.artifacts`
+ * (populated when a tool call during that execution surfaced media — PR1 #476
+ * / PR2 #479) must reach the outgoing `OrchestrationResult.toolArtifacts`
+ * via mergeArtifacts, not be dropped.
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ArtifactRef, ChatRequest, Model, ModelExecution, Tool } from '@/types';
 import { HierarchicalStrategy } from '../hierarchical-strategy';
 import { makeChatResponse, makeContext, makeModel, makeRequest } from './consensus-strategy.fixtures';
@@ -39,11 +39,20 @@ const GENERATE_MEDIA_TOOL: Tool = {
 };
 
 describe('HierarchicalStrategy — tool-call artifact passthrough', () => {
+  let plannerResponses: string[];
+
+  beforeEach(() => {
+    plannerResponses = [];
+  });
+
   it('carries the manager tool-call-surfaced artifact through into toolArtifacts', async () => {
+    plannerResponses = ['No decomposition needed — single pass.'];
     const strategy = new HierarchicalStrategy();
     const anyStrat = strategy as unknown as Record<string, unknown>;
     anyStrat.log = silentLogger;
     anyStrat.emitObserverEvent = vi.fn();
+    anyStrat.isReasoningEnabled = () => false;
+    anyStrat.withReasoningPrompt = (prompt: string) => prompt;
 
     const plantedArtifact: ArtifactRef = {
       type: 'video',
@@ -51,15 +60,19 @@ describe('HierarchicalStrategy — tool-call artifact passthrough', () => {
       role: 'primary',
     };
 
-    const model = makeModel({ id: 'manager-model', provider: 'prov-manager' });
+    const models = [
+      makeModel({ id: 'manager-model', provider: 'prov-manager' }),
+      makeModel({ id: 'worker-model', provider: 'prov-worker' }),
+    ];
 
-    anyStrat.getAdapterForModel = vi.fn(async () => ({
-      getName: () => 'prov-manager',
-      chatCompletion: async () => makeChatResponse('unused'),
+    anyStrat.getEligibleModels = () => models;
+    anyStrat.getAdapterForModel = vi.fn(async (m: Model) => ({
+      getName: () => m.provider,
+      chatCompletion: async () => makeChatResponse('unused', m.name),
       calculateCost: () => 0.001,
     }));
 
-    anyStrat.executeModelWithTools = vi.fn(
+    anyStrat.executeModelWithRetry = vi.fn(
       async (
         _adapter: unknown,
         m: Model,
@@ -74,13 +87,16 @@ describe('HierarchicalStrategy — tool-call artifact passthrough', () => {
         cost: 0.001,
         durationMs: 50,
         success: true,
-        artifacts: [plantedArtifact],
+        // Tool call during the manager's direct answer surfaced media.
+        artifacts: role === 'primary' ? [plantedArtifact] : undefined,
       })
     );
 
     const request: ChatRequest = { ...makeRequest(), tools: [GENERATE_MEDIA_TOOL] };
-    const result = await strategy.execute(request, makeContext([model]));
+    const result = await strategy.execute(request, makeContext(models));
 
+    // Plan degenerated to a single manager pass; the artifact planted on that
+    // execution must survive into the result's merged artifacts.
     expect(result.toolArtifacts).toBeDefined();
     expect(result.toolArtifacts).toContainEqual(plantedArtifact);
   });

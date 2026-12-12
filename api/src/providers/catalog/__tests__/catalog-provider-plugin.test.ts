@@ -26,7 +26,7 @@
  * sibling `discovery+execution` entry proves the fetcher is still built when
  * it's actually needed — this is a skip, not a removal.
  *
- * 2026-09-04 (LOTE AK): the skip gate is now `integrationMode` alone, not
+ * 2026-09-04: the skip gate is now `integrationMode` alone, not
  * "execution-only AND a populated pinnedFallback". The old gate silently
  * excluded rows declaring `discoveryStatus: 'unavailable-upstream'` —
  * execution-only rows that ship ZERO inventory on purpose because the vendor

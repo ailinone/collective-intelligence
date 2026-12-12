@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Canonical reasoning-effort resolution (LOTE AZ, 2026-09).
+ * Canonical reasoning-effort resolution (2026-09).
  *
  * This is THE single source of truth for turning a `ChatRequest`'s three
  * independent, overlapping "how much should the model think" signals —
@@ -136,7 +136,7 @@ export function resolveReasoningEffort(request: ReasoningEffortSource): Resolved
  * QwQ, and — once the parallel per-provider PRs land — Claude/Gemini/o-series
  * models flagged with the `thinking_mode` capability)?
  *
- * Extracted (LOTE AZ follow-up, 2026-09) from `BaseStrategy.hasNativeThinking`
+ * Extracted (2026-09) from `BaseStrategy.hasNativeThinking`
  * so the extended-thinking/ultra-thinking routes (`extended-thinking-routes.ts`,
  * which build their own `ChatRequest`s directly rather than going through a
  * `BaseStrategy` subclass) can make the exact same native-vs-prompt-injection

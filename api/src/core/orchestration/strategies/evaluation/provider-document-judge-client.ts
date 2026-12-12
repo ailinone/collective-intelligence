@@ -40,6 +40,8 @@ import type {
   DocumentJudgeInput,
   DocumentJudgeRawResult,
 } from './document-judge-evaluator.types';
+import { usageCostUsd } from '@/providers/base/token-class-cost';
+import { recordProviderCall } from '@/core/cost/provider-call-ledger';
 
 const log = logger.child({ component: 'provider-document-judge-client' });
 
@@ -152,18 +154,21 @@ export class ProviderDocumentJudgeClient implements DocumentJudgeClient {
     try {
       const usage = response.usage;
       costUsd =
-        Math.max(
-          0,
-          resolved.adapter.calculateCost(
-            resolved.model,
-            usage?.prompt_tokens || 0,
-            usage?.completion_tokens || 0
-          )
-        ) || 0;
+        Math.max(0, usageCostUsd(resolved.adapter, resolved.model, usage)) || 0;
     } catch {
       costUsd = 0;
     }
     const resultWithCost: DocumentJudgeRawResult = { ...result, costUsd };
+    recordProviderCall({
+      provider:
+        typeof resolved.adapter.getName === 'function' ? resolved.adapter.getName() : resolved.model.provider,
+      requestedModel: resolved.model.id,
+      responseModel: response.model,
+      role: 'judge',
+      operation: 'judge',
+      usage: response.usage,
+      costUsd,
+    });
 
     log.info(
       {

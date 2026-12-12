@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Shared context-size estimator (LOTE AW, 2026-09).
+ * Shared context-size estimator (2026-09).
  *
  * Consolidates FIVE previously-independent, drifted copies of this exact
  * calculation that all fed the hard context-window gate

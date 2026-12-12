@@ -20,6 +20,7 @@ import { Queue, Worker, type Job } from 'bullmq';
 import { createRedisClient } from '@/cache/redis-client';
 import { config } from '@/config';
 import { logger } from '@/utils/logger';
+import { SURVEILLANCE_JOB_DEFS, SURVEILLANCE_JOB_HANDLERS } from './learning-surveillance-jobs';
 
 const log = logger.child({ component: 'scheduled-jobs' });
 
@@ -91,6 +92,7 @@ export interface ScheduledJobContext {
 type JobHandler = (ctx: ScheduledJobContext) => Promise<void>;
 
 const JOB_HANDLERS: Record<string, () => Promise<JobHandler>> = {
+  ...SURVEILLANCE_JOB_HANDLERS, // R4-11: distribution shift, judge anchors, RBAC audit
   'revoke-expired-keys': async () => {
     const m = await import('./api-key-maintenance.js');
     return async () => {
@@ -106,6 +108,18 @@ const JOB_HANDLERS: Record<string, () => Promise<JobHandler>> = {
   'billing-reconciliation': async () => {
     const m = await import('./billing-usage-reconciliation-job.js');
     return () => m.runUsageReconciliationCycle();
+  },
+  // R1-12: cost vs revenue per organization and price-catalog age (daily), and
+  // a synthetic hold/debit/balance cycle on the canary organization (hourly).
+  'billing-margin-reconciliation': async () => {
+    const m = await import('./billing-margin-reconciliation-job.js');
+    return () => m.runBillingReconciliationNow();
+  },
+  'billing-canary': async () => {
+    const m = await import('./billing-margin-reconciliation-job.js');
+    return async () => {
+      await m.runBillingCanary();
+    };
   },
   'stripe-catalog-sync': async () => {
     // stripe-catalog-sync-job.ts only exports startStripeCatalogSyncJob which schedules node-cron.
@@ -134,6 +148,12 @@ const JOB_HANDLERS: Record<string, () => Promise<JobHandler>> = {
   'log-retention': async () => {
     const m = await import('./log-retention-job.js');
     return () => m.runLogRetentionCleanupNow();
+  },
+  'memory-retention': async () => {
+    const m = await import('./memory-retention-job.js');
+    return async () => {
+      await m.runMemoryRetentionPurgeNow();
+    };
   },
   'context-cache-cleanup': async () => {
     const m = await import('./context-cache-cleanup-job.js');
@@ -247,7 +267,20 @@ const JOB_HANDLERS: Record<string, () => Promise<JobHandler>> = {
       await m.runPricingIntegrityCheckNow();
     };
   },
-  // Catalog cache refresh-ahead (capacity-scaling plan, Track 1 §2.3): the
+  // Price, source and date per catalog route, with a tamper guard (R1-07).
+  'price-refresh': async () => async () => void (await (await import('./price-refresh-job.js')).runPriceRefreshNow()),
+  // COGS ceiling calibration — aggregates 7d of successful
+  // execution_outcomes into per-(strategy, complexity) p95 cost cells
+  // (cogs_calibration) that tighten the internal COGS ceiling to
+  // min(static budget, calibrated p95). See cogs-calibration-job.ts and
+  // services/cogs-calibration.ts for the write/read pair.
+  'cogs-calibration': async () => {
+    const m = await import('./cogs-calibration-job.js');
+    return async () => {
+      await m.runCogsCalibrationNow();
+    };
+  },
+  // Catalog cache refresh-ahead: the
   // single fleet-wide writer for the full-catalog hot-path cache (all
   // non-disabled models — 111k+ rows and growing, no static cap). This
   // job's Redis-locked repeatable schedule is what guarantees exactly ONE
@@ -300,6 +333,17 @@ const JOB_HANDLERS: Record<string, () => Promise<JobHandler>> = {
       await m.runCapabilityFingerprintRotationNow();
     };
   },
+  // Shadow evidence and off-policy strategy rollouts (R2-09): the shadow pass proposes rollouts
+  // from paired, measured comparisons; the rollout pass decides canary stages and starts rollouts
+  // from logged propensities. Each re-checks its own flag (SHADOW_PROMOTION_ENABLED, STRATEGY_ROLLOUT_ENABLED).
+  'shadow-promotion': async () => {
+    const m = await import('@/core/evaluation/shadow-promotion.js');
+    const rollouts = await import('@/core/evaluation/strategy-rollout-job.js');
+    return async () => {
+      await m.runShadowPromotionNow();
+      await rollouts.runStrategyRolloutPass();
+    };
+  },
 };
 
 // ── Schedule Definitions ──
@@ -328,6 +372,7 @@ interface ScheduledJobDef {
 }
 
 const SCHEDULED_JOBS: ScheduledJobDef[] = [
+  ...SURVEILLANCE_JOB_DEFS,
   { name: 'revoke-expired-keys', pattern: '0 * * * *' },
   // NOTE: ttft-probe is NOT a BullMQ cron — the TTFT tracker is in-memory
   // per replica, so each API replica runs its own in-process poller
@@ -339,6 +384,27 @@ const SCHEDULED_JOBS: ScheduledJobDef[] = [
     pattern: '0 2 * * *',
     enabled: () => config.payments?.stripe?.enabled ?? false,
   },
+  // Daily 06:50 UTC, after the nightly catalog and billing crons. Opt-in
+  // (BILLING_MARGIN_RECONCILIATION_ENABLED=true): read-only, but its alerts
+  // page someone, so turning it on is an operator decision.
+  {
+    name: 'billing-margin-reconciliation',
+    pattern: '50 6 * * *',
+    envOverride: 'BILLING_MARGIN_RECONCILIATION_CRON',
+    timeout: 600_000,
+    enabled: () => process.env.BILLING_MARGIN_RECONCILIATION_ENABLED === 'true',
+  },
+  // Hourly at :43. Writes to the wallet of BILLING_CANARY_ORGANIZATION_ID only
+  // (net zero), so it needs both the flag and that organization.
+  {
+    name: 'billing-canary',
+    pattern: '43 * * * *',
+    envOverride: 'BILLING_CANARY_CRON',
+    timeout: 120_000,
+    enabled: () =>
+      process.env.BILLING_CANARY_ENABLED === 'true' &&
+      Boolean(process.env.BILLING_CANARY_ORGANIZATION_ID?.trim()),
+  },
   {
     name: 'stripe-catalog-sync',
     pattern: '15 * * * *',
@@ -347,6 +413,8 @@ const SCHEDULED_JOBS: ScheduledJobDef[] = [
   { name: 'secret-rotation', pattern: '0 3 * * *' },
   { name: 'security-audit-retention', pattern: '0 4 * * *' },
   { name: 'log-retention', pattern: '0 2 * * *', timeout: 3_600_000 },
+  // Daily 02:40 UTC: end-user memory past its TTL or MEMORY_RETENTION_DAYS.
+  { name: 'memory-retention', pattern: '40 2 * * *', timeout: 1_800_000 },
   { name: 'context-cache-cleanup', pattern: '0 * * * *' },
   {
     name: 'continuous-benchmark',
@@ -359,9 +427,19 @@ const SCHEDULED_JOBS: ScheduledJobDef[] = [
     pattern: '15 */6 * * *',
     enabled: () => process.env.CI_REFLECTION_JOB_ENABLED !== 'false',
   },
+  // Daily temporal decay of strategy weights. The decay factor is
+  // age-based — 2^(-ageDays / halfLife), see softExponentialDecayFactor in
+  // auto-learning-system.ts — so the accumulated decay depends only on each
+  // row's staleness, not on this cron's cadence (daily vs weekly converge to
+  // the same result; daily just spreads the work into small idempotent
+  // UPDATEs and closes deploy-gap recovery). Floor 0.1 + the
+  // sample_count stability threshold bound the erosion in SQL. 05:10 UTC:
+  // after pricing-integrity (05:00), before cogs-calibration (05:35), both
+  // of which also read strategy/outcome tables.
   {
     name: 'strategy-weight-decay',
-    pattern: '0 2 * * 0',
+    pattern: '10 5 * * *',
+    envOverride: 'CI_DECAY_CRON',
     enabled: () => process.env.CI_REFLECTION_JOB_ENABLED !== 'false',
   },
   {
@@ -440,6 +518,19 @@ const SCHEDULED_JOBS: ScheduledJobDef[] = [
     timeout: 1_800_000, // 30 min
     enabled: () => process.env.PRICING_INTEGRITY_CHECK_DISABLED !== 'true',
   },
+  // 05:20 UTC: after pricing-integrity-check (05:00), before cogs-calibration (05:35).
+  { name: 'price-refresh', pattern: '20 5 * * *', timeout: 1_800_000, enabled: () => process.env.PRICE_REFRESH_JOB_DISABLED !== 'true' },
+  // Daily 05:35 UTC — 35 min after pricing-integrity-check so the two nightly
+  // catalog/outcome writers don't contend for the same window. One aggregate
+  // GROUP BY over a 7d slice of execution_outcomes plus a handful of cell
+  // upserts — bounded and fast, hence the small timeout. A no-op tick is one
+  // aggregate returning zero rows. Kill-switch: COGS_CALIBRATION_DISABLED.
+  {
+    name: 'cogs-calibration',
+    pattern: '35 5 * * *',
+    timeout: 300_000, // 5 min
+    enabled: () => process.env.COGS_CALIBRATION_DISABLED !== 'true',
+  },
   // Every 4 minutes — matches the pre-existing CACHE_REFRESH_AHEAD_INTERVAL_MS
   // default (4 * 60_000ms) that services/cache-refresh-ahead.ts's per-process
   // timer used before this job existed. Deliberately its own env override
@@ -509,6 +600,14 @@ const SCHEDULED_JOBS: ScheduledJobDef[] = [
     envOverride: 'CAPABILITY_FINGERPRINT_ROTATION_CRON',
     timeout: 60 * 60 * 1000, // 1h — bounded slice (~2,500 models default)
     enabled: () => process.env.CAPABILITY_FINGERPRINT_JOB_ENABLED === 'true',
+  },
+  {
+    // Hourly at :17 — off the busy :00/:30 grid; each comparison is consumed once.
+    name: 'shadow-promotion',
+    pattern: '17 * * * *',
+    envOverride: 'SHADOW_PROMOTION_CRON',
+    timeout: 300_000, // 5 min — bounded by the aggregation lookback
+    enabled: () => process.env.SHADOW_PROMOTION_ENABLED === 'true' || process.env.STRATEGY_ROLLOUT_ENABLED === 'true',
   },
 ];
 

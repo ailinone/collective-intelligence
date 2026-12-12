@@ -88,7 +88,7 @@ describe('createStrategyOutputEvaluator', () => {
     expect(e).toBeInstanceOf(TaskSpecificEvaluator);
   });
 
-  it('mode=llm_judge → LLMJudgeEvaluator (no client injected → unavailable at evaluate-time)', async () => {
+  it('mode=llm_judge → LLMJudgeEvaluator (no client injected → gate_unevaluated at evaluate-time)', async () => {
     const cfg = loadEvaluatorConfigFromEnv({
       STRATEGY_EVALUATOR_MODE: 'llm_judge',
       STRATEGY_EVALUATOR_LLM_JUDGE_ENABLED: 'true',
@@ -98,7 +98,7 @@ describe('createStrategyOutputEvaluator', () => {
     const e = createStrategyOutputEvaluator(cfg); // no client
     expect(e).toBeInstanceOf(LLMJudgeEvaluator);
     const r = await e.evaluate({ task: {}, output: 'x'.repeat(100), strategyName: 'consensus' });
-    expect(r.validationStatus).toBe('unavailable');
+    expect(r.validationStatus).toBe('gate_unevaluated');
   });
 
   it('mode=composite + llmJudgeEnabled=false → judge sub-evaluator is NOT constructed (no client risk)', async () => {

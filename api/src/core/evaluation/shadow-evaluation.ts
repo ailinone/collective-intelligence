@@ -53,6 +53,35 @@ function resetHourlyBudgetIfNeeded(): void {
   }
 }
 
+// ─── Distributed cost budget (D-7, A13/I2) ──────────────────────────────────
+// The in-memory `currentHourCostUsd` above is PER PROCESS: with N `ci_api`
+// replicas the effective cap is N x maxCostPerHourUsd (A10c D-7). The shared
+// Redis TokenBucket (core/resilience/token-bucket-limiter.ts) is now the
+// authoritative cross-replica accrual point: tokens == USD, capacity == the
+// hourly cap, refill == cap/hour. Loaded lazily so this module's import graph
+// stays free of Redis/config side effects; any failure degrades to the
+// original in-memory-only behavior (fail-open, never blocks the primary path).
+let distributedBudget: InstanceType<
+  typeof import('@/core/resilience/token-bucket-limiter').TokenBucket
+> | null = null;
+
+async function accrueDistributedCost(costUsd: number): Promise<boolean | null> {
+  try {
+    if (!distributedBudget) {
+      const { TokenBucket } = await import('@/core/resilience/token-bucket-limiter');
+      distributedBudget = new TokenBucket({
+        capacity: CONFIG.maxCostPerHourUsd,
+        refillRate: CONFIG.maxCostPerHourUsd / 3_600, // tokens (USD) per second
+        identifier: 'shadow-eval',
+        scope: 'cost-budget',
+      });
+    }
+    return await distributedBudget.consume(costUsd);
+  } catch {
+    return null; // Redis/module unavailable -> local-only accounting stands
+  }
+}
+
 // ─── Types ──────────────────────────────────────────────────────────────────
 
 export interface ShadowEvalInput {
@@ -71,6 +100,8 @@ export interface ShadowEvalResult {
   shadowLatencyMs: number;
   shadowCostUsd: number;
   qualityRegret: number;
+  /** Signed shadow - chosen difference on the same scorer (qualityRegret is truncated at 0). */
+  qualityDelta?: number;
   winnerStrategy: string;
 }
 
@@ -109,12 +140,12 @@ export async function recordShadowEvaluation(
         decision_trace_id, task_type, complexity,
         chosen_strategy, chosen_quality, chosen_latency_ms, chosen_cost_usd,
         shadow_strategy, shadow_quality, shadow_latency_ms, shadow_cost_usd,
-        quality_regret, winner_strategy, comparison_summary
+        quality_regret, quality_delta, winner_strategy, comparison_summary
       ) VALUES (
         ${input.decisionTraceId}, ${input.taskType}, ${input.complexity},
         ${input.chosenStrategy}, ${input.chosenQuality}, ${input.chosenLatencyMs}, ${input.chosenCostUsd},
         ${shadow.shadowStrategy}, ${shadow.shadowQuality}, ${shadow.shadowLatencyMs}, ${shadow.shadowCostUsd},
-        ${shadow.qualityRegret}, ${shadow.winnerStrategy},
+        ${shadow.qualityRegret}, ${shadow.qualityDelta ?? null}, ${shadow.winnerStrategy},
         ${JSON.stringify({
           chosenScore: input.chosenQuality,
           shadowScore: shadow.shadowQuality,
@@ -125,8 +156,24 @@ export async function recordShadowEvaluation(
       )
     `;
 
-    // Track cost budget
+    // Track cost budget.
+    // Local view first (the sync gate `shouldRunShadowEval` still reads it),
+    // then the shared Redis bucket (authoritative across replicas, D-7).
+    // When the shared bucket rejects, drain the local view too so THIS
+    // replica's gate also stops until the next hour window — one-event lag
+    // on other replicas until the engine gate becomes async (I1, D-6/D-7).
     currentHourCostUsd += shadow.shadowCostUsd;
+    const sharedAllowed = await accrueDistributedCost(shadow.shadowCostUsd);
+    if (sharedAllowed === false) {
+      log.warn(
+        {
+          shadowCostUsd: shadow.shadowCostUsd,
+          maxCostPerHourUsd: CONFIG.maxCostPerHourUsd,
+        },
+        'Shadow eval distributed budget exhausted — local gate drained for this hour'
+      );
+      currentHourCostUsd = Math.max(currentHourCostUsd, CONFIG.maxCostPerHourUsd);
+    }
 
     log.info(
       {

@@ -11,6 +11,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '@/config';
 import { getMetrics } from '@/utils/metrics';
 import { getErrorMessage, extractErrorCodeFromObject, getHeaderString } from '@/utils/type-guards';
+import { getClientIp } from '@/utils/client-ip';
 
 function extractBearerToken(authorization?: string): string | undefined {
   if (!authorization) return undefined;
@@ -106,7 +107,7 @@ function enforceMetricsScrapeRateLimit(
   reply: FastifyReply,
   routeTag: string
 ): boolean {
-  const identifier = `${routeTag}:${request.ip || 'unknown'}`;
+  const identifier = `${routeTag}:${getClientIp(request)}`;
   const now = Date.now();
   const windowStart = now - SCRAPE_RATE_LIMIT_WINDOW_MS;
 

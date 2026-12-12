@@ -200,7 +200,7 @@ describe('/v1/realtime — real WebSocket session', () => {
     const session = await openSession();
     try {
       await session.nextFrame('connection.opened');
-      session.socket.send(JSON.stringify({ type: 'session.update', session: {} }));
+      session.socket.send(JSON.stringify({ type: 'session.update', session: { max_cost: 1 } }));
 
       const updated = (await session.nextFrame('session.updated')) as {
         session: Record<string, unknown>;
@@ -221,7 +221,7 @@ describe('/v1/realtime — real WebSocket session', () => {
     try {
       await session.nextFrame('connection.opened');
       session.socket.send(
-        JSON.stringify({ type: 'session.update', session: { model: 'a-realtime-model' } })
+        JSON.stringify({ type: 'session.update', session: { model: 'a-realtime-model', max_cost: 1 } })
       );
 
       const error = (await session.nextFrame('error')) as { error: Record<string, unknown> };
@@ -244,7 +244,7 @@ describe('/v1/realtime — real WebSocket session', () => {
       session.socket.send(
         JSON.stringify({
           type: 'session.update',
-          session: { transport: 'provider', model: 'a-realtime-model' },
+          session: { transport: 'provider', model: 'a-realtime-model', max_cost: 1 },
         })
       );
 
@@ -272,7 +272,7 @@ describe('/v1/realtime — real WebSocket session', () => {
     const session = await openSession();
     try {
       await session.nextFrame('connection.opened');
-      session.socket.send(JSON.stringify({ type: 'session.update', session: {} }));
+      session.socket.send(JSON.stringify({ type: 'session.update', session: { max_cost: 1 } }));
       await session.nextFrame('session.updated');
 
       // Base64 audio in, then commit — the documented client event pair.

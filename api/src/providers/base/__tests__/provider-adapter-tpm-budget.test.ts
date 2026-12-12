@@ -32,10 +32,11 @@ import type {
 } from '@/types/model-client';
 import type { HealthCheckResult } from '@/providers/base/provider-adapter';
 
-const { consumeMock, getBucketMock } = vi.hoisted(() => {
+const { consumeMock, refundMock, getBucketMock } = vi.hoisted(() => {
   const consumeMock = vi.fn<[number], Promise<boolean>>();
-  const getBucketMock = vi.fn(() => ({ consume: consumeMock }));
-  return { consumeMock, getBucketMock };
+  const refundMock = vi.fn<[number], Promise<void>>();
+  const getBucketMock = vi.fn(() => ({ consume: consumeMock, refund: refundMock }));
+  return { consumeMock, refundMock, getBucketMock };
 });
 
 vi.mock('@/core/resilience/token-bucket-limiter', () => ({
@@ -102,6 +103,14 @@ class FakeAdapter extends ProviderAdapter {
       this as unknown as { getTpmConfig: () => { capacity: number; refillRatePerSecond: number } }
     ).getTpmConfig();
   }
+
+  public exposeRefundTpmSurplus(estimate?: number, actual?: number) {
+    return (
+      this as unknown as {
+        refundTpmSurplus: (e?: number, a?: number) => Promise<void>;
+      }
+    ).refundTpmSurplus(estimate, actual);
+  }
 }
 
 describe('ProviderAdapter TPM budget', () => {
@@ -161,5 +170,48 @@ describe('ProviderAdapter TPM budget', () => {
 
   it('module mock sanity: tokenBucketManager.getBucket is the mocked function', () => {
     expect(tokenBucketManager.getBucket).toBe(getBucketMock);
+  });
+
+  describe('refundTpmSurplus (estimate→actual reconciliation)', () => {
+    beforeEach(() => {
+      refundMock.mockReset();
+      refundMock.mockResolvedValue(undefined);
+    });
+
+    it('refunds the floor of estimate minus actual when actual usage is smaller', async () => {
+      const adapter = new FakeAdapter({ apiKey: 'sk-test' });
+      await adapter.exposeRefundTpmSurplus(129_047, 3_500);
+      expect(refundMock).toHaveBeenCalledTimes(1);
+      expect(refundMock).toHaveBeenCalledWith(125_547);
+    });
+
+    it('does not refund when actual usage covers the estimate', async () => {
+      const adapter = new FakeAdapter({ apiKey: 'sk-test' });
+      await adapter.exposeRefundTpmSurplus(1_000, 1_200);
+      expect(refundMock).not.toHaveBeenCalled();
+    });
+
+    it('does not refund when the actual usage is unknown (conservative reservation kept)', async () => {
+      const adapter = new FakeAdapter({ apiKey: 'sk-test' });
+      await adapter.exposeRefundTpmSurplus(1_000, undefined);
+      await adapter.exposeRefundTpmSurplus(1_000, 0);
+      expect(refundMock).not.toHaveBeenCalled();
+    });
+
+    it('does not refund when there was no up-front estimate', async () => {
+      const adapter = new FakeAdapter({ apiKey: 'sk-test' });
+      await adapter.exposeRefundTpmSurplus(undefined, 500);
+      expect(refundMock).not.toHaveBeenCalled();
+    });
+
+    it('refunds through the same provider-scoped bucket that consumed the estimate', async () => {
+      const adapter = new FakeAdapter({ apiKey: 'sk-test' });
+      await adapter.exposeRefundTpmSurplus(10_000, 2_000);
+      expect(getBucketMock).toHaveBeenCalledWith(
+        'provider-tpm',
+        'fake-tpm-provider',
+        expect.objectContaining({ capacity: expect.any(Number), refillRate: expect.any(Number) })
+      );
+    });
   });
 });

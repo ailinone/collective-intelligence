@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * LOTE AZ (2026-09) — regression coverage for the audit finding that the
+ * Regression coverage (2026-09) for the finding that the
  * judge (provider-llm-judge-client.ts) and the consensus synthesis call
  * (response-aggregator.ts's coordinator ChatRequest) did NOT inherit
  * `thinking_budget`/`reasoning_effort` from the original request — a
@@ -177,7 +177,7 @@ function wireStrategy(models: Model[], evaluator: StrategyOutputEvaluator): Cons
   return strategy;
 }
 
-describe('Judge/synthesis reasoning-effort threading (LOTE AZ) — consensus', () => {
+describe('Judge/synthesis reasoning-effort threading — consensus', () => {
   beforeEach(() => {
     aggregateMock.mockClear();
   });
@@ -202,6 +202,28 @@ describe('Judge/synthesis reasoning-effort threading (LOTE AZ) — consensus', (
     }
     // At least one of the calls is explicitly the synthesis role.
     expect(calls.some((c) => c.role === 'synthesis')).toBe(true);
+  });
+
+  it('forwards the client task (system, history, media) to the aggregator as taskMessages (R1-30)', async () => {
+    const models = [makeModel('m1'), makeModel('m2'), makeModel('m3')];
+    const { evaluator } = makeCapturingEvaluator();
+    const strategy = wireStrategy(models, evaluator);
+    const messages: ChatRequest['messages'] = [
+      { role: 'system', content: 'Reply in French.' },
+      { role: 'user', content: 'Context turn.' },
+      { role: 'assistant', content: 'Ack.' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Explain the tradeoffs in depth.' },
+          { type: 'image_url', image_url: { url: 'https://example.test/x.png' } },
+        ],
+      },
+    ];
+    await strategy.execute({ model: 'auto', messages }, makeContext(models));
+    expect(aggregateMock).toHaveBeenCalled();
+    const contextArg = aggregateMock.mock.calls[0][2] as { taskMessages?: unknown };
+    expect(contextArg.taskMessages).toEqual(messages);
   });
 
   it('forwards reasoningEffort/thinkingBudget to the aggregator (coordinator/synthesis) context', async () => {

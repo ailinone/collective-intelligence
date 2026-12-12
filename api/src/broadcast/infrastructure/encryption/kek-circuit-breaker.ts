@@ -15,9 +15,13 @@
  *   pays the full timeout before failing. Hundreds of deliveries per minute
  *   turn into hundreds of 5-30s timeouts, blocking poller workers and filling
  *   the DLQ with transient-but-retryable failures. The breaker:
- *     1. Counts consecutive unwrap failures inside a rolling window.
- *     2. After `failureThreshold` failures, OPENS → subsequent unwrap calls
- *        fail FAST with `KekUnwrapBreakerOpenError` (no KMS round-trip).
+ *     1. Tracks every unwrap outcome (success and failure) inside a rolling
+ *        window. A success does not erase earlier failures: a KMS that fails
+ *        every other call is degraded and must still trip the breaker.
+ *     2. Opens when the window holds at least `failureThreshold` failures AND
+ *        the failure rate reaches `failureRateThreshold` → subsequent unwrap
+ *        calls fail FAST with `KekUnwrapBreakerOpenError` (no KMS round-trip).
+ *        A handful of failures among many successes stays closed.
  *     3. After `cooldownMs`, moves to HALF_OPEN → one probe is allowed.
  *        Success → CLOSED. Failure → OPEN again with exponential backoff.
  *
@@ -54,9 +58,11 @@ export class KekUnwrapBreakerOpenError extends Error {
 type BreakerState = 'closed' | 'half_open' | 'open';
 
 export interface KekBreakerOptions {
-  /** Consecutive failures in the rolling window that trip the breaker. Default 5. */
+  /** Minimum failures inside the rolling window before the breaker may trip. Default 5. */
   failureThreshold?: number;
-  /** Window in which failures are counted. Default 60_000ms. */
+  /** Failure rate (failures / calls inside the window) at which the breaker trips. Default 0.5. */
+  failureRateThreshold?: number;
+  /** Window in which outcomes are counted. Default 60_000ms. */
   rollingWindowMs?: number;
   /** Initial cooldown after open → half_open probe. Default 10_000ms. */
   baseCooldownMs?: number;
@@ -74,13 +80,16 @@ export interface KekBreakerOptions {
  */
 export class CircuitBreakerKekProvider implements KekProvider {
   private state: BreakerState = 'closed';
-  private failureTimestamps: number[] = [];
+  // Outcome counters per time bucket, so memory stays bounded at any call rate.
+  private outcomeBuckets = new Map<number, { successes: number; failures: number }>();
   private consecutiveProbeSuccesses = 0;
   private openUntilTimestamp = 0;
   private cooldownExponent = 0;
 
   private readonly failureThreshold: number;
+  private readonly failureRateThreshold: number;
   private readonly rollingWindowMs: number;
+  private readonly bucketMs: number;
   private readonly baseCooldownMs: number;
   private readonly maxCooldownMs: number;
   private readonly probeSuccessThreshold: number;
@@ -91,7 +100,9 @@ export class CircuitBreakerKekProvider implements KekProvider {
     opts: KekBreakerOptions = {}
   ) {
     this.failureThreshold = opts.failureThreshold ?? 5;
+    this.failureRateThreshold = opts.failureRateThreshold ?? 0.5;
     this.rollingWindowMs = opts.rollingWindowMs ?? 60_000;
+    this.bucketMs = Math.max(1, Math.min(1_000, Math.floor(this.rollingWindowMs / 20)));
     this.baseCooldownMs = opts.baseCooldownMs ?? 10_000;
     this.maxCooldownMs = opts.maxCooldownMs ?? 120_000;
     this.probeSuccessThreshold = opts.probeSuccessThreshold ?? 2;
@@ -146,19 +157,18 @@ export class CircuitBreakerKekProvider implements KekProvider {
       this.consecutiveProbeSuccesses += 1;
       if (this.consecutiveProbeSuccesses >= this.probeSuccessThreshold) {
         this.cooldownExponent = 0; // reset backoff
-        this.failureTimestamps = [];
+        this.outcomeBuckets.clear();
         this.transition('closed');
       }
       return;
     }
-    // In closed state, a success clears the failure window.
-    this.failureTimestamps = [];
+    // In closed state a success only adds to the denominator of the failure
+    // rate; it never erases failures that are still inside the window.
+    this.addOutcome('successes');
   }
 
   private recordFailure(): void {
-    const ts = this.now();
-    this.failureTimestamps.push(ts);
-    this.pruneFailureWindow(ts);
+    this.addOutcome('failures');
 
     if (this.state === 'half_open') {
       // Probe failed → re-open with backoff.
@@ -167,14 +177,37 @@ export class CircuitBreakerKekProvider implements KekProvider {
       return;
     }
 
-    if (this.failureTimestamps.length >= this.failureThreshold) {
+    const { failures, total } = this.windowTotals();
+    if (failures >= this.failureThreshold && failures / total >= this.failureRateThreshold) {
       this.openBreaker();
     }
   }
 
-  private pruneFailureWindow(nowTs: number): void {
-    const cutoff = nowTs - this.rollingWindowMs;
-    this.failureTimestamps = this.failureTimestamps.filter((t) => t >= cutoff);
+  private addOutcome(kind: 'successes' | 'failures'): void {
+    const ts = this.now();
+    this.pruneWindow(ts);
+    const key = Math.floor(ts / this.bucketMs);
+    const bucket = this.outcomeBuckets.get(key) ?? { successes: 0, failures: 0 };
+    bucket[kind] += 1;
+    this.outcomeBuckets.set(key, bucket);
+  }
+
+  private pruneWindow(nowTs: number): void {
+    const oldestKey = Math.floor((nowTs - this.rollingWindowMs) / this.bucketMs);
+    for (const key of this.outcomeBuckets.keys()) {
+      if (key < oldestKey) this.outcomeBuckets.delete(key);
+    }
+  }
+
+  private windowTotals(): { failures: number; total: number } {
+    this.pruneWindow(this.now());
+    let failures = 0;
+    let successes = 0;
+    for (const bucket of this.outcomeBuckets.values()) {
+      failures += bucket.failures;
+      successes += bucket.successes;
+    }
+    return { failures, total: failures + successes };
   }
 
   private openBreaker(): void {

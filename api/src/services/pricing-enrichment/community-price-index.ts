@@ -26,14 +26,48 @@
  * TTL, and the whole feature fails open (no network, bad JSON, kill switch ->
  * discovery behaves exactly as before).
  *
+ * Integrity (R1-07): the table is read from a PINNED commit, never from a
+ * moving branch, and the body must hash to the SHA-256 the pin declares
+ * (`COMMUNITY_PRICE_INDEX_PIN=<commit sha>:<sha256 of the file>`). A body that
+ * does not match is rejected and the last good index stays in use. Without a
+ * pin the index is not fetched at all (`COMMUNITY_PRICE_INDEX_PIN_MODE=off`
+ * restores the unpinned fetch). A commit of a third-party branch can no longer
+ * reprice the catalog by itself.
+ *
  * LiteLLM prices are USD per token; the catalog speaks USD per 1M tokens.
  */
+import { createHash } from 'node:crypto';
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'community-price-index' });
 
+/** Unpinned location, used only with COMMUNITY_PRICE_INDEX_PIN_MODE=off. */
 export const DEFAULT_COMMUNITY_PRICE_INDEX_URL =
   'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
+
+/** The file at a given commit of the upstream repository. */
+export function pinnedCommunityPriceIndexUrl(commit: string): string {
+  return `https://raw.githubusercontent.com/BerriAI/litellm/${commit}/model_prices_and_context_window.json`;
+}
+
+export interface CommunityPriceIndexPin {
+  readonly commit: string;
+  readonly sha256: string;
+}
+
+/** Parses `<40-hex commit>:<64-hex sha256>`; undefined when absent or malformed. */
+export function parseCommunityPriceIndexPin(raw: string | undefined): CommunityPriceIndexPin | undefined {
+  if (!raw) return undefined;
+  const match = /^([0-9a-f]{40}):([0-9a-f]{64})$/i.exec(raw.trim());
+  if (!match) return undefined;
+  return { commit: match[1].toLowerCase(), sha256: match[2].toLowerCase() };
+}
+
+export function sha256Hex(body: string): string {
+  return createHash('sha256').update(body, 'utf8').digest('hex');
+}
+
+export type CommunityPriceIndexRejection = 'unpinned' | 'malformed_pin' | 'hash_mismatch';
 const DEFAULT_TTL_MS = 12 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_BODY_BYTES = 30 * 1024 * 1024;
@@ -157,6 +191,10 @@ function lastSegment(name: string): string {
 export class CommunityPriceIndex {
   private readonly byKey = new Map<string, StoredEntry>();
   private readonly byLastSegment = new Map<string, StoredEntry>();
+  /** Commit the index was read from, when it came from a verified pin. */
+  commit: string | undefined;
+  /** When the index was fetched (ISO). */
+  fetchedAt: string | undefined;
 
   static fromJson(json: unknown): CommunityPriceIndex {
     const index = new CommunityPriceIndex();
@@ -207,6 +245,10 @@ export interface CommunityPriceIndexOptions {
   ttlMs?: number;
   fetchImpl?: typeof fetch;
   now?: () => number;
+  /** `<commit>:<sha256>`; defaults to COMMUNITY_PRICE_INDEX_PIN. */
+  pin?: string;
+  /** `enforce` (default) or `off`; defaults to COMMUNITY_PRICE_INDEX_PIN_MODE. */
+  pinMode?: string;
 }
 
 export class CommunityPriceIndexLoader {
@@ -214,12 +256,37 @@ export class CommunityPriceIndexLoader {
   private loadedAt = 0;
   private inflight: Promise<CommunityPriceIndex | undefined> | undefined;
 
+  /** Why the last refresh was refused, when it was. */
+  lastRejection: CommunityPriceIndexRejection | undefined;
+
   constructor(private readonly options: CommunityPriceIndexOptions = {}) {}
 
+  private get pinEnforced(): boolean {
+    const mode = this.options.pinMode ?? process.env.COMMUNITY_PRICE_INDEX_PIN_MODE ?? 'enforce';
+    return mode.trim().toLowerCase() !== 'off';
+  }
+
+  private get rawPin(): string | undefined {
+    return this.options.pin ?? process.env.COMMUNITY_PRICE_INDEX_PIN;
+  }
+
+  private get pin(): CommunityPriceIndexPin | undefined {
+    return parseCommunityPriceIndexPin(this.rawPin);
+  }
+
   private get url(): string {
-    return (
-      this.options.url ?? process.env.COMMUNITY_PRICE_INDEX_URL ?? DEFAULT_COMMUNITY_PRICE_INDEX_URL
-    );
+    const explicit = this.options.url ?? process.env.COMMUNITY_PRICE_INDEX_URL;
+    if (explicit) return explicit;
+    const pin = this.pin;
+    return pin ? pinnedCommunityPriceIndexUrl(pin.commit) : DEFAULT_COMMUNITY_PRICE_INDEX_URL;
+  }
+
+  /** Refuses to fetch when the pin is required and absent or malformed. */
+  private preflight(): CommunityPriceIndexRejection | undefined {
+    if (!this.pinEnforced) return undefined;
+    if (!this.rawPin) return 'unpinned';
+    if (!this.pin) return 'malformed_pin';
+    return undefined;
   }
 
   private get ttlMs(): number {
@@ -248,6 +315,18 @@ export class CommunityPriceIndexLoader {
 
   private async refresh(): Promise<CommunityPriceIndex | undefined> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
+    const refused = this.preflight();
+    if (refused) {
+      if (this.lastRejection !== refused) {
+        log.warn(
+          { reason: refused },
+          'Community price index not fetched: COMMUNITY_PRICE_INDEX_PIN must name a commit and the SHA-256 of the file'
+        );
+      }
+      this.lastRejection = refused;
+      this.loadedAt = this.now();
+      return this.index;
+    }
     try {
       const response = await fetchImpl(this.url, {
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
@@ -256,11 +335,26 @@ export class CommunityPriceIndexLoader {
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const text = await response.text();
       if (text.length > MAX_BODY_BYTES) throw new Error(`body too large (${text.length} bytes)`);
+      const pin = this.pin;
+      if (this.pinEnforced && pin) {
+        const actual = sha256Hex(text);
+        if (actual !== pin.sha256) {
+          this.lastRejection = 'hash_mismatch';
+          log.error(
+            { commit: pin.commit, expected: pin.sha256, actual },
+            'Community price index rejected: the body does not match the pinned SHA-256; the last good index stays in use'
+          );
+          return this.index;
+        }
+      }
       const index = CommunityPriceIndex.fromJson(JSON.parse(text));
       if (index.size === 0) throw new Error('index parsed to zero usable entries');
+      index.commit = this.pinEnforced && pin ? pin.commit : undefined;
+      index.fetchedAt = new Date(this.now()).toISOString();
       this.index = index;
       this.loadedAt = this.now();
-      log.info({ entries: index.size }, 'Community price index refreshed');
+      this.lastRejection = undefined;
+      log.info({ entries: index.size, commit: index.commit }, 'Community price index refreshed');
     } catch (error) {
       log.warn(
         { err: error instanceof Error ? error.message : String(error), haveStale: Boolean(this.index) },

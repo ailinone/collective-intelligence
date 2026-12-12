@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Generic capability-attribute predicate — LOTE AZ (2026-09-23).
+ * Generic capability-attribute predicate — added 2026-09-23.
  *
  * Dispatches to the per-capability matcher based on the `capability` key
  * (the map key IS the discriminant — see `CapabilityAttributes`'s doc

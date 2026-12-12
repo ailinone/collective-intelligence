@@ -24,7 +24,8 @@
  * POST /v1/auth/challenge uses the same handler as /v1/auth/email-challenge
  */
 
-import { FastifyInstance, FastifyReply } from 'fastify';
+import { createHash } from 'node:crypto';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { container } from 'tsyringe';
 import { LoginUserHandler } from '../../application/handlers/login-user.handler';
@@ -43,6 +44,8 @@ import { getAuthService } from '../../services/auth-service';
 import { authenticate } from '../../middleware/auth-middleware';
 import { prisma } from '@/database/client';
 import { getUserRoles } from '@/services/rbac-service';
+import { createRouteRateLimit, ipRateLimitKey } from '@/api/middleware/route-rate-limit';
+import { rejectWhenSelfRegistrationDisabled } from '@/config/self-registration';
 
 /**
  * Convert expiresIn string (e.g., "24h", "7d", "60m") to seconds
@@ -86,9 +89,80 @@ function getJsonBodyObject(body: unknown): Record<string, unknown> | null {
   return body as Record<string, unknown>;
 }
 
+const CHALLENGE_UUID_PATTERN =
+  '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
+const CHALLENGE_EMAIL_PATTERN = '^[^@\\s]+@[^@\\s]+$';
+
+/**
+ * Accepted shape of `challengeId`: the UUID the server issues. An e-mail is
+ * accepted only while the legacy AUTH_EMAIL_CODE_ALLOW_EMAIL_IDENTIFIER flag
+ * is on (it is still verified through the counted path).
+ */
+function challengeIdPattern(): string {
+  return process.env.AUTH_EMAIL_CODE_ALLOW_EMAIL_IDENTIFIER === 'true'
+    ? `(${CHALLENGE_UUID_PATTERN})|(${CHALLENGE_EMAIL_PATTERN})`
+    : CHALLENGE_UUID_PATTERN;
+}
+
+/** Bucket key for the account targeted by the request body (`email`). */
+function accountRateLimitKey(request: FastifyRequest): string | null {
+  const body = getJsonBodyObject(request.body);
+  const email = body && typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  if (!email) {
+    return null;
+  }
+  return `acct:${createHash('sha256').update(email).digest('hex')}`;
+}
+
+/**
+ * Route limiters for the anonymous /v1/auth/* surface. Keyed by client IP and,
+ * where the body names an account, by that account. Every public route under
+ * /v1/auth/ must declare one of these (enforced by a source-wiring test).
+ */
+function buildAuthRateLimits() {
+  const loginIp = createRouteRateLimit('auth-login', {
+    capacity: 20,
+    refillRate: 0.2,
+    keyBy: ipRateLimitKey,
+  });
+  const loginAccount = createRouteRateLimit('auth-login-account', {
+    capacity: 10,
+    refillRate: 1 / 60,
+    keyBy: accountRateLimitKey,
+  });
+  return {
+    login: [loginIp, loginAccount],
+    loginWithCode: [loginIp],
+    challenge: [
+      createRouteRateLimit('auth-challenge', {
+        capacity: 10,
+        refillRate: 0.1,
+        keyBy: ipRateLimitKey,
+      }),
+      createRouteRateLimit('auth-challenge-account', {
+        capacity: 3,
+        refillRate: 1 / 120,
+        keyBy: accountRateLimitKey,
+      }),
+    ],
+    register: [
+      createRouteRateLimit('auth-register', {
+        capacity: 20,
+        refillRate: 0.1,
+        keyBy: ipRateLimitKey,
+      }),
+    ],
+    refresh: [
+      createRouteRateLimit('auth-refresh', { capacity: 60, refillRate: 1, keyBy: ipRateLimitKey }),
+    ],
+  };
+}
+
 export async function authRoutesClean(server: FastifyInstance): Promise<void> {
   // Initialize DI container for Clean Architecture
   initializeDIContainer();
+
+  const authRateLimits = buildAuthRateLimits();
 
   // Get handlers from DI container
   const loginHandler = container.resolve(LoginUserHandler);
@@ -165,19 +239,28 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
    * POST /v1/auth/challenge
    * Request email verification code
    */
-  server.post('/v1/auth/challenge', handleEmailChallenge);
+  server.post('/v1/auth/challenge', { preHandler: authRateLimits.challenge }, handleEmailChallenge);
 
   /**
    * POST /v1/auth/email-challenge
    * Request email verification code (WORKING ROUTE)
    */
-  server.post('/v1/auth/email-challenge', handleEmailChallenge);
+  server.post(
+    '/v1/auth/email-challenge',
+    { preHandler: authRateLimits.challenge },
+    handleEmailChallenge
+  );
 
   /**
    * POST /v1/auth/register
    * Register new user with email/password
+   *
+   * CLOSED BY DEFAULT: answers 403 `self_registration_disabled` (pointing at the
+   * identity service) unless AUTH_SELF_REGISTRATION_ENABLED=true. The gate is an
+   * `onRequest` hook so a closed route never parses a body, validates a schema,
+   * resolves a handler or touches the database. See config/self-registration.ts.
    */
-  server.post('/v1/auth/register', async (request, reply) => {
+  const handleRegister = async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const bodyObject = getJsonBodyObject(request.body);
       if (!bodyObject) {
@@ -355,7 +438,14 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
         message: errorMessage,
       });
     }
-  });
+  };
+  // The self-registration gate is an `onRequest` hook, so a closed route
+  // answers before the rate limiter, body parsing or the handler run.
+  server.post(
+    '/v1/auth/register',
+    { onRequest: [rejectWhenSelfRegistrationDisabled], preHandler: authRateLimits.register },
+    handleRegister
+  );
 
   /**
    * POST /v1/auth/login
@@ -364,6 +454,7 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
   server.post(
     '/v1/auth/login',
     {
+      preHandler: authRateLimits.login,
       // Use permissive schema to allow manual validation in handler
       // This prevents Fastify from returning 404 for invalid formats
       // We'll validate manually to return proper 400 errors
@@ -394,6 +485,17 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
 
         // Login with email code (challenge)
         if ('challengeId' in body && 'code' in body) {
+          if (
+            typeof body.challengeId !== 'string' ||
+            typeof body.code !== 'string' ||
+            !new RegExp(challengeIdPattern()).test(body.challengeId)
+          ) {
+            return reply.code(400).send({
+              success: false,
+              error: 'Invalid Request',
+              message: 'challengeId must be the identifier returned by the challenge request',
+            });
+          }
           const command = new LoginWithCodeCommand(body.challengeId, body.code);
           const result = await loginWithCodeHandler.execute(command);
 
@@ -443,15 +545,23 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
           const result = await loginHandler.execute(command);
 
           if (!result.success) {
-            // Use handler error message directly for authentication errors
             const errorMessage = result.error || 'Authentication Failed';
-            // Check if error is about account status (suspended, not active)
-            const isAccountStatusError =
-              errorMessage.toLowerCase().includes('suspended') ||
-              errorMessage.toLowerCase().includes('not active') ||
-              errorMessage.toLowerCase().includes('account is');
+            // Status and policy reasons are only produced after the password
+            // was verified, so they do not reveal account existence.
+            let statusCode = 401;
+            if (result.reason === 'account_locked') {
+              statusCode = 429;
+              if (result.retryAfterSeconds) {
+                reply.header('Retry-After', String(result.retryAfterSeconds));
+              }
+            } else if (
+              result.reason === 'account_inactive' ||
+              result.reason === 'password_login_disabled'
+            ) {
+              statusCode = 403;
+            }
 
-            return reply.code(isAccountStatusError ? 403 : 401).send({
+            return reply.code(statusCode).send({
               success: false,
               error: errorMessage,
               message: errorMessage,
@@ -527,6 +637,7 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
   server.post(
     '/v1/auth/login-with-code',
     {
+      preHandler: authRateLimits.loginWithCode,
       schema: {
         tags: ['Auth'],
         description: 'Login with email verification code',
@@ -534,7 +645,7 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
           type: 'object',
           required: ['challengeId', 'code'],
           properties: {
-            challengeId: { type: 'string', minLength: 1 },
+            challengeId: { type: 'string', maxLength: 320, pattern: challengeIdPattern() },
             code: { type: 'string', minLength: 6, maxLength: 6, pattern: '^[0-9]{6}$' },
           },
         },
@@ -677,7 +788,7 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
 
   /**
    * POST /v1/auth/logout
-   * Revoke current JWT (add to Redis blacklist)
+   * End the session: the access token, its refresh family and (if sent) the refresh token
    */
   server.post(
     '/v1/auth/logout',
@@ -695,8 +806,12 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
           });
         }
         const token = authHeader.substring(7);
-        const { revokeToken } = await import('@/middleware/token-revocation-middleware.js');
-        const revoked = await revokeToken(token);
+        // Ends the session, not just this access token: every token of the session (refresh
+        // family) is revoked, and so is the refresh token when the client sends it.
+        const bodyObject = getJsonBodyObject(request.body);
+        const refreshToken =
+          bodyObject && typeof bodyObject.refreshToken === 'string' ? bodyObject.refreshToken : null;
+        const revoked = await authService.logout(token, refreshToken);
         if (!revoked) {
           return reply.code(503).send({
             success: false,
@@ -721,7 +836,7 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
    * POST /v1/auth/refresh
    * Refresh access token using refresh token
    */
-  server.post('/v1/auth/refresh', async (request, reply) => {
+  const handleRefresh = async (request: FastifyRequest, reply: FastifyReply) => {
     try {
       const bodyObject = getJsonBodyObject(request.body);
       if (!bodyObject) {
@@ -763,7 +878,8 @@ export async function authRoutesClean(server: FastifyInstance): Promise<void> {
         message: errorMessage,
       });
     }
-  });
+  };
+  server.post('/v1/auth/refresh', { preHandler: authRateLimits.refresh }, handleRefresh);
 
   /**
    * GET /v1/auth/api-keys

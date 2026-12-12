@@ -35,13 +35,18 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { tokenBucketManager } from '@/core/resilience/token-bucket-limiter';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
-import { getHeaderString } from '@/utils/type-guards';
+import { getClientIp } from '@/utils/client-ip';
 
 /**
  * Best available caller identity for scoping the bucket, strictest first:
  * internal-service acting-user > authenticated user > organization > API
  * key > source IP. IP is always available so pre-auth endpoints (e.g.
  * login) are still bounded.
+ *
+ * Only identities the auth layer already validated are used: a raw
+ * `x-api-key` header is caller-chosen (a fresh value per request would mint a
+ * fresh bucket and dodge the limit), so an unauthenticated caller is bucketed
+ * by its trusted client IP instead.
  */
 function resolveIdentifier(request: FastifyRequest): string {
   const extended = request as ExtendedFastifyRequest & {
@@ -66,12 +71,11 @@ function resolveIdentifier(request: FastifyRequest): string {
     return `org:${extended.organizationId}`;
   }
 
-  const apiKeyHeader = getHeaderString(request.headers, 'x-api-key');
-  if (apiKeyHeader) {
-    return `key:${apiKeyHeader}`;
+  if (extended.apiKey?.id) {
+    return `key:${extended.apiKey.id}`;
   }
 
-  return `ip:${request.ip}`;
+  return `ip:${getClientIp(request)}`;
 }
 
 export interface RouteRateLimitOptions {
@@ -79,6 +83,18 @@ export interface RouteRateLimitOptions {
   capacity?: number;
   /** Sustained tokens added per second. */
   refillRate?: number;
+  /**
+   * Custom bucket key. Pre-authentication routes must not use the default
+   * resolver, which trusts a raw, unvalidated `x-api-key` header and would
+   * let an anonymous caller pick a fresh bucket per request. Return `null`
+   * to skip this limiter for the request (e.g. no account in the body).
+   */
+  keyBy?: (request: FastifyRequest) => string | null;
+}
+
+/** Bucket key for anonymous routes: the client IP only. */
+export function ipRateLimitKey(request: FastifyRequest): string {
+  return `ip:${getClientIp(request)}`;
 }
 
 const DEFAULT_CAPACITY = 60;
@@ -105,7 +121,10 @@ export function createRouteRateLimit(routeKey: string, options?: RouteRateLimitO
       return;
     }
 
-    const identifier = resolveIdentifier(request);
+    const identifier = options?.keyBy ? options.keyBy(request) : resolveIdentifier(request);
+    if (identifier === null) {
+      return;
+    }
     const bucket = tokenBucketManager.getBucket(scope, identifier, { capacity, refillRate });
     const { allowed, stats } = await bucket.consumeWithStats();
 

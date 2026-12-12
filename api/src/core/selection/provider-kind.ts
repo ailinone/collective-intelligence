@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Provider-kind classification (Lote 5 — S1 single source of truth).
+ * Provider-kind classification (phase 5 — S1 single source of truth).
  *
  * The `DynamicModelSelector` was biased: when the same model id existed on
  * both a native provider (`openai`) and a hub/proxy provider (`nanogpt`

@@ -7,7 +7,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Source: https://github.com/ailinone/collective-intelligence
 
-.PHONY: install lint typecheck test data-validate eval serve quantize help
+.PHONY: install lint typecheck test data-validate eval serve quantize help \
+	numerical-parity numerical-parity-check numerical-parity-update compare-checkpoints
 
 PYTHON ?= python
 PIP ?= pip
@@ -61,8 +62,10 @@ data-dedup:  ## Deduplicate (INPUT=path)
 data-filter:  ## Quality filter (INPUT=path)
 	$(PYTHON) data/curation/quality_filter.py --input $(INPUT) --output ./filtered
 
-data-contamination:  ## Check benchmark contamination
-	$(PYTHON) data/contamination/detect_contamination.py --training-data $(INPUT)
+BENCHMARKS ?= gsm8k,humaneval,mmlu,hellaswag,arc_challenge,winogrande,truthfulqa
+
+data-contamination:  ## Check benchmark contamination and write the cleaned data (INPUT=path)
+	$(PYTHON) data/contamination/detect_contamination.py --training-data $(INPUT) --benchmarks $(BENCHMARKS) --output-dir ./contamination --clean-output ./clean/data.jsonl
 
 data-mix:  ## Mix datasets (CONFIG=path)
 	$(PYTHON) data/mixing/mix_datasets.py --config $(CONFIG) --output ./mixed
@@ -142,10 +145,31 @@ rollback:  ## Rollback to previous version
 # ===========================================================================
 
 eval:  ## Run full eval suite (MODEL=path)
-	$(PYTHON) evals/runner.py --model $(MODEL) --suites reasoning,coding,safety,tool_calling,adversarial,factuality,needle_haystack
+	$(PYTHON) evals/runner.py --model-path $(MODEL) --suites gsm8k,humaneval,safety,tool_calling,adversarial,factuality,needle_haystack
 
 eval-safety:  ## Run safety eval only
-	$(PYTHON) evals/safety/safety_eval.py --model $(MODEL)
+	$(PYTHON) evals/runner.py --model-path $(MODEL) --suites safety --output eval_report_safety.json
+
+# ===========================================================================
+# Numerical parity oracles (K3-TR-01/TR-02) — tolerance lives in
+# evals/numerical_parity/MANIFEST.json, never in test code.
+# ===========================================================================
+
+SMOKE_CHECKPOINT ?= ./smoke-run/checkpoint
+NUMERICAL_PARITY_DIR ?= ./evals/numerical_parity
+
+numerical-parity:  ## Regenerate goldens + parity-check the smoke checkpoint
+	$(PYTHON) -m evals.numerical_parity.oracle_runner --checkpoint $(SMOKE_CHECKPOINT) --write-golden
+	$(PYTHON) -m evals.numerical_parity.parity_check --checkpoint $(SMOKE_CHECKPOINT)
+
+numerical-parity-check:  ## Parity-check only (fails loud if goldens are missing)
+	$(PYTHON) -m evals.numerical_parity.parity_check --checkpoint $(SMOKE_CHECKPOINT)
+
+numerical-parity-update:  ## Explicitly regenerate goldens from CHECKPOINT=path
+	$(PYTHON) -m evals.numerical_parity.parity_check --checkpoint $(CHECKPOINT) --update-golden
+
+compare-checkpoints:  ## Compare two checkpoints (A=path B=path); exit 1 on divergence
+	$(PYTHON) -m evals.numerical_parity.compare_checkpoints --checkpoint-a $(A) --checkpoint-b $(B) --output $(NUMERICAL_PARITY_DIR)/fixtures/checkpoint_compare_report.json
 
 eval-compare:  ## Compare candidate vs champion
 	$(PYTHON) flywheel/promotion/promote.py --candidate-report $(CANDIDATE) --champion-report $(CHAMPION)
@@ -154,14 +178,24 @@ eval-compare:  ## Compare candidate vs champion
 # Research flywheel
 # ===========================================================================
 
-capture-failures:  ## Capture failures from eval report
-	$(PYTHON) flywheel/failures/capture.py --report $(REPORT) --output ./flywheel/failures/captured
+capture-failures:  ## Capture failures from eval report (REPORT=path)
+	$(PYTHON) flywheel/failures/capture.py capture --report $(REPORT) --store ./flywheel/failures/captured_failures.json
 
 cluster-failures:  ## Cluster captured failures
-	$(PYTHON) flywheel/clustering/cluster.py --input ./flywheel/failures/captured --output ./flywheel/clustering/clusters
+	$(PYTHON) flywheel/clustering/cluster.py --failures-path ./flywheel/failures/captured_failures.json --output ./flywheel/clustering/cluster_report.json
 
-build-replay:  ## Build replay training set from clusters
-	$(PYTHON) flywheel/replay/build_replay_set.py --clusters ./flywheel/clustering/clusters --output ./flywheel/replay/replay.jsonl
+# Failures captured from an evaluation run are evaluation items and are never replayed: the
+# replay set takes only production / red-team failures that carry a verified answer, and drops
+# anything that shares a 13-gram with an item of a gated suite. The six suites kept in the
+# repository are always guarded; GUARD is the JSONL of the gsm8k and humaneval test items, written
+# once by `make guard-corpus` (needs the Hub or a populated HF cache).
+guard-corpus:  ## Write the gsm8k/humaneval guard corpus for the replay set (GUARD=output path)
+	@test -n "$(GUARD)" || (echo "GUARD=<output jsonl> is required" >&2; exit 2)
+	$(PYTHON) flywheel/replay/export_guard_corpus.py --output $(GUARD)
+
+build-replay:  ## Build replay training set (GUARD=path to the gsm8k/humaneval guard corpus)
+	@test -n "$(GUARD)" || (echo "GUARD=<jsonl of the gsm8k/humaneval test items> is required" >&2; exit 2)
+	$(PYTHON) flywheel/replay/build_replay_set.py --cluster-report ./flywheel/clustering/cluster_report.json --failures-path ./flywheel/failures/captured_failures.json --guard-corpus $(GUARD) --output ./flywheel/replay/replay.jsonl
 
 ablation:  ## Run ablation study (BASE_CONFIG=path, ABLATIONS=path)
 	$(PYTHON) experiments/ablations/ablation_runner.py --base-config $(BASE_CONFIG) --ablations $(ABLATIONS)

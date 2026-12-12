@@ -47,7 +47,9 @@
 #                           minus 20, so the hard kill never gets to lose them)
 #
 # Exit code: the benchmark's own (1 = it reported a regression), 124 on timeout,
-# 2 on usage errors, 3 when the API never answered /health.
+# 2 on usage errors or a benchmark that failed to load (e.g. missing local
+# module — that run measured nothing, so it must go red, not "regression"),
+# 3 when the API never answered /health.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -139,10 +141,37 @@ esac
 runner_js="$(cat "$here/eval-overlay-runner.cjs")"
 res_file="$(mktemp)"
 rc=0
+# Stage the entry script plus every helper module under tests/evals/lib/ (the
+# benchmarks import ./lib/chat-client.mjs) and every sibling .json data file
+# (e.g. media-planner-taskset.json, which media-planner-vs-baseline.mjs reads
+# from its own directory). Payload is one JSON line; the container-side runner
+# refuses paths outside tests/evals/.
+payload='{"files":['
+sep=""
+add_staged() {
+  staged_path="$1"
+  staged_file="$2"
+  b64="$(gzip -9c "$staged_file" | base64 -w0)"
+  payload+="$sep{\"path\":\"$staged_path\",\"body\":\"$b64\"}"
+  sep=","
+}
+add_staged "$script_name" "$script"
+for lib in "$(dirname "$script")"/lib/*.mjs; do
+  [ -e "$lib" ] || continue
+  lib_name="$(basename "$lib")"
+  [[ "$lib_name" =~ ^[A-Za-z0-9._-]+\.mjs$ ]] || die "lib helper '$lib_name' is not a plain <name>.mjs file"
+  add_staged "lib/$lib_name" "$lib"
+done
+for data in "$(dirname "$script")"/*.json; do
+  [ -e "$data" ] || continue
+  data_name="$(basename "$data")"
+  [[ "$data_name" =~ ^[A-Za-z0-9._-]+\.json$ ]] || die "data file '$data_name' is not a plain <name>.json file"
+  add_staged "$data_name" "$data"
+done
+payload+=']}'
 {
   printf '%s\n' "$EVAL_BEARER_TOKEN"
-  gzip -9c "$script" | base64 -w0
-  printf '\n'
+  printf '%s\n' "$payload"
 } |
   ci_api_node --timeout "$timeout_s" --memory "$memory" \
     --env "EVAL_API_BASE_URL=$base_url" \
@@ -180,3 +209,6 @@ case "$rc" in
   *) echo "::error::$script_name exited with $rc" ;;
 esac
 exit "$rc"
+
+# 2026-10-29: touched to trigger a post-deploy eval audit re-run (var POST_DEPLOY_EVALS_ENABLED),
+# after the empty trigger commit 855f5b8f was skipped by the workflow paths-ignore filter.

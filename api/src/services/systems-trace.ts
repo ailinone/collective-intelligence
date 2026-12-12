@@ -26,7 +26,10 @@
  *      affirmative value (see isContentCaptureEnabled). Systems additionally
  *      requires its own SYSTEMS_TRACE_CONTENT_ENABLED + a dedicated key and
  *      stores it sealed; with either side off — or the key missing — the
- *      content is dropped, never stored in the clear.
+ *      content is dropped, never stored in the clear. Since R1-39 the push
+ *      (systems-push.ts) also drops it unless the tenant opted in
+ *      (privacy/content-capture-policy.ts): this switch is the global
+ *      kill switch, the tenant policy is the per-organization default-off.
  *
  * Pure functions: no I/O, never throw (a trace gap must not touch a request).
  */
@@ -259,6 +262,17 @@ function participantDraft(
   const verdict = str(artifact?.evaluatorVerdict);
   const usage = exec.response?.usage;
   const output = capture ? responseText(exec.response) : '';
+  // Participant CoT (2026-10): when the request ran with enable_reasoning (or a
+  // provider surfaced a dedicated reasoning channel), execution.reasoning holds
+  // HOW the participant arrived at its answer. Sealed in the vault alongside
+  // stage_output — same redaction/encryption/retention/audited-read path — it
+  // is the missing half for quality RCA (judge bias, degenerate scores). Kept
+  // at the same priority as stage_output: when the 400k/request budget forces
+  // a cut, the answer text still wins over the reasoning behind it.
+  const reasoning = capture && exec.reasoning ? clip(exec.reasoning) : '';
+  const payloads: Array<Omit<SystemsPayload, 'stage_sequence'>> = [];
+  if (output) payloads.push({ kind: 'stage_output', text: output });
+  if (reasoning) payloads.push({ kind: 'reasoning', text: reasoning });
   return {
     priority: 2,
     stage: {
@@ -280,7 +294,7 @@ function participantDraft(
         error_code: exec.success ? undefined : classifyError(exec.error),
       }),
     },
-    payloads: output ? [{ kind: 'stage_output', text: clip(output) }] : undefined,
+    payloads: payloads.length > 0 ? payloads : undefined,
   };
 }
 

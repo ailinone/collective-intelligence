@@ -13,7 +13,7 @@
  *
  * ## Why this test exists
  *
- * LOTE AL (2026-09-04) set out to fix a suspected bug: `buildHubConfig()`
+ * A 2026-09-04 investigation set out to fix a suspected bug: `buildHubConfig()`
  * never forwarding `entry.apiKeyOptional` into the adapter's `metadata`,
  * unlike the generic bridge in `catalog-provider-plugin.ts` (which has an
  * explicit comment: "without this, self-hosted entries with no API key set
@@ -24,7 +24,7 @@
  * since the catalog subsystem's original import (`5ab1be81`) — the bug did
  * not exist in this codebase. This test locks that behavior in so a future
  * edit can't silently drop the line again, using the two dedicated-factory
- * providers the LOTE AL brief named as candidates: Xinference and Triton.
+ * providers named as candidates: Xinference and Triton.
  *
  * Xinference extends `OpenAICompatibleHubAdapter`, whose `validateConfig()`
  * throws `"<name>: API key is required"` when `metadata.apiKeyOptional` is
@@ -45,7 +45,7 @@
  * `apiKeyOptional: true`, not just the 2 above: vllm, lm-studio, xinference,
  * triton, ollama, aws-bedrock. ("volcano" — named as a candidate in the
  * original mission brief — does NOT carry `apiKeyOptional`; ARK genuinely
- * requires a bearer key, confirmed live by LOTE AR's GAP-R1 investigation.)
+ * requires a bearer key, confirmed live by the GAP-R1 investigation.)
  *
  * vllm/lm-studio/ollama all extend `OpenAICompatibleHubAdapter` like
  * xinference AND additionally hardcode `apiKeyOptional: true` inside their
@@ -86,7 +86,7 @@ function ctxFor(providerId: string): AdapterFactoryContext {
   };
 }
 
-describe('buildHubConfig propagates apiKeyOptional (regression, LOTE AL)', () => {
+describe('buildHubConfig propagates apiKeyOptional (regression)', () => {
   registerDefaultAdapterFactories();
 
   it('xinference catalog row declares apiKeyOptional: true', () => {
@@ -112,7 +112,7 @@ describe('buildHubConfig propagates apiKeyOptional (regression, LOTE AL)', () =>
     expect(() => factory!(ctxFor('triton'))).not.toThrow();
   });
 
-  it('mancer catalog row declares apiKeyOptional: true (LOTE AL GAP-R1 fix)', () => {
+  it('mancer catalog row declares apiKeyOptional: true (GAP-R1 fix)', () => {
     // mancer has no adapterClass — it is built through the generic
     // catalog-provider-plugin.ts bridge, not through buildHubConfig()/
     // default-adapter-factories.ts. This assertion locks the catalog-side

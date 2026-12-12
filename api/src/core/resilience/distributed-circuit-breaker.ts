@@ -34,6 +34,104 @@ import { circuitBreakerState } from '@/observability/ci-metrics';
 
 export type CircuitState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
+/**
+ * How an error that escaped a protected operation is treated by the breaker.
+ *
+ * - `provider_failure`: the provider (or the path to it) is unhealthy: 5xx,
+ *   timeout, network error, 429 (provider capacity) and 401/402/403 (the
+ *   platform-owned credential or billing is rejected, which makes the provider
+ *   unusable for every tenant). Counts toward opening the circuit.
+ * - `client_error`: the provider answered and refused this particular request
+ *   (400, 404, 409, 413, 422, ...). It says nothing about provider health, so
+ *   it neither counts as a failure nor as a success.
+ * - `cancelled`: a deliberate abort (caller gave up, collective strategy
+ *   cancelled a losing cell). Neutral, same as `client_error`.
+ */
+export type BreakerErrorClass = 'provider_failure' | 'client_error' | 'cancelled';
+
+/** Thrown when the protected operation exceeds the breaker timeout. */
+export class CircuitBreakerTimeoutError extends Error {
+  readonly code = 'ETIMEDOUT';
+  constructor(
+    readonly circuit: string,
+    readonly timeoutMs: number
+  ) {
+    super(`Operation timed out after ${timeoutMs}ms`);
+    this.name = 'TimeoutError';
+  }
+}
+
+const CANCELLATION_NAMES = new Set([
+  'AbortError',
+  'CanceledError',
+  'CancelledError',
+  'APIUserAbortError',
+]);
+const CANCELLATION_CODES = new Set(['ABORT_ERR', 'ERR_CANCELED', 'ECANCELED']);
+const PROVIDER_SIDE_AUTH_STATUSES = new Set([401, 402, 403]);
+
+function readProperty(source: unknown, key: string): unknown {
+  if (typeof source !== 'object' || source === null) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(source, key);
+  if (descriptor && 'value' in descriptor) return descriptor.value;
+  try {
+    return Reflect.get(source, key);
+  } catch {
+    return undefined;
+  }
+}
+
+function extractHttpStatus(error: unknown): number | null {
+  const candidates = [
+    readProperty(error, 'status'),
+    readProperty(error, 'statusCode'),
+    readProperty(readProperty(error, 'response'), 'status'),
+    readProperty(readProperty(error, 'cause'), 'status'),
+    readProperty(readProperty(error, 'cause'), 'statusCode'),
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'number' && candidate >= 100 && candidate <= 599) return candidate;
+  }
+  return null;
+}
+
+function isDeliberateCancellation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const name = readProperty(error, 'name');
+  if (typeof name === 'string' && CANCELLATION_NAMES.has(name)) return true;
+  const ctorName = (error as { constructor?: { name?: unknown } }).constructor?.name;
+  if (typeof ctorName === 'string' && CANCELLATION_NAMES.has(ctorName)) return true;
+  const code = readProperty(error, 'code');
+  return typeof code === 'string' && CANCELLATION_CODES.has(code);
+}
+
+/**
+ * Classify an error for circuit-breaker accounting. Exported so callers that
+ * keep their own health state can apply the same rule.
+ */
+export function classifyBreakerError(error: unknown): BreakerErrorClass {
+  if (isDeliberateCancellation(error)) return 'cancelled';
+
+  const status = extractHttpStatus(error);
+  if (status === null) {
+    // No HTTP status: timeout, network error, exhausted retries, SDK failure.
+    return 'provider_failure';
+  }
+  if (status >= 500 || status === 408 || status === 429) return 'provider_failure';
+  if (PROVIDER_SIDE_AUTH_STATUSES.has(status)) return 'provider_failure';
+  if (status >= 400) return 'client_error';
+  return 'provider_failure';
+}
+
+function failureClassificationEnabled(): boolean {
+  return process.env.CIRCUIT_BREAKER_CLASSIFY_FAILURES !== 'false';
+}
+
+/** How often a breaker in local-fallback mode re-checks Redis. */
+const DEFAULT_REDIS_RECOVERY_PROBE_MS = 15_000;
+/** Upper bound for a single Redis recovery probe. */
+const REDIS_RECOVERY_PROBE_TIMEOUT_MS = 2_000;
+
 export interface DistributedCircuitBreakerConfig {
   /**
    * Identifier for this circuit (e.g., 'openai-chatCompletion')
@@ -74,6 +172,13 @@ export interface DistributedCircuitBreakerConfig {
    * Force distributed mode even in test/local environments
    */
   forceDistributed?: boolean;
+
+  /**
+   * While running on the in-process fallback because Redis failed, how often
+   * (ms) to check whether Redis is back and return to the shared state.
+   * Default 15s.
+   */
+  redisRecoveryProbeMs?: number;
 }
 
 export interface CircuitBreakerStats {
@@ -119,6 +224,12 @@ export class DistributedCircuitBreaker extends EventEmitter {
 
   private useLocalFallback = false;
 
+  // True when the breaker is deliberately in-process (tests, local development).
+  // Only a Redis failure at runtime can be recovered from; this never is.
+  private localOnly = false;
+  private nextRedisProbeAt = 0;
+  private redisProbeInFlight = false;
+
   constructor(config: DistributedCircuitBreakerConfig) {
     super();
     this.config = config;
@@ -135,6 +246,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
       (process.env.NODE_ENV === 'test' || process.env.TEST_USE_LOCAL_SERVICES === 'true')
     ) {
       this.useLocalFallback = true;
+      this.localOnly = true;
       logger.debug?.(
         { circuit: config.name },
         'Distributed circuit breaker running in local fallback mode'
@@ -154,7 +266,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
   /**
    * Execute operation through circuit breaker
    */
-  async execute<T>(operation: () => Promise<T>): Promise<T> {
+  async execute<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
     // Check if circuit is open
     const state = await this.getState();
 
@@ -195,26 +307,49 @@ export class DistributedCircuitBreaker extends EventEmitter {
 
       return result;
     } catch (error) {
-      // Record failure
-      await this.recordFailure();
+      const errorClass = failureClassificationEnabled()
+        ? classifyBreakerError(error)
+        : 'provider_failure';
+
+      if (errorClass === 'provider_failure') {
+        await this.recordFailure();
+      } else {
+        // The provider answered (client error) or the caller cancelled: neither
+        // evidence of an unhealthy provider nor of a healthy one. Leaving the
+        // counters untouched keeps one tenant's bad requests, or a routine
+        // cancellation, from opening the circuit for everyone.
+        logger.debug?.(
+          { circuit: this.config.name, errorClass, errorName: readProperty(error, 'name') },
+          'Circuit breaker ignored a non-provider error'
+        );
+      }
 
       throw error;
     }
   }
 
   /**
-   * Execute operation with timeout
+   * Execute operation with timeout. The timer is always released, and the
+   * operation receives an AbortSignal that fires on timeout so cooperative
+   * operations can stop work the breaker has already given up on.
    */
-  private async executeWithTimeout<T>(operation: () => Promise<T>): Promise<T> {
-    return Promise.race([
-      operation(),
-      new Promise<T>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Operation timed out after ${this.config.timeout}ms`)),
-          this.config.timeout
-        )
-      ),
-    ]);
+  private async executeWithTimeout<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new CircuitBreakerTimeoutError(this.config.name, this.config.timeout);
+        reject(error);
+        controller.abort(error);
+      }, this.config.timeout);
+    });
+
+    try {
+      return await Promise.race([operation(controller.signal), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -223,6 +358,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
   private async getState(): Promise<CircuitState> {
     // If using local fallback, return local state
     if (this.useLocalFallback) {
+      this.maybeProbeRedisRecovery();
       return this.localState.state;
     }
 
@@ -244,12 +380,85 @@ export class DistributedCircuitBreaker extends EventEmitter {
       return this.localCache.state;
     } catch (error) {
       // Enable local fallback if Redis fails
-      this.useLocalFallback = true;
+      this.markRedisUnavailable();
       logger.warn(
         { error, circuit: this.config.name },
         'Redis unavailable, using local fallback mode'
       );
       return this.localState.state;
+    }
+  }
+
+  /**
+   * Switch to the in-process state after a Redis failure and schedule the
+   * next check for Redis coming back.
+   */
+  private markRedisUnavailable(): void {
+    if (!this.useLocalFallback) {
+      this.nextRedisProbeAt = Date.now() + this.redisRecoveryProbeMs();
+    }
+    this.useLocalFallback = true;
+  }
+
+  private redisRecoveryProbeMs(): number {
+    const configured = this.config.redisRecoveryProbeMs;
+    return typeof configured === 'number' && configured > 0
+      ? configured
+      : DEFAULT_REDIS_RECOVERY_PROBE_MS;
+  }
+
+  /**
+   * While on the in-process fallback because Redis failed, periodically check
+   * whether Redis answers again and, if so, return to the shared state. Runs in
+   * the background (one probe at a time) so no request pays for it.
+   */
+  private maybeProbeRedisRecovery(): void {
+    if (this.localOnly || this.redisProbeInFlight) return;
+    if (Date.now() < this.nextRedisProbeAt) return;
+
+    this.redisProbeInFlight = true;
+    void this.probeRedisRecovery().finally(() => {
+      this.redisProbeInFlight = false;
+    });
+  }
+
+  private async probeRedisRecovery(): Promise<void> {
+    let probeTimer: NodeJS.Timeout | undefined;
+    try {
+      const redis = getRedisClient();
+      const remoteState = await Promise.race([
+        redis.get(`${this.redisKeyPrefix}:state`),
+        new Promise<never>((_, reject) => {
+          probeTimer = setTimeout(
+            () => reject(new Error('Redis recovery probe timed out')),
+            REDIS_RECOVERY_PROBE_TIMEOUT_MS
+          );
+        }),
+      ]);
+
+      const { state: localStateName, lastStateChange } = this.localState;
+      this.useLocalFallback = false;
+      this.localCache.state = (remoteState as CircuitState) || 'CLOSED';
+      this.localCache.lastSync = Date.now();
+      this.resetLocalState();
+      logger.info(
+        { circuit: this.config.name },
+        'Redis reachable again, circuit breaker back in distributed mode'
+      );
+
+      // A circuit this instance opened while Redis was down must not be lost
+      // to the rest of the fleet, as long as it is still inside its open window.
+      if (
+        localStateName !== 'CLOSED' &&
+        this.localCache.state === 'CLOSED' &&
+        Date.now() - lastStateChange < this.config.openDuration
+      ) {
+        await this.setState(localStateName);
+      }
+    } catch {
+      this.nextRedisProbeAt = Date.now() + this.redisRecoveryProbeMs();
+    } finally {
+      clearTimeout(probeTimer);
     }
   }
 
@@ -328,7 +537,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
       );
     } catch (error) {
       // Fallback to local
-      this.useLocalFallback = true;
+      this.markRedisUnavailable();
       this.localState.state = state;
       this.localState.lastStateChange = Date.now();
       logger.warn(
@@ -381,7 +590,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
         );
       }
     } catch (error) {
-      this.useLocalFallback = true;
+      this.markRedisUnavailable();
       logger.warn(
         { error, circuit: this.config.name },
         'Failed to record success, using local fallback'
@@ -452,7 +661,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
         );
       }
     } catch (error) {
-      this.useLocalFallback = true;
+      this.markRedisUnavailable();
       logger.warn(
         { error, circuit: this.config.name },
         'Failed to record failure, using local fallback'
@@ -473,7 +682,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
       const redis = getRedisClient();
       await redis.incr(`${this.redisKeyPrefix}:totalRejected`);
     } catch (error) {
-      this.useLocalFallback = true;
+      this.markRedisUnavailable();
       this.localState.totalRejected++;
     }
   }
@@ -539,7 +748,7 @@ export class DistributedCircuitBreaker extends EventEmitter {
       };
     } catch (error) {
       // Fallback to local
-      this.useLocalFallback = true;
+      this.markRedisUnavailable();
       logger.warn(
         { error, circuit: this.config.name },
         'Failed to get circuit stats, using local fallback'

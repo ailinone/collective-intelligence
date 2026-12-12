@@ -8,6 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 import { BaseStrategy, safeResponseContent, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
+import { renderPeerOutputs, sanitizePeerText } from '../peer-output-blocks';
 import { PROMPTS, type PromptVariant } from '../prompts/sota-system-prompts';
 import { hashSlotValues, type PromptSlotValues } from '../prompts/prompt-slots';
 import { resolvePreferredExecutor } from './preferred-model-helper';
@@ -213,12 +214,16 @@ export class ExpertPanelStrategy extends BaseStrategy {
             const adapter = await this.getAdapterForModel(model, context);
             if (!adapter) return;
 
+            const revieweePrompt = renderPeerOutputs(
+              [{ label: `${reviewee.domain} expert`, content: revieweeText }],
+              () => revieweeText
+            );
             const crossReviewReq: ChatRequest = {
               ...request,
               messages: [
                 {
                   role: 'user',
-                  content: `As a ${reviewer.domain} expert, briefly review this ${reviewee.domain} expert's analysis. Note any errors, missing considerations, or points that contradict your own analysis. Be concise (2-3 points max).\n\nTheir analysis:\n${revieweeText}`,
+                  content: `As a ${reviewer.domain} expert, briefly review this ${reviewee.domain} expert's analysis. Note any errors, missing considerations, or points that contradict your own analysis. Be concise (2-3 points max).\n\nTheir analysis:\n${revieweePrompt}`,
                 },
               ],
               max_tokens: 500,
@@ -334,7 +339,9 @@ export class ExpertPanelStrategy extends BaseStrategy {
         ];
 
         const flatSignals: ExpertPanelSignalInput[] = [];
-        // Round 1: expert consultations
+        // Round 1: expert consultations. participantIndex is the original
+        // fan-out position (dispatchIndex), NOT the position within this
+        // success-filtered array — #847 dispatch-order invariant.
         for (const c of expertConsultations) {
           const text =
             typeof c.execution.response?.choices?.[0]?.message?.content === 'string'
@@ -346,6 +353,7 @@ export class ExpertPanelStrategy extends BaseStrategy {
             modelId: c.execution.model.id,
             providerId: c.execution.model.provider,
             role: 'expert',
+            participantIndex: c.dispatchIndex,
             decisionType: 'expert-opinion',
             text,
             domain: c.domain,
@@ -370,6 +378,9 @@ export class ExpertPanelStrategy extends BaseStrategy {
                 modelId: reviewer.execution.model.id,
                 providerId: reviewer.execution.model.provider,
                 role: 'reviewer',
+                // Same pool position as the reviewer's round-1 consultation
+                // — one participant, one stable index across rounds.
+                participantIndex: reviewer.dispatchIndex,
                 decisionType: 'cross-review',
                 text: crossReviewText,
                 domain: reviewer.domain,
@@ -487,7 +498,10 @@ export class ExpertPanelStrategy extends BaseStrategy {
       models: expertModels.map((m) => m.name || m.id),
       summary: `Expert panel: ${domains.length} domains (${domains.join(', ')}).`,
     });
-    yield this.progressChunk(`Consulting ${expertModels.length} domain experts...`, 0, 2);
+    yield this.progressChunk(`Consulting ${expertModels.length} domain experts...`, 0, 2, {
+      key: 'Consulting {{count}} domain experts...',
+      params: { count: expertModels.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Phase 1: consult experts (parallel)
@@ -507,7 +521,11 @@ export class ExpertPanelStrategy extends BaseStrategy {
     yield this.progressChunk(
       `${expertConsultations.length} experts consulted, coordinator synthesizing...`,
       1,
-      2
+      2,
+      {
+        key: '{{count}} experts consulted, coordinator synthesizing...',
+        params: { count: expertConsultations.length },
+      }
     );
     for (const c of await this.drainObserverChunks(context)) yield c;
 
@@ -516,12 +534,22 @@ export class ExpertPanelStrategy extends BaseStrategy {
     const coordAdapter = await this.getAdapterForModel(coordinatorModel, context);
     if (!coordAdapter) throw new Error(`No adapter for coordinator`);
 
-    const expertInputs = expertConsultations
+    // Plain text of the expert inputs. The degraded-synthesis fallback below
+    // returns it to the caller verbatim, so it must never carry the
+    // <voter_output> framing that exists only for the coordinator prompt.
+    const legacyExpertInputs = expertConsultations
       .map((c) => {
         const content = safeResponseContent(c.execution.response);
         return `**${c.domain.toUpperCase()} EXPERT:**\n${content}`;
       })
       .join('\n\n---\n\n');
+    const expertInputs = renderPeerOutputs(
+      expertConsultations.map((c) => ({
+        label: `${c.domain} expert`,
+        content: safeResponseContent(c.execution.response),
+      })),
+      () => legacyExpertInputs
+    );
 
     let reasoningSection = '';
     if (this.isReasoningEnabled(request)) {
@@ -529,7 +557,7 @@ export class ExpertPanelStrategy extends BaseStrategy {
         .filter((c) => (c.execution as { reasoning?: string }).reasoning)
         .map(
           (c) =>
-            `### ${c.domain.toUpperCase()} Expert:\n${(c.execution as { reasoning?: string }).reasoning}`
+            `### ${c.domain.toUpperCase()} Expert:\n${sanitizePeerText((c.execution as { reasoning?: string }).reasoning ?? '')}`
         )
         .join('\n\n');
       if (traces) reasoningSection = `\n\n## Expert Reasoning Traces\n${traces}`;
@@ -551,7 +579,7 @@ export class ExpertPanelStrategy extends BaseStrategy {
     yield* this.streamSynthesisWithFallback(
       coordReq,
       [{ adapter: coordAdapter, model: coordinatorModel }],
-      () => expertInputs.slice(0, 4000)
+      () => legacyExpertInputs.slice(0, 4000)
     );
 
     this.emitObserverEvent(context, {
@@ -713,16 +741,23 @@ export class ExpertPanelStrategy extends BaseStrategy {
     const expertCount = Math.min(Math.max(domains.length, 3), 5);
     const experts: Model[] = [];
     const usedProviders = new Set<string>();
+    const usedIds = new Set<string>();
 
-    // Select diverse models (prefer different providers)
+    // Select diverse models (prefer different providers). Never reuse a
+    // model id: when the pool is smaller than expertCount the old
+    // `i % pool` fallback emitted the same model twice, producing
+    // duplicate expert consultations (and colliding (round, agentId)
+    // signal identity once persistence landed).
     for (let i = 0; i < expertCount; i++) {
       const preferredProvider =
         usedProviders.size < availableModels.length
-          ? availableModels.find((m) => !usedProviders.has(m.provider))
+          ? availableModels.find((m) => !usedProviders.has(m.provider) && !usedIds.has(m.id))
           : null;
 
-      const expert = preferredProvider || availableModels[i % availableModels.length];
+      const expert = preferredProvider || availableModels.find((m) => !usedIds.has(m.id));
+      if (!expert) break; // pool exhausted — a smaller panel beats a duplicated one
       experts.push(expert);
+      usedIds.add(expert.id);
       usedProviders.add(expert.provider);
     }
 
@@ -757,7 +792,7 @@ export class ExpertPanelStrategy extends BaseStrategy {
     expertModels: Model[],
     domains: string[],
     context: OrchestrationContext
-  ): Promise<Array<{ domain: string; execution: InternalExecution }>> {
+  ): Promise<Array<{ domain: string; execution: InternalExecution; dispatchIndex: number }>> {
     // Bandit + slot instrumentation (same pattern as blind-debate/consensus):
     // pick a variant once (null unless a variant is registered for
     // `expertSpecialist`) and resolve typed prompt slots from the plan. Each
@@ -843,7 +878,11 @@ export class ExpertPanelStrategy extends BaseStrategy {
           artifacts: modelExec.artifacts,
         };
 
-        return { domain, execution };
+        // 0007a — carry the original fan-out position: the persist path
+        // needs dispatch order, not the success-filtered position (a
+        // failed expert must not shift later participants' indices —
+        // same invariant the debate strategy fixed in #847).
+        return { domain, execution, dispatchIndex: index };
       })
     );
 
@@ -1012,12 +1051,19 @@ export class ExpertPanelStrategy extends BaseStrategy {
     }
 
     // Compile expert recommendations
-    const expertInputs = expertConsultations
-      .map((consultation) => {
-        const content = safeResponseContent(consultation.execution.response);
-        return `**${consultation.domain.toUpperCase()} EXPERT:**\n${content}`;
-      })
-      .join('\n\n---\n\n');
+    const expertInputs = renderPeerOutputs(
+      expertConsultations.map((consultation) => ({
+        label: `${consultation.domain} expert`,
+        content: safeResponseContent(consultation.execution.response),
+      })),
+      () =>
+        expertConsultations
+          .map((consultation) => {
+            const content = safeResponseContent(consultation.execution.response);
+            return `**${consultation.domain.toUpperCase()} EXPERT:**\n${content}`;
+          })
+          .join('\n\n---\n\n')
+    );
 
     // Include reasoning traces from experts so coordinator understands HOW they reasoned
     let reasoningSection = '';
@@ -1026,7 +1072,7 @@ export class ExpertPanelStrategy extends BaseStrategy {
         .filter((c) => (c.execution as { reasoning?: string }).reasoning)
         .map(
           (c) =>
-            `### ${c.domain.toUpperCase()} Expert — Reasoning:\n${(c.execution as { reasoning?: string }).reasoning}`
+            `### ${c.domain.toUpperCase()} Expert — Reasoning:\n${sanitizePeerText((c.execution as { reasoning?: string }).reasoning ?? '')}`
         )
         .join('\n\n');
       if (traces) {

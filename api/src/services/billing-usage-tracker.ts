@@ -10,7 +10,10 @@
 import type { ChatRequest, OrchestrationResult } from '@/types';
 import { recordUsageEvents } from '@/services/usage-analytics-service';
 import { recordQuotaUsage } from '@/services/quota-service';
-import { debitChatRequest } from '@/services/prepaid-wallet-gate';
+import {
+  debitChatRequest,
+  isWalletTotalOnlyDebitEnabled,
+} from '@/services/prepaid-wallet-gate';
 import {
   isBillingUsageReportEnabled,
   reportUsageToBilling,
@@ -133,6 +136,33 @@ export async function trackChatUsage(options: TrackChatUsageOptions): Promise<vo
     );
     const billingApplied = billedCost !== providerCost;
 
+    // Total-only debit (P1-3, wallet review 2026-10-23 — issue #878): usage
+    // with NO prompt/completion split used to reach the wallet as 0/0 tokens
+    // = $0 debit. When the policy flag is on, CLOSE the hole instead of
+    // pinning it:
+    //  - WITH a tier carrier: prorate the split 3:1 input:output (industry-
+    //    typical ratio; billed at the SAME rate card quoted at gate time, so
+    //    the delta vs the true split is bounded by the input/output price
+    //    asymmetry over the real total — never worse than pricing the whole
+    //    total at the higher rate). Debit-only: analytics/quota keep the real
+    //    0/0 + total, the synthetic numbers never leak into counters.
+    //  - WITHOUT a carrier (no rate card): forward the sanitized provenance
+    //    cost; the gate debits it directly ('cost-override').
+    // OFF (default) preserves the historical $0 no-op exactly.
+    const totalOnlyDebit =
+      isWalletTotalOnlyDebitEnabled() &&
+      tokenUsage.promptTokens === 0 &&
+      tokenUsage.completionTokens === 0 &&
+      totalTokens > 0;
+    const WALLET_TOTAL_ONLY_INPUT_SHARE = 0.75;
+    const debitPromptTokens = totalOnlyDebit
+      ? Math.floor(totalTokens * WALLET_TOTAL_ONLY_INPUT_SHARE)
+      : tokenUsage.promptTokens;
+    const debitCompletionTokens = totalOnlyDebit
+      ? totalTokens - Math.floor(totalTokens * WALLET_TOTAL_ONLY_INPUT_SHARE)
+      : tokenUsage.completionTokens;
+    const debitChargeOverrideUsd = totalOnlyDebit ? billedCost : undefined;
+
     const strategy =
       options.result?.strategyUsed ??
       options.strategyOverride ??
@@ -169,10 +199,20 @@ export async function trackChatUsage(options: TrackChatUsageOptions): Promise<vo
         : debitChatRequest({
             organizationId: billingOrganizationId,
             request: options.request,
-            promptTokens: tokenUsage.promptTokens,
-            completionTokens: tokenUsage.completionTokens,
+            promptTokens: debitPromptTokens,
+            completionTokens: debitCompletionTokens,
             requestId: options.requestId,
             holdId: options.holdId,
+            // Same END USER id the plan counter above reports — keeps the
+            // wallet mirror on the same tenant-namespace resolution.
+            userId: options.userId,
+            // Total-only fallback (P1-3/#878): set only when the split above
+            // was synthesized; the gate ignores it whenever a rate card exists.
+            chargeOverrideUsd: debitChargeOverrideUsd,
+            pricingMode: totalOnlyDebit ? 'synthetic-prorate' : undefined,
+            // An automatic decision is billed at what really executed.
+            realCostUsd: billedCost,
+            executedStrategy: options.result?.strategyUsed ?? options.strategyOverride,
           }),
       recordUsageEvents({
         organizationId: options.organizationId,

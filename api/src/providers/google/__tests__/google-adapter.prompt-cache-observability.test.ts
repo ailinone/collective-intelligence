@@ -15,9 +15,8 @@
  * (ai.google.dev/gemini-api/docs/caching, verified live 2026-09-08) — no
  * request-side field to set, nothing for this adapter to send. The real,
  * valuable follow-up is observability: the SDK's own
- * `UsageMetadata.cachedContentTokenCount` (confirmed in
- * `@google/generative-ai`'s own type definitions,
- * `dist/generative-ai.d.ts:1392`) reports how many of the response's prompt
+ * `UsageMetadata.cachedContentTokenCount` (part of `@google/genai`'s
+ * `GenerateContentResponse.usageMetadata`) reports how many of the response's prompt
  * tokens were served from cache. This suite covers `convertResponse()`
  * (the non-streaming path) surfacing that field into
  * `ci_provider_prompt_cache_tokens_total`, deriving the miss count as
@@ -30,32 +29,31 @@ import { providerPromptCacheTokensTotal } from '@/observability/ci-metrics';
 import type { ChatRequest } from '@/types';
 
 interface FakeGeminiResponse {
-  response: {
-    candidates: Array<{ content: { parts: Array<{ text?: string }> }; finishReason?: string }>;
-    usageMetadata?: {
-      promptTokenCount?: number;
-      candidatesTokenCount?: number;
-      totalTokenCount?: number;
-      cachedContentTokenCount?: number;
-    };
+  candidates: Array<{ content: { parts: Array<{ text?: string }> }; finishReason?: string }>;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
+    cachedContentTokenCount?: number;
   };
 }
 
-function fakeResponse(usageMetadata: FakeGeminiResponse['response']['usageMetadata']): FakeGeminiResponse {
+function fakeResponse(usageMetadata: FakeGeminiResponse['usageMetadata']): FakeGeminiResponse {
   return {
-    response: {
-      candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
-      usageMetadata,
-    },
+    candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+    usageMetadata,
   };
 }
 
 function buildAdapter(responseToReturn: FakeGeminiResponse) {
   const adapter = new GoogleAdapter({ apiKey: 'AIzaTestKeyNotReal000000000000000' });
-  const fakeModel = {
-    generateContent: async () => responseToReturn,
+  // @google/genai surface: `client.models.generateContent()` — the response
+  // itself carries `candidates`/`usageMetadata` (no `.response` wrapper).
+  const fakeClient = {
+    models: {
+      generateContent: async () => responseToReturn,
+    },
   };
-  const fakeClient = { getGenerativeModel: () => fakeModel };
   (adapter as unknown as { client: unknown }).client = fakeClient;
   (adapter as unknown as { clientPool: unknown[] }).clientPool = [fakeClient];
   (adapter as unknown as { getRequestClient(): unknown }).getRequestClient = () => fakeClient;
@@ -114,13 +112,18 @@ describe('GoogleAdapter — prompt-cache observability (cachedContentTokenCount)
     expect(await cacheValue('miss')).toBe(missBefore);
   });
 
-  it('does not change the returned ChatResponse.usage shape (no cache fields leak into the fixed Usage type)', async () => {
+  it('keeps the totals and names the cached subset, so the cache read is priced at its own rate (R1-06)', async () => {
     const adapter = buildAdapter(
       fakeResponse({ promptTokenCount: 5000, candidatesTokenCount: 100, totalTokenCount: 5100, cachedContentTokenCount: 4096 })
     );
 
     const result = await adapter.chatCompletion(baseRequest());
 
-    expect(result.usage).toEqual({ prompt_tokens: 5000, completion_tokens: 100, total_tokens: 5100 });
+    expect(result.usage).toEqual({
+      prompt_tokens: 5000,
+      completion_tokens: 100,
+      total_tokens: 5100,
+      prompt_tokens_details: { cached_tokens: 4096 },
+    });
   });
 });

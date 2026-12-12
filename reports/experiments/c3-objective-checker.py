@@ -25,6 +25,22 @@ Extraction/check semantics mirror production
 (best-of-n-verifier.extractFinalAnswer + answer-check-resolver) exactly,
 copied from the frozen scripts this one supersedes for NEW data.
 
+CFM2-F08 (audit cfm-v2-20261022-c7b6a09 / v1 A10-010) — two semantic
+defects fixed versus the frozen scripts, which DIVERGED from the runtime
+contract in api/src/core/orchestration/verification/:
+  1. to_number() took the FIRST numeric token of the answer ("answer 2:
+     98.41" graded on 2) while the runtime parseLocaleNumber takes the
+     LAST token, locale-aware. Now aligned: last token, same separator
+     disambiguation rules as locale-number.ts.
+  2. The no-FINAL regex fallback searched the full text unguarded, so a
+     negated mention ("this is NOT O(log n)") matched the O(log n) spec
+     pattern — a false pass. Now a match only counts when it is not
+     preceded by a negation, in both the answer and the full-text
+     fallback.
+The frozen scripts stay untouched by design (published artifacts); scores
+they produced must be re-derived under this checker before comparison with
+new-campaign numbers (v1 measured 3/361 flips under checker variants).
+
 Arm grouping: single-model rows are keyed by `model`; collective rows by
 `strategy` alone — this merges distinct execution_modes that share a
 strategy name (e.g. a dynamic `collective:consensus` and a forced-pool
@@ -63,19 +79,69 @@ def extract_final(text):
     if finals:
         raw = finals[-1].group(1).strip()
         return raw if raw else None
-    nums = re.findall(r'-?\d[\d,]*(?:\.\d+)?', text)
-    return nums[-1].replace(',', '') if nums else None
+    # Raw last token, NO comma surgery here: to_number() does the locale-aware
+    # normalization (CFM2-F08), and stripping commas first would corrupt
+    # comma-decimals ("98,41" -> "9841") before that disambiguation runs.
+    nums = re.findall(r'-?\d[\d.,]*\d|-?\d', text)
+    return nums[-1] if nums else None
+
+
+# Numeric token + locale-aware normalization, mirroring the RUNTIME contract
+# (api/src/core/orchestration/verification/locale-number.ts) — the harness
+# used to take the FIRST token with a naive comma-strip, grading
+# "answer 2: 98.41" on 2 and "1.234,56" on 1.23456 (CFM2-F08 / v1 A10-010).
+NUMERIC_TOKEN_RE = re.compile(r'-?\d(?:[\d.,]*\d)?')
+
+
+def _normalize_token(t):
+    sign = ''
+    if t.startswith('-'):
+        sign, t = '-', t[1:]
+    last_dot, last_comma = t.rfind('.'), t.rfind(',')
+    if last_dot >= 0 and last_comma >= 0:
+        dec = max(last_dot, last_comma)
+        int_part = t[:dec].replace('.', '').replace(',', '')
+        return sign + int_part + '.' + t[dec + 1:]
+    if last_comma >= 0:
+        if t.count(',') == 1 and len(t) - last_comma - 1 != 3:
+            return sign + t.replace(',', '.')  # comma-decimal ("98,41")
+        return sign + t.replace(',', '')  # thousands (incl. ambiguous "1,234")
+    if last_dot >= 0 and t.find('.') != last_dot:
+        return sign + t.replace('.', '')  # European thousands ("1.234.567")
+    return sign + t
 
 
 def to_number(answer):
-    m = re.search(r'-?\d+(?:\.\d+)?', answer.replace(',', ''))
-    return float(m.group(0)) if m else None
+    if not answer:
+        return None
+    tokens = NUMERIC_TOKEN_RE.findall(answer)
+    if not tokens:
+        return None
+    try:
+        return float(_normalize_token(tokens[-1]))
+    except ValueError:
+        return None
+
+
+# A regex spec must not pass on a NEGATED mention. "this is not O(log n)"
+# contains a literal match of the task-120 pattern; an unguarded search
+# turns the negation into a false pass (CFM2-F08 / v1 A10-010). A match only
+# counts when the text immediately before it is not a negation cue.
+_NEGATION_BEFORE = re.compile(r"\b(?:not|no|never|neither|nor|isn't|is not)\s*$", re.IGNORECASE)
+
+
+def _match_not_negated(pattern, flags, text):
+    for m in re.finditer(pattern, text, flags):
+        prefix = text[max(0, m.start() - 24):m.start()]
+        if not _NEGATION_BEFORE.search(prefix):
+            return True
+    return False
 
 
 def check(task, answer, full_text, has_final):
     kind, a, b = SPECS_ALL[task]
     if kind == 'numeric_equals':
-        n = to_number(answer) if answer else None
+        n = to_number(answer)
         return n is not None and abs(n - a) <= b
     if kind == 'string_equals':
         if not answer:
@@ -84,9 +150,9 @@ def check(task, answer, full_text, has_final):
         return first.lower() == a.lower()
     if kind == 'regex':
         flags = re.IGNORECASE if b == 'i' else 0
-        if answer and re.search(a, answer, flags):
+        if answer and _match_not_negated(a, flags, answer):
             return True
-        return bool(not has_final and re.search(a, full_text, flags))
+        return bool(not has_final and _match_not_negated(a, flags, full_text))
     return False
 
 

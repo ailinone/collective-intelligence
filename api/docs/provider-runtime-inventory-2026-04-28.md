@@ -164,7 +164,7 @@ Providers present in the prior 2026-04-28 snapshot that vanished from this fresh
 | `xai`    | 14 | 0 | Credential rejected by `xai-native-model-fetcher`; investigate via Phase 2 diagnosis |
 | `bytez`  |  4 | 0 | `BytezNativeModelFetcher` regression; Phase 4d's promotion did not survive the rebuild |
 | `ollama` |  4 | 0 | Local Ollama container not exposing `/api/tags`; expected for self-hosted |
-| `ai21`   |  2 | 0 | `apiKeyEnvVar=AI21_API_KEY` likely missing from `.env`; verify via `sublote-e1-runtime-wiring` |
+| `ai21`   |  2 | 0 | `apiKeyEnvVar=AI21_API_KEY` likely missing from `.env`; verify via `e1-runtime-wiring` |
 
 These four enter the Phase 2 follow-up queue. They are NOT drop candidates yet — operator must rotate credentials and rebuild before Phase 9 can cite endpoint-or-credential evidence.
 

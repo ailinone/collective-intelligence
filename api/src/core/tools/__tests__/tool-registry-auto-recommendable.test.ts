@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * tool-registry-auto-recommendable.test.ts — LOTE AO (2026-09-05)
+ * tool-registry-auto-recommendable.test.ts — 2026-09-05
  *
  * `recommended_tools` used to be bounded by `TRIAGE_RECOMMENDABLE_TOOLS`, a
  * hardcoded set of three literal names sitting on top of a registry that is

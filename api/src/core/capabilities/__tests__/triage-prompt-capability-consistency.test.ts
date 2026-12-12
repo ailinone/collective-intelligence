@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * triage-prompt-capability-consistency.test.ts — LOTE AO (2026-09-05)
+ * triage-prompt-capability-consistency.test.ts (2026-09-05)
  *
  * The triage prompt tells the LLM "Capabilities must come from the catalog
  * provided" and then, further down, REQUIRES specific capability names in its
@@ -102,7 +102,7 @@ const NON_CAPABILITY_TOKENS: ReadonlySet<string> = new Set([
   'requires_continuation',
   'task_context',
   'generation_prompt',
-  // LOTE AS (2026-09-06): structured video-generation attribute field names
+  // Structured video-generation attribute field names (2026-09-06):
   // (duration/resolution carry no underscore so they don't match SNAKE_CASE).
   'aspect_ratio',
   'audio_requested',
@@ -167,7 +167,7 @@ describe('triage prompt — injected catalog vs demanded capabilities', () => {
 
 describe('triage prompt — audio input (STT) routing', () => {
   /**
-   * Pre-LOTE-AO, none of `speech_to_text`, `transcription`, `listen` or
+   * Before the 2026-09-05 unification, none of `speech_to_text`, `transcription`, `listen` or
    * `audio_input` appeared anywhere in the ~151-line prompt, even though
    * `audio-orchestration-service.ts` has a full STT/translation path keyed
    * on exactly those tags. Every audio request could only be described with

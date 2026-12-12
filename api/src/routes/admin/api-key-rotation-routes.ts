@@ -20,7 +20,7 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { ApiKeyRotationService } from '@/services/api-key-rotation';
+import { ApiKeyRotationService, ApiKeyRotationConflictError } from '@/services/api-key-rotation';
 import { prisma } from '@/database/client';
 import { logger } from '@/utils/logger';
 import { authenticate, requireRole, isPlatformAdminRequest } from '@/middleware/auth-middleware';
@@ -28,6 +28,8 @@ import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { requirePermission } from '@/middleware/require-permission-middleware';
+import { getUserRoles, roleSetRank } from '@/services/rbac-service';
+import { recordSecurityEvent } from '@/services/security-audit-service';
 
 // ============================================
 // Types
@@ -39,6 +41,7 @@ interface RotateKeyParams {
 
 interface RotateKeyBody {
   gracePeriodDays?: number;
+  revokeImmediately?: boolean;
   reason?: string;
 }
 
@@ -101,10 +104,14 @@ export async function registerApiKeyRotationRoutes(server: FastifyInstance): Pro
           properties: {
             gracePeriodDays: {
               type: 'number',
-              minimum: 1,
+              minimum: 0,
               maximum: 30,
-              default: 7,
-              description: 'Days before old key expires',
+              description:
+                "Days before the old key expires (default: the key's own grace period; 0 revokes it at once)",
+            },
+            revokeImmediately: {
+              type: 'boolean',
+              description: 'Revoke the old key at once (use after a leak)',
             },
             reason: {
               type: 'string',
@@ -149,7 +156,7 @@ export async function registerApiKeyRotationRoutes(server: FastifyInstance): Pro
     async (request, reply) => {
       try {
         const { keyId } = request.params;
-        const { gracePeriodDays, reason } = request.body;
+        const { gracePeriodDays, revokeImmediately, reason } = request.body ?? {};
 
         // Extract userId from authenticated user
         const extendedRequest = request as ExtendedFastifyRequest;
@@ -165,7 +172,7 @@ export async function registerApiKeyRotationRoutes(server: FastifyInstance): Pro
         if (!isPlatformAdminRequest(request)) {
           const target = await prisma.apiKey.findUnique({
             where: { id: keyId },
-            select: { organizationId: true },
+            select: { organizationId: true, userId: true },
           });
           if (!target || target.organizationId !== extendedRequest.organizationId) {
             return reply.status(404).send({
@@ -174,11 +181,39 @@ export async function registerApiKeyRotationRoutes(server: FastifyInstance): Pro
               message: 'API key not found',
             });
           }
+
+          // SECURITY (privilege escalation): the new key acts with its OWNER's current roles and
+          // the plaintext is returned to the caller, so rotating someone else's key is acting as
+          // them. Only the owner, or a member whose authoritative rank is at least the owner's,
+          // may do it (same rule as removing or re-roling a member).
+          if (target.userId !== performedBy) {
+            const organizationId = target.organizationId;
+            const [actorRoles, ownerRoles] = await Promise.all([
+              performedBy ? getUserRoles(performedBy, organizationId) : Promise.resolve([]),
+              getUserRoles(target.userId, organizationId),
+            ]);
+            if (roleSetRank(ownerRoles) > roleSetRank(actorRoles)) {
+              await recordSecurityEvent({
+                eventType: 'api_key.rotation.denied_rank',
+                severity: 'warning',
+                message: 'API key rotation refused: the key owner outranks the caller',
+                userId: performedBy,
+                organizationId,
+                metadata: { apiKeyId: keyId, keyOwnerId: target.userId },
+              });
+              return reply.status(403).send({
+                success: false,
+                error: 'FORBIDDEN',
+                message: 'Cannot rotate an API key owned by a member who outranks you',
+              });
+            }
+          }
         }
 
         const result = await ApiKeyRotationService.rotateApiKey({
           keyId,
           gracePeriodDays,
+          revokeImmediately,
           reason,
           performedBy,
         });
@@ -187,7 +222,8 @@ export async function registerApiKeyRotationRoutes(server: FastifyInstance): Pro
           {
             apiKeyId: keyId,
             performedBy,
-            gracePeriodDays: gracePeriodDays || 7,
+            gracePeriodDays: result.oldKey.gracePeriodDays,
+            expiresAt: result.oldKey.expiresAt,
           },
           'API key rotated via admin endpoint'
         );
@@ -212,6 +248,13 @@ export async function registerApiKeyRotationRoutes(server: FastifyInstance): Pro
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : 'API key rotation failed';
         logger.error({ error: errorMessage, params: request.params }, 'Failed to rotate API key');
+        if (error instanceof ApiKeyRotationConflictError) {
+          return reply.status(409).send({
+            success: false,
+            error: 'API_KEY_ROTATION_CONFLICT',
+            message: errorMessage,
+          });
+        }
         return reply.status(400).send({
           success: false,
           error: 'API_KEY_ROTATION_FAILED',

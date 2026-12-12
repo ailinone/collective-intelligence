@@ -19,11 +19,36 @@ import { computeModelUid } from '@/database/model-uid';
 
 const DEFAULT_OWNER_EMAIL = 'founder@ailin.dev';
 const DEFAULT_OWNER_NAME = 'Ailin Founder';
-const DEFAULT_OWNER_PASSWORD = 'ChangeMeNow!123';
+const MIN_SEED_OWNER_PASSWORD_LENGTH = 12;
+
+/**
+ * The seeded owner's password must come from SEED_OWNER_PASSWORD; there is no
+ * default. The seed refuses to run with NODE_ENV=production unless
+ * SEED_ALLOW_PRODUCTION=true.
+ */
+export function resolveSeedOwnerPassword(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.NODE_ENV === 'production' && env.SEED_ALLOW_PRODUCTION !== 'true') {
+    throw new Error(
+      'Refusing to seed with NODE_ENV=production. Set SEED_ALLOW_PRODUCTION=true only if this is intended.'
+    );
+  }
+  const password = env.SEED_OWNER_PASSWORD;
+  if (!password || password.trim().length === 0) {
+    throw new Error('SEED_OWNER_PASSWORD is required to seed the owner account (no default).');
+  }
+  if (password.length < MIN_SEED_OWNER_PASSWORD_LENGTH) {
+    throw new Error(
+      `SEED_OWNER_PASSWORD must be at least ${MIN_SEED_OWNER_PASSWORD_LENGTH} characters.`
+    );
+  }
+  return password;
+}
 
 const SEEDED_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000001';
 
 export async function seedDatabase(): Promise<void> {
+  const ownerPasswordPlain = resolveSeedOwnerPassword();
+
   // Prisma 7 requires adapter for database connection
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   const adapter = new PrismaPg(pool);
@@ -54,28 +79,17 @@ export async function seedDatabase(): Promise<void> {
       throw new Error('Owner role not found. Ensure default RBAC roles are created.');
     }
 
-    const ownerPasswordPlain =
-      process.env.SEED_OWNER_PASSWORD && process.env.SEED_OWNER_PASSWORD.trim().length > 0
-        ? process.env.SEED_OWNER_PASSWORD
-        : DEFAULT_OWNER_PASSWORD;
-
-    if (!process.env.SEED_OWNER_PASSWORD) {
-      logger.warn(
-        { defaultPassword: DEFAULT_OWNER_PASSWORD },
-        'SEED_OWNER_PASSWORD not provided. Using default password for seeded owner user. Update immediately in production environments.'
-      );
-    }
-
     const passwordHash = await bcrypt.hash(ownerPasswordPlain, 12);
 
     const ownerUser = await prisma.user.upsert({
       where: { email: DEFAULT_OWNER_EMAIL },
+      // The password is set only when the account is created: re-seeding must
+      // never revert a password that was changed afterwards.
       update: {
         name: DEFAULT_OWNER_NAME,
         organizationId: organization.id,
         role: ownerRole.name,
         status: 'active',
-        passwordHash,
       },
       create: {
         email: DEFAULT_OWNER_EMAIL,

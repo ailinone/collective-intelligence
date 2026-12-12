@@ -8,16 +8,14 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Input Sanitizers (v5.0)
+ * Field-level input sanitizers.
  *
- * Enterprise-grade input sanitization to prevent OWASP Top 10:
- * - A03:2021 – Injection (SQL, NoSQL, Command, LDAP)
- * - A01:2021 – Broken Access Control
- * - XSS attacks
- * - Path traversal
- * - Prototype pollution
- *
- * All sanitizers are defense-in-depth (used WITH schema validation, not instead)
+ * These REWRITE the value they are given, so call them only on a specific field
+ * that is rendered or stored in a context that needs it (e.g. `sanitizeHTML` on
+ * a display name). Never apply them to a whole request body: prompts, code,
+ * tool schemas and base64 media must reach the handlers unchanged. They are
+ * not an injection defense — SQL is parameterized and shell/URL inputs are
+ * validated where they are used (egress/safe-fetch for URLs).
  */
 
 import { logger } from './logger.js';
@@ -124,72 +122,6 @@ export function stripHTML(input: string): string {
 }
 
 // ============================================
-// 2. SQL Injection Prevention
-// ============================================
-
-const SQL_KEYWORDS =
-  /(\b(SELECT|INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|EXEC|EXECUTE|UNION|OR|AND)\b)/gi;
-const SQL_DANGEROUS_CHARS = /['";\\#-]/g;
-
-/**
- * Sanitize input to prevent SQL injection
- *
- * NOTE: Prisma uses parameterized queries (safe by default)
- * This is an EXTRA layer of defense for raw queries
- */
-export function sanitizeSQL(input: string): string {
-  if (typeof input !== 'string') return String(input);
-
-  // 1. Escape dangerous characters
-  let sanitized = input.replace(SQL_DANGEROUS_CHARS, '');
-
-  // 2. Log suspicious patterns (don't remove - might be legitimate)
-  if (SQL_KEYWORDS.test(input)) {
-    logger.warn(
-      {
-        input: input.substring(0, 100),
-        pattern: 'SQL_KEYWORDS',
-      },
-      'Suspicious SQL pattern detected in input'
-    );
-  }
-
-  return sanitized;
-}
-
-// ============================================
-// 3. Command Injection Prevention
-// ============================================
-
-const COMMAND_DANGEROUS_CHARS = /[;&|`$(){}[\]<>]/g;
-const SHELL_METACHARACTERS = /[\n\r\t]/g;
-
-/**
- * Sanitize input to prevent command injection
- *
- * Removes shell metacharacters and dangerous operators
- */
-export function sanitizeCommand(input: string): string {
-  if (typeof input !== 'string') return String(input);
-
-  // Remove shell metacharacters
-  let sanitized = input.replace(COMMAND_DANGEROUS_CHARS, '');
-  sanitized = sanitized.replace(SHELL_METACHARACTERS, '');
-
-  return sanitized;
-}
-
-/**
- * Validate command argument against whitelist
- */
-export function validateCommandArg(
-  input: string,
-  allowedChars: RegExp = /^[a-zA-Z0-9\-_.]+$/
-): boolean {
-  return allowedChars.test(input);
-}
-
-// ============================================
 // 4. Path Traversal Prevention
 // ============================================
 
@@ -239,45 +171,6 @@ export function validatePathWithinBase(path: string, baseDir: string): boolean {
   // Check it doesn't escape base directory
   const normalized = fullPath.replace(/\/+/g, '/');
   return normalized.startsWith(baseDir);
-}
-
-// ============================================
-// 5. Prototype Pollution Prevention
-// ============================================
-
-const DANGEROUS_KEYS = ['__proto__', 'constructor', 'prototype'];
-
-/**
- * Remove dangerous keys that could cause prototype pollution
- */
-export function sanitizeObject(obj: unknown, maxDepth: number = 10): unknown {
-  if (maxDepth <= 0) {
-    logger.warn('Max object depth reached, truncating');
-    return {};
-  }
-
-  if (obj === null || typeof obj !== 'object') {
-    return obj;
-  }
-
-  if (Array.isArray(obj)) {
-    return obj.map((item) => sanitizeObject(item, maxDepth - 1));
-  }
-
-  const sanitized: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(obj)) {
-    // Skip dangerous keys
-    if (DANGEROUS_KEYS.includes(key.toLowerCase())) {
-      logger.warn({ key }, 'Dangerous key removed (prototype pollution prevention)');
-      continue;
-    }
-
-    // Recursively sanitize nested objects
-    sanitized[key] = typeof value === 'object' ? sanitizeObject(value, maxDepth - 1) : value;
-  }
-
-  return sanitized;
 }
 
 // ============================================
@@ -383,97 +276,6 @@ export function sanitizeEmail(email: string): string {
 }
 
 // ============================================
-// 9. URL Sanitization
-// ============================================
-
-/**
- * Sanitize and validate URL to prevent SSRF
- */
-export function sanitizeURL(
-  url: string,
-  options?: {
-    allowedProtocols?: string[];
-    blockPrivateIPs?: boolean;
-    blockLocalhost?: boolean;
-    domainWhitelist?: string[];
-  }
-): string {
-  if (typeof url !== 'string') throw new Error('URL must be a string');
-
-  const opts = {
-    allowedProtocols: options?.allowedProtocols || ['http', 'https'],
-    blockPrivateIPs: options?.blockPrivateIPs ?? true,
-    blockLocalhost: options?.blockLocalhost ?? true,
-    domainWhitelist: options?.domainWhitelist || [],
-  };
-
-  // 1. Trim
-  const sanitized = url.trim();
-
-  // 2. Max length
-  if (sanitized.length > 2048) {
-    throw new Error('URL too long (max 2048 chars)');
-  }
-
-  // 3. Parse URL
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(sanitized);
-  } catch {
-    throw new Error('Invalid URL format');
-  }
-
-  // 4. Validate protocol
-  if (!opts.allowedProtocols.includes(parsedUrl.protocol.replace(':', ''))) {
-    throw new Error(`Protocol not allowed: ${parsedUrl.protocol}`);
-  }
-
-  // 5. Block localhost (SSRF prevention)
-  if (opts.blockLocalhost) {
-    const hostname = parsedUrl.hostname.toLowerCase();
-    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
-      throw new Error('Localhost URLs not allowed (SSRF prevention)');
-    }
-  }
-
-  // 6. Block private IPs (SSRF prevention)
-  if (opts.blockPrivateIPs) {
-    if (isPrivateIP(parsedUrl.hostname)) {
-      throw new Error('Private IP addresses not allowed (SSRF prevention)');
-    }
-  }
-
-  // 7. Domain whitelist
-  if (opts.domainWhitelist.length > 0) {
-    const hostname = parsedUrl.hostname.toLowerCase();
-    const isAllowed = opts.domainWhitelist.some(
-      (domain) => hostname === domain || hostname.endsWith(`.${domain}`)
-    );
-
-    if (!isAllowed) {
-      throw new Error(`Domain not in whitelist: ${hostname}`);
-    }
-  }
-
-  return parsedUrl.href;
-}
-
-/**
- * Check if hostname is a private IP
- */
-function isPrivateIP(hostname: string): boolean {
-  // IPv4 private ranges
-  const privateRanges = [
-    /^10\./, // 10.0.0.0/8
-    /^172\.(1[6-9]|2[0-9]|3[01])\./, // 172.16.0.0/12
-    /^192\.168\./, // 192.168.0.0/16
-    /^169\.254\./, // 169.254.0.0/16 (link-local)
-  ];
-
-  return privateRanges.some((range) => range.test(hostname));
-}
-
-// ============================================
 // 10. Phone Number Sanitization
 // ============================================
 
@@ -501,7 +303,6 @@ export function sanitizePhoneNumber(phone: string): string {
 
 export interface SanitizeOptions {
   stripHTML?: boolean;
-  escapeSQL?: boolean;
   normalizeUnicode?: boolean;
   normalizeWhitespace?: boolean;
   maxLength?: number;
@@ -543,11 +344,6 @@ export function sanitizeInput(input: string, options: SanitizeOptions = {}): str
     sanitized = stripHTML(sanitized);
   }
 
-  // SQL escaping
-  if (options.escapeSQL) {
-    sanitized = sanitizeSQL(sanitized);
-  }
-
   // Allowed chars validation
   if (options.allowedChars && !options.allowedChars.test(sanitized)) {
     throw new Error('Input contains disallowed characters');
@@ -555,79 +351,3 @@ export function sanitizeInput(input: string, options: SanitizeOptions = {}): str
 
   return sanitized;
 }
-
-/**
- * Maximum depth for sanitization to prevent stack overflow
- * OWASP recommends limiting nested structures to prevent DoS attacks
- */
-const MAX_SANITIZATION_DEPTH = 50;
-
-/**
- * Sanitize entire request body with depth limit to prevent stack overflow
- */
-export function sanitizeRequestBody(body: unknown, options: SanitizeOptions = {}): unknown {
-  if (body === null || body === undefined) return body;
-
-  // Prevent prototype pollution
-  const sanitizedObj = sanitizeObject(body);
-
-  // Recursively sanitize string values with depth limit
-  return deepSanitize(sanitizedObj, options, 0);
-}
-
-/**
- * Recursively sanitize values with depth limit to prevent stack overflow
- *
- * @param obj - Object to sanitize
- * @param options - Sanitization options
- * @param depth - Current recursion depth (internal use)
- * @returns Sanitized object
- */
-function deepSanitize(obj: unknown, options: SanitizeOptions, depth: number = 0): unknown {
-  // Prevent stack overflow from deeply nested structures
-  if (depth > MAX_SANITIZATION_DEPTH) {
-    throw new Error(
-      `Maximum sanitization depth exceeded (${MAX_SANITIZATION_DEPTH}). This may indicate a malicious payload.`
-    );
-  }
-
-  if (obj === null || obj === undefined) return obj;
-
-  if (typeof obj === 'string') {
-    return sanitizeInput(obj, options);
-  }
-
-  if (Array.isArray(obj)) {
-    return obj.map((item) => deepSanitize(item, options, depth + 1));
-  }
-
-  if (typeof obj === 'object' && obj !== null) {
-    const sanitized: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(obj)) {
-      sanitized[key] = deepSanitize(value, options, depth + 1);
-    }
-    return sanitized;
-  }
-
-  return obj;
-}
-
-// ============================================
-// Exports
-// ============================================
-
-export const Sanitizers = {
-  html: sanitizeHTML,
-  stripHTML,
-  sql: sanitizeSQL,
-  command: sanitizeCommand,
-  filePath: sanitizeFilePath,
-  object: sanitizeObject,
-  unicode: normalizeUnicode,
-  whitespace: normalizeWhitespace,
-  email: sanitizeEmail,
-  url: sanitizeURL,
-  phoneNumber: sanitizePhoneNumber,
-  generic: sanitizeInput,
-  requestBody: sanitizeRequestBody,
-};

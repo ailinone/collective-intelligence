@@ -73,6 +73,7 @@ import type {
 } from '@/types/model-client';
 import { narrowAs } from '@/utils/type-guards';
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
 
 export interface RunwayMLAdapterConfig extends BaseProviderConfig {
   baseUrl?: string;
@@ -214,6 +215,7 @@ export class RunwayMLAdapter extends ProviderAdapter {
     if (!created?.id) {
       throw new Error('runwayml: /v1/image_to_video returned no task id');
     }
+    markPaidSubmitAccepted();
 
     const terminal = await this.pollTask(created.id);
     if (terminal.status !== 'SUCCEEDED') {

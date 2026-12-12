@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * RerankOrchestrationService — LOTE AP.
+ * RerankOrchestrationService — real reranking capability.
  *
  * Pins the behaviour that makes `reranking` a real capability rather than a
  * catalog flag:
@@ -118,7 +118,7 @@ describe('RerankOrchestrationService', () => {
         status: 'active',
       });
       // `searchModels` silently caps at 100 rows ordered by created_at DESC —
-      // the LOTE AN failure mode. It must never be the rerank pool.
+      // a known failure mode. It must never be the rerank pool.
       expect(searchModels).not.toHaveBeenCalled();
     });
 

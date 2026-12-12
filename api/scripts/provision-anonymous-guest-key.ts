@@ -27,10 +27,12 @@
  * checked INDEPENDENTLY of each other so a partial-failure re-run can't mint
  * a second orphaned Organization.
  *
- * Usage: DATABASE_URL=... npx tsx scripts/provision-anonymous-guest-key.ts
+ * Usage: DATABASE_URL=... PROVISION_RECIPIENT_PUBLIC_KEY_B64=... npx tsx scripts/provision-anonymous-guest-key.ts
  *
- * Prints the plaintext key ONCE — store it as the `ANONYMOUS_GUEST_API_KEY`
- * GitHub Actions secret in the `chat` repo. Prints the row id — set that as
+ * Prints the key ONCE, sealed to the operator's RSA public key
+ * (PROVISION_RECIPIENT_PUBLIC_KEY_B64, base64 PEM; required) — decrypt it
+ * locally and store it as the `ANONYMOUS_GUEST_API_KEY` GitHub Actions secret
+ * in the `chat` repo. Prints the row id — set that as
  * `ANONYMOUS_GUEST_API_KEY_ID` in ci's own production compose/env (see
  * docs/anonymous-chat-guest-key-setup.md).
  *
@@ -45,6 +47,7 @@ import bcrypt from 'bcrypt';
 import type { Prisma } from '@/generated/prisma/index.js';
 import { prisma } from '../src/database/client';
 import { API_KEY_PREFIX } from '../src/utils/api-key-format';
+import { loadOperatorPublicKey, sealForOperator } from './lib/provisioning-secrets';
 
 type Tx = Prisma.TransactionClient;
 
@@ -99,6 +102,7 @@ async function ensureOrgAndUser(tx: Tx): Promise<{ organizationId: string; userI
 }
 
 async function provision(tx: Tx): Promise<void> {
+  const operatorKey = loadOperatorPublicKey(process.env);
   // FIRST statement in the transaction, before any read/write below — see
   // file header for why this must be pg_advisory_xact_lock (transaction-
   // scoped) rather than a session-scoped lock acquired outside $transaction.
@@ -151,7 +155,8 @@ async function provision(tx: Tx): Promise<void> {
   console.log(`     user_id            = ${userId}`);
   console.log('');
   console.log('     Set in ci prod env  : ANONYMOUS_GUEST_API_KEY_ID=' + apiKey.id);
-  console.log('     Set as chat GH secret: ANONYMOUS_GUEST_API_KEY=' + plaintext);
+  console.log('     Sealed ANONYMOUS_GUEST_API_KEY (decrypt locally, then store as chat GH secret):');
+  console.log('     ' + sealForOperator(operatorKey, plaintext));
   console.log('');
   console.log('     ipWhitelist is EMPTY (unrestricted) — tighten it once the real');
   console.log('     egress IP is confirmed from a live request (see runbook step 2).');

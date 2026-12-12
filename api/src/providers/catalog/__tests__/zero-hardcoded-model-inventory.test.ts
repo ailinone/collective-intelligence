@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Zero-hardcoded model-inventory guard (2026-09-03, LOTE AI convergence).
+ * Zero-hardcoded model-inventory guard (2026-09-03 convergence).
  *
  * Mission contract (SOTA §4/§5): a production model must NOT exist in the
  * `ci` model inventory merely because its identifier was typed into source
@@ -84,8 +84,8 @@ const SRC_ROOT = join(__dirname, '..', '..', '..');
  *     contract (see `pinnedFallback-by-design` bucket). "By design" now
  *     means route-absence was PROVEN, not merely undocumented: v0, voyage,
  *     bfl and inworld each 404 on `/v1/models` while their host answers
- *     other paths. runwayml and topaz additionally RECONFIRMED (LOTE AR,
- *     2026-09-06) with a real, valid credential — both still 404 their
+ *     other paths. runwayml and topaz additionally RECONFIRMED
+ *     (2026-09-06) with a real, valid credential — both still 404 their
  *     candidate discovery path identically to a same-host control path even
  *     WITH a working key, sanity-checked against each adapter's own known-
  *     real endpoint — so this is now a proven terminal state, not merely
@@ -93,13 +93,13 @@ const SRC_ROOT = join(__dirname, '..', '..', '..');
  *   - debt rows (upstream surface exists, parser pending): inflection →
  *     write the parser, drop the pin, move the registry entry to
  *     compliant-dynamic-discovery. (relace closed this exact path 2026-09-09,
- *     see the LOTE AT note below.)
+ *     see the 2026-09-09 note below.)
  *   - deployment-scoped / seed rows: aws-bedrock (bootstrap pins ahead of
  *     first authenticated deployment discovery), azure-openai, databricks,
  *     replicate, qianfan, voyage → replaced by authenticated discovery /
  *     on-demand validation when credentials or endpoints permit.
  *
- * 2026-09-04 (LOTE AK) — allowlist SHRANK by 4. perplexity, writer,
+ * 2026-09-04 — allowlist SHRANK by 4. perplexity, writer,
  * atlascloud and avian were removed because a discriminated live probe
  * (`/v1/models` vs a nonsense control path on the same host, so an
  * auth-first middleware cannot masquerade as a live route) proved each
@@ -107,13 +107,13 @@ const SRC_ROOT = join(__dirname, '..', '..', '..');
  * pinnedFallback and moved to `compliant-dynamic-discovery`. The ratchet
  * direction is intact: this set may only shrink.
  *
- * 2026-09-05 (LOTE AL) — allowlist SHRANK by 1. qianfan removed: official
+ * 2026-09-05 — allowlist SHRANK by 1. qianfan removed: official
  * docs (cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y) confirm GET /v2/models
  * returns a standard {data:[{id,context_length,...}]} body, already covered
  * by the hub parser. The catalog row dropped pinnedFallback and moved to
  * `compliant-dynamic-discovery`.
  *
- * 2026-09-05 (LOTE AN, GAP-AK-6) — allowlist SHRANK by 2, the last two
+ * 2026-09-05 (GAP-AK-6) — allowlist SHRANK by 2, the last two
  * "deployment-scoped / seed" rows whose enumeration route was documented and
  * credentialed but simply never called:
  *   - databricks: `DatabricksModelFetcher` now enumerates
@@ -131,7 +131,7 @@ const SRC_ROOT = join(__dirname, '..', '..', '..');
  * exist in this environment. Both are mock-tested against structurally
  * faithful fixtures of the documented responses — see GAP-AK-6.
  *
- * 2026-09-06 (LOTE AR) — allowlist SHRANK by 1. vivgrid removed: an
+ * 2026-09-06 — allowlist SHRANK by 1. vivgrid removed: an
  * authenticated probe with a real key found GET /v1/models -> 200, a
  * genuine OpenAI-shaped model list (previously the global 401 auth gate
  * made route existence unprovable either way). The catalog row dropped
@@ -141,7 +141,7 @@ const SRC_ROOT = join(__dirname, '..', '..', '..');
  * this session reconfirmed the route works exactly as already documented,
  * which does not change the curation rationale).
  *
- * 2026-09-09 (LOTE AT, GAP-AK-6 closure) — allowlist SHRANK by 1. relace
+ * 2026-09-09 (GAP-AK-6 closure) — allowlist SHRANK by 1. relace
  * removed: the official OpenAPI spec (docs.relace.ai/api-reference/
  * openapi.json) documents a real `GET /models` on models.relace.ai
  * ("the catalog for open-weight models hosted by Relace"), Bearer-authed,
@@ -310,7 +310,7 @@ describe('zero-hardcode guard: pinnedFallback closure', () => {
       // execution-only pins awaiting runtime materialization (voyage,
       // replicate, azure-openai, databricks, qianfan) — tracked debt, not
       // silent hardcode. writer/atlascloud/avian left this bucket on
-      // 2026-09-04 (LOTE AK) when their listing endpoints were proven live.
+      // 2026-09-04 when their listing endpoints were proven live.
       ...DISCOVERY_COMPLIANCE_REGISTRY['non-compliant-runtime-not-materialized'],
     ]);
     const unclassified = pinnedProviders.filter((id) => !registryClassified.has(id));

@@ -223,7 +223,7 @@ describe('ProviderLLMJudgeClient', () => {
   });
 });
 
-describe('LOTE AZ — original-request reasoning-effort threading', () => {
+describe('original-request reasoning-effort threading', () => {
   it('forwards thinking_budget + reasoning_effort onto the judge ChatRequest when present', async () => {
     const adapter = {
       getName: () => 'mockprov',

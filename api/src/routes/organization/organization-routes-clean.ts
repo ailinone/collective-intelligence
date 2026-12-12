@@ -14,7 +14,13 @@
 
 import type { FastifyInstance } from 'fastify';
 import { container } from 'tsyringe';
-import { authenticate, requireRole, requirePlatformAdmin } from '@/middleware/auth-middleware';
+import {
+  authenticate,
+  requireRole,
+  requirePlatformAdmin,
+  isPlatformAdminRequest,
+} from '@/middleware/auth-middleware';
+import { recordSecurityEvent } from '@/services/security-audit-service';
 import { requirePermission } from '@/middleware/require-permission-middleware';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { TierLevel } from '@/domain/value-objects/organization-tier';
@@ -277,12 +283,34 @@ export async function organizationRoutesClean(server: FastifyInstance): Promise<
           currentUser.userId,
           currentUser.organizationId,
           name,
-          tier
+          tier,
+          // SECURITY: `tier` is a billing entitlement (rate limits, queue
+          // priority, features). Tenant admin/owner may edit the name, but only
+          // a PLATFORM admin may change the tier — decided here, from the
+          // validated request identity, and enforced in the handler.
+          isPlatformAdminRequest(request)
         );
 
         const result = await updateOrganizationHandler.execute(command);
 
         if (!result.success) {
+          if (result.errorCode === 'tier_change_forbidden') {
+            await recordSecurityEvent({
+              eventType: 'organization_tier_change_denied',
+              severity: 'warning',
+              message: 'Non-platform-admin attempted to change an organization tier.',
+              organizationId: currentUser.organizationId,
+              userId: currentUser.userId,
+              metadata: { route: request.url, requestedTier: tier },
+            });
+            return reply.status(403).send({
+              error: {
+                code: 'tier_change_requires_platform_admin',
+                message:
+                  'Changing an organization tier requires platform administrator privileges. Other organization fields can still be updated.',
+              },
+            });
+          }
           if (result.errorCode === 'forbidden') {
             return reply.status(403).send({ error: result.error });
           }
@@ -433,6 +461,13 @@ export async function organizationRoutesClean(server: FastifyInstance): Promise<
               message: { type: 'string' },
             },
           },
+          409: {
+            description: 'The member changed while it was being removed; reload and retry',
+            type: 'object',
+            properties: {
+              error: { type: 'string' },
+            },
+          },
         },
       },
     },
@@ -471,6 +506,9 @@ export async function organizationRoutesClean(server: FastifyInstance): Promise<
           }
           if (result.errorCode === 'invalid_payload') {
             return reply.status(400).send({ error: result.error });
+          }
+          if (result.errorCode === 'conflict') {
+            return reply.status(409).send({ error: result.error });
           }
           return reply.status(500).send({ error: result.error || 'Internal server error' });
         }

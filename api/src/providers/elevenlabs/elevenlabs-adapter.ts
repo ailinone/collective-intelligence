@@ -49,7 +49,7 @@ const MUSIC_MODEL_ID_PATTERN = /^music/i;
 const DEFAULT_MUSIC_MODEL_ID = 'music_v2';
 
 /**
- * Pinned fallback for ElevenLabs Music (LOTE AX, 2026-09-06).
+ * Pinned fallback for ElevenLabs Music (added 2026-09-06).
  *
  * Live-verified 2026-09-06 against `GET /v1/models` with a real
  * `<prefix>-elevenlabs-key`: the response lists only TTS/STS models

@@ -12,7 +12,7 @@
  * Validates tenant isolation across enterprise routes without mocks.
  */
 
-import { beforeAll, afterAll, describe, it, expect } from 'vitest';
+import { beforeAll, afterAll, describe, it, expect, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { createServer } from '@/server';
@@ -27,6 +27,30 @@ import { startTestEnvironment, stopTestEnvironment } from '../utils/test-environ
 import { config } from '@/config';
 import { syncDefaultRoles } from '@/services/rbac-sync-service';
 import { getHeaderString } from '@/utils/type-guards';
+
+// Quota CONFIGURATION (`POST /v1/enterprise/quotas`) is a platform-admin operation:
+// a tenant owner must not be able to raise or remove their own caps. The only
+// thing replaced here is WHICH organization counts as the platform organization
+// (a frozen config value read from PLATFORM_ORGANIZATION_ID), so the test
+// organization created below can be designated as it, and de-designated again
+// to prove the tenant-owner refusal. Everything else is the real config.
+const platformOrg = vi.hoisted(() => ({ id: null as string | null }));
+
+vi.mock('@/config', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/config')>();
+  return {
+    ...actual,
+    config: {
+      ...actual.config,
+      security: {
+        ...actual.config.security,
+        get platformOrganizationId() {
+          return platformOrg.id;
+        },
+      },
+    },
+  };
+});
 
 async function ensureRoleAssignment(userId: string, organizationId: string, roleName: string): Promise<void> {
   const role = await prisma.role.findUnique({ where: { name: roleName } });
@@ -170,6 +194,7 @@ describe('Multi-tenant Guard - Integration', () => {
 
     userId = user.id;
     organizationId = organization.id;
+    platformOrg.id = organization.id;
 
     await ensureRoleAssignment(userId, organizationId, 'owner');
 
@@ -265,7 +290,24 @@ describe('Multi-tenant Guard - Integration', () => {
     expect(auditLog?.organizationId).toBe(organizationId);
   });
 
-  it('allows tenant to configure and list quotas within the tenant context', async () => {
+  it('refuses quota configuration from a tenant owner who is NOT a platform admin', async () => {
+    const designated = platformOrg.id;
+    platformOrg.id = null; // no platform organization: fail closed, nobody may configure
+    try {
+      const response = await server.inject({
+        method: 'POST',
+        url: '/v1/enterprise/quotas',
+        headers: baseHeaders(),
+        payload: { limits: { period: 'month', maxRequests: 2_000_000_000 } },
+      });
+
+      expect(response.statusCode, response.body).toBe(403);
+    } finally {
+      platformOrg.id = designated;
+    }
+  });
+
+  it('allows a platform admin to configure and list quotas within the tenant context', async () => {
     const configureResponse = await server.inject({
       method: 'POST',
       url: '/v1/enterprise/quotas',

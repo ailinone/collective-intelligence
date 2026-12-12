@@ -83,6 +83,52 @@ function serializeErr(err: unknown) {
 /**
  * Create logger instance
  */
+const LEGACY_REDACTION_PATHS = [
+  'req.headers.authorization',
+  'req.headers["x-api-key"]',
+  'password',
+  'apiKey',
+  'secret',
+  'token',
+];
+
+// R1-39: the same credential fields at the top level and one or two levels down (a logged
+// `{ config: { apiKey } }` or `{ upstream: { headers: { authorization } } }` used to pass).
+const SENSITIVE_KEYS = [
+  'authorization',
+  'cookie',
+  'password',
+  'apiKey',
+  'api_key',
+  'secret',
+  'clientSecret',
+  'client_secret',
+  'token',
+  'accessToken',
+  'access_token',
+  'refreshToken',
+  'refresh_token',
+  'privateKey',
+  'private_key',
+  '"x-api-key"',
+];
+
+/** pino redaction paths; CONTENT_REDACTION_MODE=legacy restores the previous list. */
+export function logRedactionPaths(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (env.CONTENT_REDACTION_MODE?.trim().toLowerCase() === 'legacy') return [...LEGACY_REDACTION_PATHS];
+  const at = (key: string): string[] => {
+    const bare = key.startsWith('"') ? `[${key}]` : `.${key}`;
+    const top = key.startsWith('"') ? `[${key}]` : key;
+    return [top, `*${bare}`, `*.*${bare}`];
+  };
+  return [
+    'req.headers.authorization',
+    'req.headers["x-api-key"]',
+    'req.headers.cookie',
+    ...SENSITIVE_KEYS.flatMap(at),
+  ];
+}
+
 export const logger = pino({
   level: logLevel,
 
@@ -116,14 +162,7 @@ export const logger = pino({
 
   // Redact sensitive data
   redact: {
-    paths: [
-      'req.headers.authorization',
-      'req.headers["x-api-key"]',
-      'password',
-      'apiKey',
-      'secret',
-      'token',
-    ],
+    paths: logRedactionPaths(),
     censor: '[REDACTED]',
   },
 

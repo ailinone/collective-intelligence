@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Sandbox policy — fail-closed invariants (ADR-024, LOTE AQ, 2026-09-05).
+ * Sandbox policy — fail-closed invariants (ADR-024, 2026-09-05).
  *
  * These pin the FIRST layer of defence: the decisions taken before any
  * container starts. They are unit tests by design — the container-level

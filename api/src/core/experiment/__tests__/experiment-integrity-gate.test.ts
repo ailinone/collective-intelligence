@@ -36,8 +36,14 @@
 import { describe, it, expect } from 'vitest';
 import { promises as fs } from 'fs';
 import path from 'path';
-import { applyPolicyGate, buildCanarySkipKey, getModeKey } from '../experiment-runner';
-import type { ModeConfig } from '../experiment-types';
+import {
+  applyPolicyGate,
+  buildAttemptRecordsFromSubcalls,
+  buildCanarySkipKey,
+  getModeKey,
+  mapOrchestrationRoleToPolicyRole,
+} from '../experiment-runner';
+import type { ExperimentExecutionResult, ModeConfig } from '../experiment-types';
 
 describe('applyPolicyGate', () => {
   it('passes through the original success/failureMode when there is no policy violation', () => {
@@ -66,20 +72,170 @@ describe('applyPolicyGate', () => {
   });
 });
 
-describe('policy gating is DISABLED in persistExecution (synthetic-attempt guardrail)', () => {
-  // The ExecutionRecord persistExecution feeds the integrity guard is
-  // synthetic: providerId:'unknown' + index-based roles. That made the
-  // guard fire false positives (degraded_answer_mode on every single-model
-  // row; index-labelled experts as "fallbacks") and, once applyPolicyGate
-  // was wired in, VOID every execution (an entire 6396-arm HumanEval run
-  // was lost this way). The root leak is fixed by the modality filter
-  // (PR #172), so gating on this low-fidelity signal must stay OFF until the
-  // guard gets real attempt records. This pins that: re-enabling gating
-  // (reintroducing `policyViolationDetected = true`) fails here on purpose.
-  it('persistExecution never sets policyViolationDetected = true', async () => {
+describe('policy gating is fidelity-gated in persistExecution (real-attempt gate)', () => {
+  // Historical context: the ExecutionRecord persistExecution once fed the
+  // integrity guard was synthetic (providerId:'unknown' + index-based
+  // roles), which made the guard fire false positives
+  // (degraded_answer_mode on every single-model row; index-labelled experts
+  // as "fallbacks") and, once applyPolicyGate was wired in, VOID every
+  // execution (an entire 6396-arm HumanEval run was lost this way). Gating
+  // is now enabled ONLY when attempts are built from real subcalls carrying
+  // the runtime provider (buildAttemptRecordsFromSubcalls → highFidelity);
+  // the synthetic fallback path stays observability-only. These pins hold
+  // that shape: the gate assignment must exist exactly once, guarded by the
+  // fidelity check, and the synthetic path must never set it true.
+  it('gates success ONLY on the high-fidelity (real-provider) attempt path', async () => {
     const src = await fs.readFile(path.resolve(__dirname, '../experiment-runner.ts'), 'utf8');
-    expect(src).toContain('const policyViolationDetected = false;');
+    const gateAssignments = src.match(/policyViolationDetected = !integrity\.valid;/g) ?? [];
+    expect(gateAssignments).toHaveLength(1);
+
+    const fidelityGuardIdx = src.indexOf('if (built.highFidelity)');
+    const gateIdx = src.indexOf('policyViolationDetected = !integrity.valid;');
+    expect(fidelityGuardIdx).toBeGreaterThan(-1);
+    expect(gateIdx).toBeGreaterThan(fidelityGuardIdx);
+
+    // The synthetic fallback record construction is retained (never gates):
+    expect(src).toContain("providerId: 'unknown'");
     expect(src).not.toMatch(/policyViolationDetected\s*=\s*true/);
+  });
+});
+
+describe('buildAttemptRecordsFromSubcalls', () => {
+  const base = {
+    experimentId: 'exp',
+    taskIndex: 0,
+    repetition: 1,
+    executionMode: 'single-model' as const,
+    strategy: 'single',
+    model: 'm',
+    taskType: 'reasoning',
+    complexity: 'high',
+    domain: 'tech',
+    prompt: 'p',
+    qualityScore: 0.8,
+    costUsd: 0.01,
+    latencyMs: 1000,
+    totalTokens: 500,
+    success: true,
+    modelsUsed: ['m'],
+    judgeScore: 0.8,
+    judgeRubric: 'r',
+    faithfulnessScore: null,
+    instructionFollowingScore: null,
+    failureMode: null,
+    phase: 'frozen' as const,
+    responseSummary: 'm',
+    ablationDisabled: [],
+    ablationCondition: null,
+    scoringPolicy: 'benchmark',
+    judgeUsed: true,
+    heuristicScoreRaw: null,
+  };
+
+  function resultWith(
+    subcalls: ExperimentExecutionResult['subcalls']
+  ): ExperimentExecutionResult {
+    return { ...base, subcalls };
+  }
+
+  it('builds HIGH-FIDELITY records when every subcall carries a real runtime provider', () => {
+    const built = buildAttemptRecordsFromSubcalls(
+      resultWith([
+        {
+          model_id: 'qwen/qwen3.6-plus',
+          model_name: 'qwen3.6-plus',
+          provider: 'abacus',
+          role: 'primary',
+          cost_usd: 0.01,
+          latency_ms: 800,
+          success: true,
+          error: null,
+          tokens: null,
+        },
+      ])
+    );
+    expect(built.highFidelity).toBe(true);
+    expect(built.attempts).toHaveLength(1);
+    expect(built.attempts[0]).toMatchObject({
+      providerId: 'abacus',
+      roleInStrategy: 'primary',
+      status: 'succeeded',
+      selectionReason: 'semantic_top_ranked',
+    });
+  });
+
+  it('is NOT high-fidelity when any subcall lacks a real provider (null/absent/unknown)', () => {
+    for (const provider of [null, undefined, '', 'unknown']) {
+      const built = buildAttemptRecordsFromSubcalls(
+        resultWith([
+          {
+            model_id: 'm',
+            model_name: 'm',
+            provider: provider as string | null | undefined,
+            role: 'primary',
+            cost_usd: 0,
+            latency_ms: 100,
+            success: true,
+            error: null,
+            tokens: null,
+          },
+        ])
+      );
+      expect(built.highFidelity).toBe(false);
+    }
+  });
+
+  it('is NOT high-fidelity for executions without subcalls (single-model fallback path)', () => {
+    const built = buildAttemptRecordsFromSubcalls(resultWith(undefined));
+    expect(built.attempts).toHaveLength(0);
+    expect(built.highFidelity).toBe(false);
+  });
+
+  it('maps failed subcalls to status failed and fallback roles to fallback_after_error', () => {
+    const built = buildAttemptRecordsFromSubcalls(
+      resultWith([
+        {
+          model_id: 'm1',
+          model_name: 'm1',
+          provider: 'vivgrid',
+          role: 'secondary',
+          cost_usd: 0,
+          latency_ms: 120,
+          success: false,
+          error: 'auth_failed',
+          tokens: null,
+        },
+      ])
+    );
+    expect(built.highFidelity).toBe(true);
+    expect(built.attempts[0]).toMatchObject({
+      roleInStrategy: 'fallback',
+      status: 'failed',
+      selectionReason: 'fallback_after_error',
+    });
+  });
+});
+
+describe('mapOrchestrationRoleToPolicyRole', () => {
+  it('maps known orchestration roles to their policy taxonomy', () => {
+    expect(mapOrchestrationRoleToPolicyRole('primary')).toBe('primary');
+    expect(mapOrchestrationRoleToPolicyRole('secondary')).toBe('fallback');
+    expect(mapOrchestrationRoleToPolicyRole('validator')).toBe('judge');
+    expect(mapOrchestrationRoleToPolicyRole('quality-checker')).toBe('judge');
+    expect(mapOrchestrationRoleToPolicyRole('arbitrator')).toBe('judge');
+    expect(mapOrchestrationRoleToPolicyRole('reviewer')).toBe('critic');
+    expect(mapOrchestrationRoleToPolicyRole('coordinator')).toBe('aggregator');
+    expect(mapOrchestrationRoleToPolicyRole('synthesizer')).toBe('aggregator');
+  });
+
+  it('maps unknown/ad-hoc triage roles to a strategy role, NEVER to fallback', () => {
+    // A wrong 'fallback' label manufactures false fallback_depth_exceeded
+    // violations (the false-positive class that voided a 6396-arm HumanEval
+    // run); unknown roles must land on an inert strategy role instead.
+    for (const role of ['voter', 'security_auditor', 'ux_expert', '', 'something-new']) {
+      expect(mapOrchestrationRoleToPolicyRole(role)).not.toBe('fallback');
+      expect(mapOrchestrationRoleToPolicyRole(role)).toBe('expert');
+    }
   });
 });
 

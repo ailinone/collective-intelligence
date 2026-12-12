@@ -29,7 +29,16 @@
 
 // ─── Types ──────────────────────────────────────────────────────────────
 
-export type StrategyTier = 'stable' | 'promising' | 'experimental' | 'fragile';
+import {
+  GOVERNANCE_ALIASES,
+  STRATEGY_GOVERNANCE,
+  TIER_AUTO_CEILING,
+  tierReachesAutomaticPaths,
+  type StrategyAutoPolicyLevel,
+  type StrategyTier,
+} from './strategy-governance';
+
+export type { StrategyTier } from './strategy-governance';
 
 export interface TierConfig {
   tier: StrategyTier;
@@ -37,7 +46,10 @@ export interface TierConfig {
   maxRetries: number; // max retry attempts
   feedbackPolicy: 'always' | 'conditional' | 'never';
   includeInPilot: boolean; // whether included in default pilot
-  includeInProduction: boolean; // whether available in production traffic
+  /** Whether automatic paths may consider the tier at all (derived from `autoCeiling`). */
+  includeInProduction: boolean;
+  /** Most permissive automatic level the tier allows (strategy-governance.ts). */
+  autoCeiling: StrategyAutoPolicyLevel;
   description: string;
 }
 
@@ -50,7 +62,8 @@ export const TIER_CONFIGS: Record<StrategyTier, TierConfig> = {
     maxRetries: 3,
     feedbackPolicy: 'conditional', // skip feedback when quality > 0.8
     includeInPilot: true,
-    includeInProduction: true,
+    includeInProduction: tierReachesAutomaticPaths('stable'),
+    autoCeiling: TIER_AUTO_CEILING.stable,
     description: '>80% success rate, competitive quality, production-ready',
   },
   promising: {
@@ -59,7 +72,8 @@ export const TIER_CONFIGS: Record<StrategyTier, TierConfig> = {
     maxRetries: 2,
     feedbackPolicy: 'always',
     includeInPilot: true,
-    includeInProduction: true, // available but not default
+    includeInProduction: tierReachesAutomaticPaths('promising'),
+    autoCeiling: TIER_AUTO_CEILING.promising,
     description: '40-80% success, competitive quality when working, needs pool stability',
   },
   experimental: {
@@ -68,8 +82,9 @@ export const TIER_CONFIGS: Record<StrategyTier, TierConfig> = {
     maxRetries: 1, // fail fast — don't waste budget retrying unproven strategies
     feedbackPolicy: 'always',
     includeInPilot: true,
-    includeInProduction: false, // research only
-    description: '28-60% success, mixed results, under investigation',
+    includeInProduction: tierReachesAutomaticPaths('experimental'),
+    autoCeiling: TIER_AUTO_CEILING.experimental,
+    description: '28-60% success, mixed results, under investigation; automatic only behind the budget pre-flight',
   },
   fragile: {
     tier: 'fragile',
@@ -77,7 +92,8 @@ export const TIER_CONFIGS: Record<StrategyTier, TierConfig> = {
     maxRetries: 1,
     feedbackPolicy: 'never', // no point refining a broken strategy
     includeInPilot: true, // keep in pilot for data collection
-    includeInProduction: false,
+    includeInProduction: tierReachesAutomaticPaths('fragile'),
+    autoCeiling: TIER_AUTO_CEILING.fragile,
     description: '<30% success or 0%, known issues, needs fix before production',
   },
 };
@@ -112,47 +128,14 @@ export const TIER_CONFIGS: Record<StrategyTier, TierConfig> = {
  * NOTE: cost-cascade is "experimental" not "fragile" because its 0% was caused
  * by the cost=0 sorting bug (now fixed), not by fundamental design issues.
  * It needs retesting with the fix before being promoted.
+ *
+ * The mapping itself lives in strategy-governance.ts (R2-11), the one table
+ * that also carries the automatic level, so the two can no longer disagree.
  */
-const STRATEGY_TIERS: Record<string, StrategyTier> = {
-  // Stable tier
-  hybrid: 'stable',
-  'quality-multipass': 'stable',
-  quality_multipass: 'stable',
-  sequential: 'stable',
-  parallel: 'stable',
-  'safety-quorum': 'stable',
-  adaptive: 'stable',
-  single: 'stable',
-
-  // Promising tier
-  collaborative: 'promising',
-  competitive: 'promising',
-  'expert-panel': 'promising',
-  'critique-repair': 'promising',
-  'multi-hop-qa': 'promising',
-  'blind-debate': 'promising',
-  'clarification-first': 'promising',
-  'research-synthesize': 'promising',
-
-  // Experimental tier
-  consensus: 'experimental',
-  reinforcement: 'experimental',
-  hierarchical: 'experimental',
-  'cost-cascade': 'experimental', // was 0% due to bug, now fixed
-  contextual: 'experimental',
-  'massive-parallel': 'experimental',
-  'diversity-ensemble': 'experimental',
-  'devil-advocate-consensus': 'experimental',
-  'war-room': 'experimental',
-  'stigmergic-refinement': 'experimental',
-  agentic: 'experimental',
-
-  // Fragile tier
-  debate: 'fragile',
-  'double-diamond': 'fragile',
-  'persona-exploration': 'fragile',
-  'swarm-explore': 'fragile',
-};
+const STRATEGY_TIERS: Readonly<Record<string, StrategyTier>> = Object.fromEntries([
+  ...Object.entries(STRATEGY_GOVERNANCE).map(([name, entry]) => [name, entry.tier] as const),
+  ...Object.entries(GOVERNANCE_ALIASES).map(([alias, name]) => [alias, STRATEGY_GOVERNANCE[name].tier] as const),
+]);
 
 // ─── Public API ─────────────────────────────────────────────────────────
 

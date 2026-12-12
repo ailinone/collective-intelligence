@@ -194,6 +194,25 @@ export function mapApiKeyToPrismaUpdate(
 }
 
 /**
+ * Lifecycle fields of an existing API key (status, expiry, rotation links). Used for conditional
+ * updates of a key changed in a unit of work: name, IP allow-list, permissions and usage counters
+ * are owned by other writers and are never rewritten from an aggregate snapshot.
+ */
+export function mapApiKeyLifecycleUpdate(
+  apiKey: ReturnType<ApiKeyEntity['toPersistence']>
+): Prisma.ApiKeyUpdateManyMutationInput {
+  return {
+    status: apiKey.status,
+    statusReason: apiKey.statusReason ?? null,
+    expiresAt: apiKey.expiresAt ?? null,
+    rotatedAt: apiKey.rotatedAt ?? null,
+    revokedAt: apiKey.revokedAt ?? null,
+    rotationCount: apiKey.rotationCount ?? 0,
+    nextKeyId: apiKey.nextKeyId ?? null,
+  };
+}
+
+/**
  * Map UserAggregate to Prisma batch operations
  *
  * Returns typed operations for transaction:

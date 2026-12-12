@@ -17,7 +17,9 @@
  */
 
 import type { FastifyInstance } from 'fastify';
-import { authenticate, requireRole } from '@/middleware/auth-middleware';
+import { authenticate, isPlatformAdminRequest, requireRole } from '@/middleware/auth-middleware';
+import { evaluateSettingsWrite } from './organization-settings-write-policy';
+import { invalidateOrganizationMemorySetting } from '@/core/memory/memory-org-settings';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { requirePermission } from '@/middleware/require-permission-middleware';
@@ -146,6 +148,21 @@ export async function registerOrganizationSettingsRoutes(server: FastifyInstance
           });
         }
 
+        // Closed list of tenant-writable keys (see organization-settings-write-policy).
+        let acceptedSettings: Record<string, unknown> | undefined;
+        if (settings !== undefined) {
+          const decision = evaluateSettingsWrite(settings, {
+            platformAdmin: isPlatformAdminRequest(request),
+          });
+          if (!decision.allowed) {
+            return reply.code(decision.status).send({
+              error: decision.code,
+              message: decision.message,
+            });
+          }
+          acceptedSettings = decision.settings;
+        }
+
         // Verify organization exists
         const existingOrg = await prisma.organization.findUnique({
           where: { id: organizationId },
@@ -169,7 +186,7 @@ export async function registerOrganizationSettingsRoutes(server: FastifyInstance
           updateData.name = name;
         }
 
-        if (settings !== undefined) {
+        if (acceptedSettings !== undefined) {
           // Merge with existing settings (preserve existing, update provided)
           const existingSettings =
             existingOrg.settings &&
@@ -180,7 +197,7 @@ export async function registerOrganizationSettingsRoutes(server: FastifyInstance
 
           const mergedSettings = {
             ...existingSettings,
-            ...settings,
+            ...acceptedSettings,
           };
 
           // Convert to Prisma.InputJsonValue type-safe
@@ -200,6 +217,7 @@ export async function registerOrganizationSettingsRoutes(server: FastifyInstance
             updatedAt: true,
           },
         });
+        invalidateOrganizationMemorySetting(organizationId);
 
         logger.info(
           {

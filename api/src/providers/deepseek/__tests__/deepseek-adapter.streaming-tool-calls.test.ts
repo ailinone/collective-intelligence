@@ -8,11 +8,11 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Regression tests for LOTE AX — Part 2 (streaming tool-call fix, remaining
+ * Regression tests — Part 2 (streaming tool-call fix, remaining
  * adapters).
  *
  * `convertStreamChunk` had the same bug already fixed for the OpenAI-native
- * and OpenAI-compatible-hub adapters (LOTE AW pt.2): real DeepSeek (OpenAI-
+ * and OpenAI-compatible-hub adapters (Part 2a fix): real DeepSeek (OpenAI-
  * compatible) streaming sends `id` + `function.name` on the FIRST delta
  * chunk of a tool call only; every continuation chunk carries just
  * `{index, function: {arguments: <fragment>}}` (no `id`, no `name`). The old

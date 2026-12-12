@@ -143,7 +143,15 @@ export function recordSandboxExec(record: SandboxAuditRecord): void {
 }
 
 /** Terminal reason an agent run stopped. */
-export type AgentStopReason = 'success' | 'max_steps_reached' | 'timeout' | 'error' | 'disabled';
+/** `lease_lost`: a durable run's worker lost its lease and stopped; another worker resumes the run. */
+export type AgentStopReason =
+  | 'success'
+  | 'max_steps_reached'
+  | 'timeout'
+  | 'error'
+  | 'disabled'
+  | 'lease_lost'
+  | 'awaiting_approval';
 
 export interface AgentStepAuditRecord {
   runId: string;

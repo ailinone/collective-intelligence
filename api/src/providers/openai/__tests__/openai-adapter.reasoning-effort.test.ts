@@ -9,7 +9,7 @@
 
 /**
  * Regression tests for forwarding the canonical `reasoning_effort` signal
- * (LOTE AZ resolver, `utils/reasoning-effort.ts`) to OpenAI's real wire
+ * (canonical resolver, `utils/reasoning-effort.ts`) to OpenAI's real wire
  * parameters — `reasoning_effort` on Chat Completions, `reasoning.effort`
  * on the Responses API.
  *

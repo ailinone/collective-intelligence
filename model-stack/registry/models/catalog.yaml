@@ -12,6 +12,12 @@
 # ============================================================================
 # Internal catalog of all model variants in the Ailin family.
 # Each entry describes capabilities, serving profiles, and promotion state.
+#
+# NO ENTRY BELOW HAS A TRAINED CHECKPOINT. The only weights in the repository are the 17,504-
+# parameter smoke model of ailin-tiny. ailin-1b is a research track; ailin-3b and ailin-7b are
+# frozen (api/docs/adr/ADR-030): the Collective Foundation Model is built by fine-tuning an open
+# base on verified collective outputs, not by pre-training these sizes from scratch. A model is
+# "available" only when a checkpoint exists with a recorded evaluation.
 # ============================================================================
 
 version: "1.0.0"
@@ -49,7 +55,7 @@ models:
     architecture: "decoder_only_transformer"
     context_window: 4096
     vocab_size: 32000
-    purpose: "Compact model for cost-sensitive tasks, edge deployment"
+    purpose: "Research track: compact model for cost-sensitive tasks, edge deployment. Not available"
     status: "development"
     capabilities:
       - text_generation
@@ -81,6 +87,7 @@ models:
         tuning: "safety refusal + helpfulness preservation"
         target_improvement: "refusal_rate >= 95%, fp_rate <= 5%"
     promotion_eligible: true
+    notes: "No trained checkpoint exists (ADR-030). Not served and not announced."
     external_baselines:
       - "llama-3.2-1b"
       - "qwen2.5-1.5b"
@@ -94,8 +101,8 @@ models:
     architecture: "decoder_only_transformer"
     context_window: 8192
     vocab_size: 32000
-    purpose: "Balanced quality/cost for most production tasks"
-    status: "planned"
+    purpose: "Frozen: not planned. Was: balanced quality/cost for most production tasks"
+    status: "frozen"
     capabilities:
       - text_generation
       - instruction_following
@@ -123,7 +130,8 @@ models:
         base_checkpoint: "ailin-3b-aligned"
         tuning: "tool-use SFT with multi-step scenarios"
         target_improvement: "tool_calling_f1 >= 0.90"
-    promotion_eligible: true
+    promotion_eligible: false
+    notes: "Frozen by ADR-030: from-scratch pre-training is not planned. No checkpoint, no promise."
     external_baselines:
       - "llama-3.2-3b"
       - "qwen2.5-3b"
@@ -137,8 +145,8 @@ models:
     architecture: "decoder_only_transformer"
     context_window: 8192
     vocab_size: 32000
-    purpose: "Flagship model for highest-quality tasks"
-    status: "planned"
+    purpose: "Frozen: not planned. Was: flagship model for highest-quality tasks"
+    status: "frozen"
     capabilities:
       - text_generation
       - instruction_following
@@ -176,7 +184,8 @@ models:
         base_checkpoint: "ailin-7b-aligned"
         tuning: "YaRN context extension to 32K"
         target_improvement: "needle_32k >= 0.90"
-    promotion_eligible: true
+    promotion_eligible: false
+    notes: "Frozen by ADR-030: from-scratch pre-training is not planned. No checkpoint, no promise."
     external_baselines:
       - "llama-3.1-8b"
       - "qwen2.5-7b"

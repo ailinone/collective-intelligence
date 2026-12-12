@@ -35,7 +35,7 @@
  * - Token budget is conservative (chars/3.5) to avoid context blowup.
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { createHash } from 'crypto';
 import { logger } from '@/utils/logger';
 import { incrementPromptMetric } from './prompt-metrics';

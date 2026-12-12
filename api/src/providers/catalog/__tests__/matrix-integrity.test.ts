@@ -135,7 +135,7 @@ describe('matrix integrity: one provider = one row = one classification', () => 
     // NOT pin to that number — it pins a sane band. Pinning exact counts
     // would force a test update on every legitimate provider addition.
     //
-    // 2026-09-03 (LOTE AI): the fixed ceiling of 200 broke when the roster
+    // 2026-09-03: the fixed ceiling of 200 broke when the roster
     // convergence batches pushed the canonical union to 240. Replaced the
     // magic ceiling with a structural one — the union may exceed the
     // catalog by at most the switch-only leg (every extra member must be

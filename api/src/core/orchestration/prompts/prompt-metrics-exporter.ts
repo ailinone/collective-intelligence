@@ -10,7 +10,7 @@
 /**
  * Prometheus text-format exporter for prompt metrics (M-Export).
  *
- * The Lote 3 `prompt-metrics` module introduced a stable in-memory counter
+ * The phase 3 `prompt-metrics` module introduced a stable in-memory counter
  * vocabulary (`ailin_fallback_prompt_activations_total`, etc.) with a
  * deliberate Prometheus-compatible naming convention. M-Export turns that
  * in-memory state into a real scrape endpoint so dashboards and alerts can
@@ -83,7 +83,7 @@ const EXTRA_METRIC_HELP: Record<string, string> = {
   ailin_runtime_provider_registry_state_total: 'Provider registry state events, labelled by state.',
   ailin_benchmark_judge_path_failure_total:
     'Total judge-path failures during benchmark runs, labelled by cause.',
-  // Lote 6 — slot/variant/augmentation metrics
+  // phase 6 — slot/variant/augmentation metrics
   ailin_prompt_slot_injections_total:
     'Total times validated prompt slots were injected into a catalog prompt.',
   ailin_prompt_slot_validation_failures_total:

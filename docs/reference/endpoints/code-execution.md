@@ -19,7 +19,9 @@ Total operations: 1
 
 Execute code in sandbox.
 
-Executes code using models with code_interpreter capability (Gemini, etc.) with secure sandboxing. Automatically selects the best model based on language and requirements.
+Runs the submitted function against the given test cases in a code sandbox backend, tried in the order set by `SANDBOX_BACKENDS_ORDER`: E2B and Daytona (each only when its API key is configured) and OpenSandbox (only when enabled and configured). When no backend is available the request fails with `sandbox_backend_unavailable`; code is never executed on the API host in that case.
+
+A local process backend exists for development only. It runs the code as a child process of the API itself (same container, user and network), so it is admitted only when `NODE_ENV` is explicitly `development` or `test`. An unset or any other `NODE_ENV` is treated as production, and the API image sets `NODE_ENV=production`.
 
 ### Authentication
 

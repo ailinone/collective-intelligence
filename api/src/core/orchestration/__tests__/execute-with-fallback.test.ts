@@ -558,6 +558,46 @@ describe('executeWithFallback — Bug 2: per-candidate deadline (ctx.deadlineAt)
  *      contract.
  */
 describe('executeWithFallback — parallelDegree', () => {
+  it('hands the racers one signal that fires when a racer wins, and sequential candidates none', async () => {
+    const a = fakeModel({ id: 'a', name: 'a', provider: 'openai' });
+    const b = fakeModel({ id: 'b', name: 'b', provider: 'voyage' });
+    const registry = fakeRegistry({ openai: fakeAdapter('openai'), voyage: fakeAdapter('voyage') });
+    const signals = new Map<string, AbortSignal | undefined>();
+    // `a` answers at once; `b` only returns once the race is over, so it can win only if the
+    // signal is never fired — which would be the bug.
+    const execute = vi.fn(async (model: Model, _adapter: ProviderAdapter, ctx) => {
+      signals.set(model.id, ctx.signal);
+      if (model.id === 'b') {
+        await new Promise<void>((resolve) =>
+          ctx.signal?.addEventListener('abort', () => resolve(), { once: true })
+        );
+      }
+      return `ok:${model.id}`;
+    });
+
+    const raced = await executeWithFallback<string>({
+      capability: 'embeddings',
+      registry,
+      catalog: [a, b],
+      execute,
+      parallelDegree: 2,
+    });
+    expect(raced.response).toBe('ok:a');
+    expect(signals.get('a')).toBeDefined();
+    expect(signals.get('b')).toBe(signals.get('a'));
+    expect(signals.get('a')?.aborted).toBe(true);
+
+    signals.clear();
+    const sequential = await executeWithFallback<string>({
+      capability: 'embeddings',
+      registry,
+      catalog: [a],
+      execute,
+    });
+    expect(sequential.response).toBe('ok:a');
+    expect(signals.get('a')).toBeUndefined();
+  });
+
   it('races first N and returns the winner; sequential phase is skipped', async () => {
     const a = fakeModel({ id: 'a', name: 'a', provider: 'openai' });
     const b = fakeModel({ id: 'b', name: 'b', provider: 'voyage' });

@@ -60,6 +60,32 @@ describe('extractDurationSeconds', () => {
   it('returns undefined when nothing plausible is present', () => {
     expect(extractDurationSeconds('a beautiful sunset over the mountains')).toBeUndefined();
   });
+
+  it('parses pt/es/fr/de duration units', () => {
+    expect(extractDurationSeconds('um vídeo de 15 segundos')).toBe(15);
+    expect(extractDurationSeconds('un vídeo de 2 minutos')).toBe(120);
+    expect(extractDurationSeconds('une vidéo de 10 secondes')).toBe(10);
+    expect(extractDurationSeconds('une vidéo de 2 minutes')).toBe(120);
+    expect(extractDurationSeconds('ein Video mit 5 Sekunden')).toBe(5);
+    expect(extractDurationSeconds('ein Video mit 3 Minuten')).toBe(180);
+    expect(extractDurationSeconds('um clipe de 20-segundos')).toBe(20);
+  });
+
+  it('reads a decimal comma as a decimal, not as a separate number', () => {
+    // Without comma support "1,5 minutos" would parse the "5" alone (300 s).
+    expect(extractDurationSeconds('um vídeo de 1,5 minutos')).toBe(90);
+    expect(extractDurationSeconds('ein Video mit 2,5 Minuten')).toBe(150);
+    expect(extractDurationSeconds('une vidéo de 7,5 secondes')).toBe(8);
+  });
+
+  it('does not treat an English thousands group as a decimal', () => {
+    expect(extractDurationSeconds('a 1,000 second video')).toBeUndefined();
+  });
+
+  it('does not match a unit that is only the prefix of a longer word', () => {
+    expect(extractDurationSeconds('dividido em 3 segmentos')).toBeUndefined();
+    expect(extractDurationSeconds('a 4 minutia report')).toBeUndefined();
+  });
 });
 
 describe('extractResolution', () => {

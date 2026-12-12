@@ -125,6 +125,60 @@ describe('client-owned tool calls are returned, not executed', () => {
   });
 });
 
+/** Mirrors the F2 strip predicate applied in the chat layer's
+ *  `!serverOwnsEveryToolCall` branch: a REGISTERED tool with
+ *  `strategyExecutionMode:'quorumOnly'` (and not unconditionally safe) must
+ *  never reach the client as an executable tool_call — the strategy layer is
+ *  its only legitimate executor. */
+function isUnexecutedQuorumOnly(
+  registry: {
+    isInitialized: () => boolean;
+    get: (n: string) =>
+      | { safeForStrategies: boolean; strategyExecutionMode?: 'never' | 'quorumOnly' }
+      | undefined;
+  },
+  call: { function: { name: string } }
+): boolean {
+  const reg = registry.isInitialized() ? registry.get(call.function?.name ?? '') : undefined;
+  return (
+    reg !== undefined &&
+    reg.safeForStrategies !== true &&
+    reg.strategyExecutionMode === 'quorumOnly'
+  );
+}
+
+describe('unexecuted quorumOnly tool_calls are stripped, not passed through (F2)', () => {
+  const quorumRegistry = {
+    isInitialized: () => true,
+    get: (n: string) => {
+      if (n === 'media_plan') return { safeForStrategies: false, strategyExecutionMode: 'quorumOnly' as const };
+      if (n === SERVER_TOOL) return { safeForStrategies: true };
+      return undefined;
+    },
+  };
+
+  it('a quorumOnly call is flagged for stripping', () => {
+    const r = responseWith(['media_plan']);
+    expect(isUnexecutedQuorumOnly(quorumRegistry, r.choices[0].message.tool_calls[0])).toBe(true);
+  });
+
+  it('a client-owned (unregistered) call is never flagged — passthrough contract intact', () => {
+    const r = responseWith([CLIENT_TOOL]);
+    expect(isUnexecutedQuorumOnly(quorumRegistry, r.choices[0].message.tool_calls[0])).toBe(false);
+  });
+
+  it('an unconditionally-safe server tool is never flagged (it would have auto-executed)', () => {
+    const r = responseWith([SERVER_TOOL]);
+    expect(isUnexecutedQuorumOnly(quorumRegistry, r.choices[0].message.tool_calls[0])).toBe(false);
+  });
+
+  it('a cold registry flags nothing (fail-closed toward passthrough, same as the ownership gate)', () => {
+    const cold = { isInitialized: () => false, get: () => undefined };
+    const r = responseWith(['media_plan']);
+    expect(isUnexecutedQuorumOnly(cold, r.choices[0].message.tool_calls[0])).toBe(false);
+  });
+});
+
 describe('source guards are actually wired in', () => {
   const read = (p: string) =>
     // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -136,18 +190,21 @@ describe('source guards are actually wired in', () => {
     expect(src).toContain('safeForStrategies');
   });
 
-  it('base-strategy also gates strategyExecutionMode:"quorumOnly" tools on computeQuorumToolCall() agreement (PR2)', () => {
+  it('base-strategy also gates strategyExecutionMode:"quorumOnly" tools on computeQuorumToolCall() agreement (PR2, name-majority per F1)', () => {
     // The safeForStrategies gate above is unconditional; quorumOnly is the
     // narrower SECOND path added for billable/slow generation tools
     // (generate_video, generate_media) — a tool call only auto-executes
     // there when the collective's voters independently agree on it, reusing
     // the SAME response-aggregator mechanism the aggregator itself uses for
-    // its own tool_calls policy (never a parallel implementation).
+    // its own tool_calls policy (never a parallel implementation). F1
+    // (2026-10-20): the gate matches on tool NAME (models never reproduce
+    // identical free-form args), so the source must show the name
+    // comparison rather than the old exact-args toolCallsMatch check.
     const src = read('../../core/orchestration/base-strategy.ts');
     expect(src).toContain('strategyExecutionMode');
     expect(src).toContain('quorumOnly');
     expect(src).toContain('computeQuorumToolCall');
-    expect(src).toContain('toolCallsMatch');
+    expect(src).toContain('quorumWinner.function?.name === toolCall.function?.name');
     expect(src).toContain('executeQuorumApprovedToolForStrategy');
   });
 
@@ -155,5 +212,12 @@ describe('source guards are actually wired in', () => {
     const src = read('../chat-request-processor.ts');
     expect(src).toContain('serverOwnsEveryToolCall');
     expect(src).toContain('client-owned');
+  });
+
+  it('chat-request-processor strips unexecuted quorumOnly tool_calls in the passthrough branch (F2)', () => {
+    const src = read('../chat-request-processor.ts');
+    expect(src).toContain("strategyExecutionMode === 'quorumOnly'");
+    expect(src).toContain('Stripped unexecuted quorumOnly tool call(s)');
+    expect(src).toContain('did not reach quorum');
   });
 });

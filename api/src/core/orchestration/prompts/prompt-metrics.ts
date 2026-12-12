@@ -65,7 +65,7 @@ export const PROMPT_METRIC_NAMES = {
 export type PromptMetricName = (typeof PROMPT_METRIC_NAMES)[keyof typeof PROMPT_METRIC_NAMES];
 
 /**
- * Two-level counter store (Lote 5 — O1):
+ * Two-level counter store (phase 5 — O1):
  *
  *   - `counters`       — unlabelled rollups, used for quick total reads.
  *   - `labelledCounters` — per-label-combination counts, for Prometheus

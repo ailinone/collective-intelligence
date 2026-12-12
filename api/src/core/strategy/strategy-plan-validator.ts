@@ -15,8 +15,8 @@
  *   - no_viable_strategy MUST have empty selectedRouteIds
  *   - single_best MUST have at most 1 selectedRouteId
  *   - collective strategies MUST respect maxParallelism
- *   - local_required MUST NOT include external routes
- *     (when route info is provided)
+ *   - local_required MUST contain only routes known to be self-hosted
+ *     (a route with no kind metadata does not count as local)
  *   - explicit pin MUST NOT have fallback when policy forbids
  *   - selectedRouteIds MUST NOT have duplicates
  *   - fallbackRouteIds MUST NOT duplicate selectedRouteIds
@@ -108,20 +108,24 @@ export function validateStrategyPlan(
     }
   }
 
-  // 9. local_required must not include cloud routes (when info supplied)
-  if (ctx.privacyMode === 'local_required' && ctx.routeKindById) {
-    for (const rid of plan.selectedRouteIds) {
-      const kind = ctx.routeKindById.get(rid);
-      if (kind && !SELF_HOSTED_KINDS.has(kind)) {
-        errors.push(`local_required_includes_external_route:${rid}`);
+  // 9. local_required must contain only routes KNOWN to be self-hosted. A route
+  // with no kind metadata (or no metadata map at all) cannot be shown to be
+  // local, so it does not count as local: fail closed.
+  if (ctx.privacyMode === 'local_required') {
+    const checkRoute = (rid: string, fallback: boolean): void => {
+      const kind = ctx.routeKindById?.get(rid);
+      if (!kind) {
+        errors.push(`local_required_route_kind_unknown:${rid}`);
+      } else if (!SELF_HOSTED_KINDS.has(kind)) {
+        errors.push(
+          fallback
+            ? `local_required_fallback_includes_external_route:${rid}`
+            : `local_required_includes_external_route:${rid}`
+        );
       }
-    }
-    for (const rid of plan.fallbackRouteIds) {
-      const kind = ctx.routeKindById.get(rid);
-      if (kind && !SELF_HOSTED_KINDS.has(kind)) {
-        errors.push(`local_required_fallback_includes_external_route:${rid}`);
-      }
-    }
+    };
+    for (const rid of plan.selectedRouteIds) checkRoute(rid, false);
+    for (const rid of plan.fallbackRouteIds) checkRoute(rid, true);
   }
 
   // 10. explicit pin: no fallback when policy forbids

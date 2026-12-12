@@ -62,7 +62,8 @@ export type CollectiveStrategy =
   | 'persona-exploration'
   | 'agentic'
   | 'sensitivity-consensus'
-  | 'tri-role-collective';
+  | 'tri-role-collective'
+  | 'verified-code';
 
 /**
  * Runtime array of ALL collective strategies — used by experiment configs
@@ -100,6 +101,7 @@ export const ALL_COLLECTIVE_STRATEGIES: CollectiveStrategy[] = [
   'agentic',
   'sensitivity-consensus',
   'tri-role-collective',
+  'verified-code',
 ];
 
 /**
@@ -114,9 +116,20 @@ export const NON_COLLECTIVE_BENCHMARK_STRATEGIES: ReadonlySet<CollectiveStrategy
   'hierarchical',
 ]);
 
-/** Genuine collectives for the benchmark (ALL minus the stubs above). */
-export const BENCHMARK_COLLECTIVE_STRATEGIES: CollectiveStrategy[] =
-  ALL_COLLECTIVE_STRATEGIES.filter((s) => !NON_COLLECTIVE_BENCHMARK_STRATEGIES.has(s));
+/**
+ * Collectives measured only by their own config, never pooled into the broad
+ * benchmark: `verified-code` needs COLLECTIVE_EXECUTION_VERIFIER_ENABLED and
+ * an isolated sandbox on the server under test (config `ailin-verified-code`),
+ * and adding it here would also change the arm set of pre-registered runs.
+ */
+export const OWN_CONFIG_BENCHMARK_STRATEGIES: ReadonlySet<CollectiveStrategy> = new Set([
+  'verified-code',
+]);
+
+/** Genuine collectives for the benchmark (ALL minus the stubs and own-config strategies above). */
+export const BENCHMARK_COLLECTIVE_STRATEGIES: CollectiveStrategy[] = ALL_COLLECTIVE_STRATEGIES.filter(
+  (s) => !NON_COLLECTIVE_BENCHMARK_STRATEGIES.has(s) && !OWN_CONFIG_BENCHMARK_STRATEGIES.has(s)
+);
 
 /** Lifecycle state of an experiment run. */
 export type ExperimentState = 'pending' | 'running' | 'paused' | 'completed' | 'failed';
@@ -138,6 +151,8 @@ export type FailureMode =
   | 'skipped-predispatch'
   | 'degraded'
   | 'policy-violation'
+  // A successful subcall carried no cost, duration or tokens (subcall-cost-integrity.ts).
+  | 'cost-unattributed'
   | 'unknown';
 
 // ─── Task Definitions ──────────────────────────────────────────────────────
@@ -339,11 +354,19 @@ export interface SingleModelConfig {
   requiredCapabilities?: string[];
   /** Preferred providers for model resolution (e.g., ['anthropic'] to pin claude to Anthropic's native adapter). */
   preferredProviders?: string[];
+  /** Reasoning effort sent with the request and persisted on the row (`structured_metadata.reasoningEffort`). */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 /** Configuration for a specific execution within Mode B. */
 export interface CollectiveConfig {
   mode: 'collective';
+  /**
+   * R1-13: an arm that receives the task's `answer_check` (the grader's own
+   * specification). It measures the ceiling of oracle selection, never pass@1:
+   * its arm key carries `+oracle-headroom`. Every other arm runs without it.
+   */
+  oracleHeadroom?: boolean;
   /** Which collective strategy to use. */
   strategy: CollectiveStrategy;
   /** Quality target (0-1) passed to the orchestration engine for model selection. */
@@ -385,6 +408,12 @@ export type AdversarialScenarioName =
 /** Configuration for Mode C (no parameters — fully adaptive). */
 export interface AdaptiveConfig {
   mode: 'adaptive';
+  /**
+   * R1-13: an arm that receives the task's `answer_check` (the grader's own
+   * specification). It measures the ceiling of oracle selection, never pass@1:
+   * its arm key carries `+oracle-headroom`. Every other arm runs without it.
+   */
+  oracleHeadroom?: boolean;
   /** Quality target (0-1) passed to the orchestration engine for model selection. */
   qualityTarget?: number;
   /** Required capabilities to filter out incompatible models (e.g., video models for chat tasks). */
@@ -398,6 +427,12 @@ export interface AdaptiveConfig {
  */
 export interface ForcedPoolCollectiveConfig {
   mode: 'forced-pool-collective';
+  /**
+   * R1-13: an arm that receives the task's `answer_check` (the grader's own
+   * specification). It measures the ceiling of oracle selection, never pass@1:
+   * its arm key carries `+oracle-headroom`. Every other arm runs without it.
+   */
+  oracleHeadroom?: boolean;
   /** Which collective strategy to use. */
   strategy: CollectiveStrategy;
   /** Explicit pool of model IDs to restrict routing to. */
@@ -430,6 +465,12 @@ export interface SingleBudgetConfig {
 /** C3 P0.2: Ablation mode configuration */
 export interface AblationConfig {
   mode: 'ablation';
+  /**
+   * R1-13: an arm that receives the task's `answer_check` (the grader's own
+   * specification). It measures the ceiling of oracle selection, never pass@1:
+   * its arm key carries `+oracle-headroom`. Every other arm runs without it.
+   */
+  oracleHeadroom?: boolean;
   strategy: CollectiveStrategy;
   displayName: string;
   disableComponents: (
@@ -498,7 +539,19 @@ export interface ExperimentConfig {
 // ─── Execution Results ─────────────────────────────────────────────────────
 
 /** Result of a single experiment execution. */
+/** Objective grade of one voter's own answer, graded by the runner (R1-21). */
+export interface VoterGradeRecord {
+  model_id: string;
+  role: string;
+  /** The collective's own score of this voter, when the strategy produced one. */
+  voter_score: number | null;
+  /** null when the voter's answer could not be graded objectively. */
+  correct: boolean | null;
+}
+
 export interface ExperimentExecutionResult {
+  /** Collective arms of tasks with an answer check: each voter graded on its own (R1-21). */
+  voterGrades?: VoterGradeRecord[];
   experimentId: string;
   taskIndex: number;
   repetition: number;
@@ -528,6 +581,10 @@ export interface ExperimentExecutionResult {
    *  rows must be EXCLUDED from cost averages — a $0 missing cost on a success
    *  biases the arm's mean cost down. */
   costMissing?: boolean;
+  /** Retry attempts consumed (1 = first try). Stamped by the retry wrapper so
+   *  the honest success rate (successes / attempts) is computable alongside the
+   *  naive one. Absent on legacy rows / paths that bypass the wrapper. */
+  attemptCount?: number;
   latencyMs: number;
   totalTokens: number;
   success: boolean;
@@ -581,6 +638,20 @@ export interface ExperimentExecutionResult {
    */
   armKey?: string;
   /**
+   * Single-model arms: the `model` the provider reported for the answer (the last
+   * successful primary subcall's `provider_model`), verbatim. Null when the
+   * provider reported none. Absent for the other modes.
+   */
+  servedModelReported?: string | null;
+  /**
+   * Single-model arms: whether the provider-reported model is the arm's model
+   * (or a snapshot of it). `null` = the provider reported nothing, so identity
+   * is unconfirmed; `false` = another model answered.
+   */
+  armIdentityConfirmed?: boolean | null;
+  /** The reasoning effort requested for this row (single-model arms), null when none. */
+  reasoningEffort?: string | null;
+  /**
    * Per-subcall (voter/coordinator) decomposition for collective strategies
    * — cost/latency/role/success per model call within the strategy. Persisted
    * into `structuredMetadata.subcalls` so hardness-detail exports can read
@@ -590,12 +661,21 @@ export interface ExperimentExecutionResult {
   subcalls?: Array<{
     model_id: string;
     model_name: string;
+    /** The `model` the provider reported in its own response (as-served identity). */
+    provider_model?: string | null;
+    /** Provider that actually served this subcall. Null/absent on older
+     *  executions (recorded no provider) — see ModelExecution.provider. */
+    provider?: string | null;
     role: string;
     cost_usd: number;
     latency_ms: number;
     success: boolean;
     error: string | null;
     tokens: Record<string, number> | null;
+    /** Provenance of cost_usd when it was normalized (e.g. genuinely_free). */
+    cost_source?: string;
+    /** The strategy's own score of this subcall as a voter (R1-21). */
+    voter_score?: number | null;
     /** Full-flow capture (include_subcall_content): the subcall's actual
      *  output text, extracted reasoning, and prompt-variant provenance — the
      *  whole intra-collective transcript, persisted so every strategy's
@@ -606,6 +686,17 @@ export interface ExperimentExecutionResult {
     prompt_variant_id?: string | null;
     content_truncated?: boolean;
   }>;
+  /**
+   * True when the persisted `structuredMetadata.policyValidation` found the
+   * execution's trajectory INVALID against its arm's evaluation policy.
+   * Policy-invalid rows must never enter quality aggregates — they measure
+   * contamination (e.g. a pinned arm silently served by a different
+   * provider), not strategy quality. Populated by getExperimentResults;
+   * absent on legacy rows persisted before policy validation existed.
+   */
+  policyInvalid?: boolean;
+  /** Violation kinds from the persisted policyValidation (capped at 10). */
+  policyViolationKinds?: string[];
 }
 
 // ─── Experiment Progress ───────────────────────────────────────────────────
@@ -654,6 +745,18 @@ export interface ExperimentProgress {
   skipped?: number;
   /** Per-reason breakdown of `skipped` (reason → count). */
   skipReasons?: Record<string, number>;
+  /**
+   * Set when the loop was stopped by the error-rate circuit breaker. A07
+   * Singles `86145643` (2026-11-02) finished state='completed' with 185/240
+   * errors (every failed row an edge HTTP 429) because nothing in the loop
+   * ever read `errors`, and the go/no-go then had only 24 survivors to
+   * aggregate. `state='paused'` + this reason means "infra-dead: fix the
+   * cause and resume", never "completed". Optional for backward
+   * compatibility with persisted progress snapshots.
+   */
+  abortReason?: 'error_rate_circuit_breaker';
+  /** Observed error rate (errors / completed) at the moment the breaker tripped. */
+  errorRate?: number;
 }
 
 // ─── Statistical Types ─────────────────────────────────────────────────────
@@ -1021,6 +1124,15 @@ export interface GoNoGoThresholds {
   minSamplesHighConfidence: number;
   /** Minimum sample size per group for moderate confidence. */
   minSamplesModerateConfidence: number;
+  /**
+   * Maximum tolerated share of non-success rows over EVERY executed row
+   * (GO_NO_GO_CRITERIA.md H1: error rate <= 10%). Above it the run is
+   * infra-dead and the report is INCONCLUSIVE: the measured subsets drop
+   * failures by construction, so without this guard a run with 90% errors
+   * publishes a flawless-looking average over its survivors. Optional so
+   * callers passing partial thresholds keep working (default 0.10).
+   */
+  maxErrorRate?: number;
 }
 
 /** Default thresholds per SOTA runbook §14. */
@@ -1030,6 +1142,7 @@ export const DEFAULT_THRESHOLDS: GoNoGoThresholds = {
   maxLatencyMultiplierForCollective: 2.0,
   qualityFloor: 0.75,
   successRateFloor: 0.95,
+  maxErrorRate: 0.1,
   consistencyFloor: 0.7,
   minSamplesHighConfidence: 50,
   minSamplesModerateConfidence: 20,
@@ -1053,6 +1166,62 @@ export interface GoNoGoDecision {
   evidence: EvidenceStrength;
   thresholdsMet: string[];
   thresholdsFailed: string[];
+  /**
+   * Per-task-profile paired significance of this approach against the best
+   * single model (see ProfileSignificanceReport.baseline). Informational only: present when
+   * GONOGO_SIGNIFICANCE_MODE=shadow, absent otherwise, and never an input to
+   * `verdict`, `reason` or any other field of the decision. Only set for
+   * collective-family approaches (collective, collective-tier1, adaptive).
+   */
+  significance?: ProfileSignificanceReport;
+}
+
+/**
+ * Outcome of the paired test for one task profile (`${taskType}/${complexity}`).
+ * `insufficient_data` means too few shared tasks for a test to mean anything;
+ * such a profile is left out of the FDR family and carries null p/q values.
+ */
+export type ProfileSignificanceStatus =
+  'significant_gain' | 'significant_loss' | 'not_significant' | 'insufficient_data';
+
+export interface ProfileSignificance {
+  /** Task profile key, `${taskType}/${complexity}` (NOT the usage profile of the decision). */
+  taskProfile: string;
+  /** Shared tasks the approach and the baseline were paired on. */
+  n: number;
+  /** Mean per-task (approach minus baseline) delta; null when no task is shared. */
+  meanDelta: number | null;
+  /** Two-sided paired t-test p-value (the engine's own test); null when insufficient. */
+  pValue: number | null;
+  /** Benjamini-Hochberg q-value across the testable task profiles of this approach. */
+  qValue: number | null;
+  status: ProfileSignificanceStatus;
+}
+
+export interface ProfileSignificanceReport {
+  /**
+   * What the approach is paired against, per task: the mean score of the best
+   * single MODEL (repetitions averaged per model first, then the best model),
+   * the strategy matrix's baseline. It is NOT the baseline of q2 and q3/q4,
+   * which use the plain mean of all single-model rows, so the q-values and the
+   * aggregate here are not comparable to theirs. The best model is picked on the
+   * same data it is compared on, which biases the baseline upward: gains are
+   * harder to show and losses easier, the conservative direction.
+   */
+  baseline: 'best-single-model-mean';
+  /** Minimum shared tasks for a task profile to be tested. */
+  minPairs: number;
+  /** FDR level used to call a task profile significant. */
+  fdrAlpha: number;
+  /** Paired test over every shared task of every task profile pooled together. */
+  aggregate: { n: number; meanDelta: number | null; pValue: number | null };
+  taskProfiles: ProfileSignificance[];
+  /**
+   * Task profiles with a significant effect in the OPPOSITE direction of the
+   * aggregate mean delta (the Simpson's paradox signature: a net gain that
+   * hides a significant loss, or the reverse).
+   */
+  reversedTaskProfiles: string[];
 }
 
 /** Decision matrix row — one per (scenario × approach). */
@@ -1079,11 +1248,25 @@ export interface GoNoGoReport {
   generatedAt: string;
   experimentId: string;
   totalExecutions: number;
+  /**
+   * Share of non-success rows over every executed frozen/confirmation row,
+   * the honest denominator (H1). Present on reports generated after 2026-11.
+   */
+  errorRate?: number;
+  /** True when `errorRate` exceeds `thresholdsUsed.maxErrorRate`: the verdict is forced to INCONCLUSIVE. */
+  infraDead?: boolean;
   phaseSummary: {
     sanityCheck: { executed: number; passed: boolean };
     warmup: { executed: number };
-    frozen: { executed: number };
-    confirmation: { executed: number; disputedScenarios: number };
+    frozen: {
+      executed: number;
+      policyInvalidExcluded?: number;
+      /** Non-success frozen rows (the measured `executed` count excludes them). */
+      errors?: number;
+      /** errors / all frozen rows. */
+      errorRate?: number;
+    };
+    confirmation: { executed: number; disputedScenarios: number; policyInvalidExcluded?: number };
   };
   thresholdsUsed: GoNoGoThresholds;
   decisions: GoNoGoDecision[];

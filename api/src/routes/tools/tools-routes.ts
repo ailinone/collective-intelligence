@@ -48,6 +48,7 @@ import {
   executeAnalyzeCodebaseTool,
   executeGetDependencyGraphTool,
   executeSemanticSearchTool,
+  withToolExecutionReceipt,
   type ToolExecutionContext,
   type ToolResult,
 } from '@/services/tool-execution-service';
@@ -67,6 +68,8 @@ import {
   executeExecuteWorkflowTool,
   executeListWorkflowsTool,
   executeRegisterWorkflowTool,
+  WORKFLOW_COMMAND_REFUSED,
+  workflowStepRunsCommand,
   executeExploreCodebaseTool,
   executeGitResolveConflictTool,
 } from '@/services/advanced-tool-execution-service';
@@ -248,7 +251,14 @@ async function executeTool<TArgs>(
 
     const body = request.body as ToolRequestBody;
     const args = argAdapter(body);
-    const result = await executor(args, toolCallId, context);
+    // DF-T2/OS-T4 (2026-10-23): receipt wraps the execution conclusion
+    // (flag OFF ⇒ unchanged pass-through, zero work).
+    const result = await withToolExecutionReceipt(
+      toolName,
+      args,
+      { log: context.log, organizationId: context.organizationId, executionId: toolCallId },
+      () => executor(args, toolCallId, context)
+    );
     const duration = Date.now() - startTime;
 
     context.log.info(
@@ -4288,6 +4298,9 @@ export async function registerToolsRoutes(rootServer: FastifyInstance): Promise<
           (body: ToolRequestBody) => {
             if (typeof body !== 'object' || body === null) {
               throw new Error('Invalid request body');
+            }
+            if (Array.isArray(body.steps) && body.steps.some(workflowStepRunsCommand)) {
+              throw Object.assign(new Error(WORKFLOW_COMMAND_REFUSED), { statusCode: 400 });
             }
             return {
               workflow: {

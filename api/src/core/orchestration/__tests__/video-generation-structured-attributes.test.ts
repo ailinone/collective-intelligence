@@ -8,8 +8,8 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * video-generation-structured-attributes.test.ts — LOTE AS finding #3
- * (2026-09-06), updated for Package A (2026-09-09).
+ * video-generation-structured-attributes.test.ts (2026-09-06, updated
+ * 2026-09-09).
  *
  * Before the original fix, `executeMediaGenerationStage`'s video branch
  * called `context.invoker.generateVideo({ prompt, responseFormat: 'url' })`

@@ -31,6 +31,7 @@
 import { logger } from '@/utils/logger';
 import { getProviderOperabilityHub } from '../provider-operability-hub';
 import { classifyProviderFailure, extractHttpStatusFromMessage } from './provider-failure-classification';
+import { observeHealthCheckOutcome } from './catalog-freshness';
 
 const log = logger.child({ component: 'quarantine-revalidation-worker' });
 
@@ -148,9 +149,11 @@ export async function runQuarantineRevalidationOnce(
       }
       if (result.healthy) {
         hub.recordRevalidationSuccess(key);
+        observeHealthCheckOutcome({ providerId: key, ok: true });
         restored.push(key);
         continue;
       }
+      observeHealthCheckOutcome({ providerId: key, ok: false, error: result.error });
       const message = result.error ?? '';
       const status = extractHttpStatusFromMessage(message);
       const { state } = classifyProviderFailure({ httpStatus: status, message });

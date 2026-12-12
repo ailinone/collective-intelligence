@@ -13,6 +13,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { OrchestrationEngine, detectMediaGenerationModality, detectFileGenerationFormat } from '@/core/orchestration/orchestration-engine';
+import { getStrategyAutoPolicy } from '@/core/orchestration/strategy-auto-policy';
 import { toolRegistry } from '@/core/tools/tool-registry';
 import { ProviderRegistry } from '@/providers/provider-registry';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
@@ -1620,6 +1621,105 @@ describe('OrchestrationEngine', () => {
         ],
       });
       expect(callChunkCarriesAnswerContent(chunk)).toBe(true);
+    });
+  });
+
+  // ── prefer_speed latency predicate (soft deprioritization) ────────────────
+  // Fase 1, task 6 (spec 2026-10-25): with `context.preferSpeed` set, heavy
+  // multi-stage strategies (STRATEGY_AUTO_POLICY maxCostMultiplier >= 4) are
+  // DEPRIORITIZED in the bandit/heuristic candidate pool — a multiplicative
+  // penalty on the heuristic score — never BLOCKED. The invariant: under
+  // prefer_speed a heavy strategy stays in the pool but sorts after cheap
+  // equivalents; when no cheap equivalent is suitable it is still selected.
+  //
+  // Seam: `selectStrategyCore` is private, so this block casts to the same
+  // EngineInternals shape used by the hermetic policy tests in
+  // src/core/orchestration/__tests__/explicit-only-strategy-policy.test.ts.
+  // The bandit lacks observations in a fresh test process (no
+  // recordOutcome anywhere in this file), so hasConfidence() is false and
+  // the cascade deterministically reaches the heuristic fallback whose
+  // score ordering the penalty governs. Pool membership (candidateNames)
+  // is unaffected: the penalty multiplies the score AFTER the score > 0
+  // filter would pass it, so a positive score stays positive.
+  describe('prefer_speed latency predicate (pool deprioritization)', () => {
+    type EngineInternals = {
+      strategies: Map<string, { getMetadata(): { name: string } }>;
+      selectStrategyCore(
+        request: ChatRequest,
+        context: OrchestrationContext
+      ): { strategy: { getMetadata(): { name: string } }; selectionSource: string };
+    };
+
+    /** 'debate' is the canonical heavy arm: auto-selectable, cost 4x.
+     * 'single' is the cheap equivalent (1x). Guarded explicitly so the test
+     * fails loudly if the policy table drifts. */
+    const HEAVY = 'debate';
+    const CHEAP = 'single';
+
+    function pinPoolScores(scores: Record<string, number>): void {
+      const internals = engine as unknown as EngineInternals;
+      for (const strategy of internals.strategies.values()) {
+        const name = strategy.getMetadata().name;
+        vi.spyOn(
+          strategy as unknown as {
+            scoreForRequest: (request: ChatRequest, context: OrchestrationContext) => number;
+          },
+          'scoreForRequest'
+        ).mockReturnValue(scores[name] ?? 0);
+      }
+    }
+
+    function makeSelectionContext(
+      overrides: Partial<OrchestrationContext> = {}
+    ): OrchestrationContext {
+      return {
+        requestId: 'prefer-speed-pool-test',
+        taskType: 'analysis',
+        contextSize: 1000,
+        models: mockModels,
+        ...overrides,
+      } as OrchestrationContext;
+    }
+
+    const AUTO_REQUEST: ChatRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'analyze this' }],
+    } as unknown as ChatRequest;
+
+    it('policy-table guard: debate is heavy (maxCostMultiplier >= 4) and auto-selectable; single is cheap', () => {
+      expect(getStrategyAutoPolicy(HEAVY)?.maxCostMultiplier).toBeGreaterThanOrEqual(4);
+      expect(getStrategyAutoPolicy(HEAVY)?.autoPolicy).toBe('auto');
+      expect(getStrategyAutoPolicy(CHEAP)?.maxCostMultiplier).toBeLessThan(4);
+    });
+
+    it('control: WITHOUT prefer_speed the heavy strategy wins the heuristic ordering', () => {
+      pinPoolScores({ [CHEAP]: 1.0, [HEAVY]: 1.5 });
+      const selection = (engine as unknown as EngineInternals).selectStrategyCore(
+        AUTO_REQUEST,
+        makeSelectionContext()
+      );
+      expect(selection.selectionSource).toBe('heuristic');
+      expect(selection.strategy.getMetadata().name).toBe(HEAVY);
+    });
+
+    it('WITH prefer_speed the heavy strategy is deprioritized below the cheap equivalent', () => {
+      pinPoolScores({ [CHEAP]: 1.0, [HEAVY]: 1.5 });
+      const selection = (engine as unknown as EngineInternals).selectStrategyCore(
+        AUTO_REQUEST,
+        makeSelectionContext({ preferSpeed: true })
+      );
+      expect(selection.selectionSource).toBe('heuristic');
+      expect(selection.strategy.getMetadata().name).toBe(CHEAP);
+    });
+
+    it('soft signal only: with prefer_speed and ONLY the heavy strategy suitable, it is still selected', () => {
+      pinPoolScores({ [HEAVY]: 1.5 });
+      const selection = (engine as unknown as EngineInternals).selectStrategyCore(
+        AUTO_REQUEST,
+        makeSelectionContext({ preferSpeed: true })
+      );
+      expect(selection.selectionSource).toBe('heuristic');
+      expect(selection.strategy.getMetadata().name).toBe(HEAVY);
     });
   });
 });

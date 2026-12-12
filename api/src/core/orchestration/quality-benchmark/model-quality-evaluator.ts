@@ -30,7 +30,26 @@
  * NO external HTTP. NO secret values.
  */
 
+import { executeCode, CodeExecutionDisabledError } from '@/core/sandbox/code-execution';
+import { SandboxUnavailableError } from '@/core/sandbox/container-sandbox';
+import { buildInlineHarness, parseHarnessOutput } from '@/runtime/sandbox-harness';
+
+/** Wall-clock budget for one sandboxed rubric run (clamped by sandbox policy).
+ *  Generous on purpose: cold container start under Docker contention can take
+ *  several seconds. `QUALITY_RUBRIC_SANDBOX_TIMEOUT_MS` overrides it (1s to 120s). */
+function rubricSandboxTimeoutMs(): number {
+  const raw = Number(process.env.QUALITY_RUBRIC_SANDBOX_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 1_000 ? Math.min(120_000, Math.floor(raw)) : 25_000;
+}
+
 export interface EvaluationResult {
+  /**
+   * True when a part of the evaluation could not be measured because code did
+   * not run (sandbox disabled or unavailable, harness fault). The numeric scores
+   * are then placeholders, not a verdict: callers leave the result out of any
+   * average instead of counting a 0.
+   */
+  readonly unscored?: boolean;
   readonly score: number; // 0..1
   readonly dimensionScores: Readonly<Record<string, number>>;
   readonly passed: boolean;
@@ -51,10 +70,15 @@ export interface BenchmarkTask {
 
 /**
  * Evaluates a code unit test rubric. Extracts the function from the
- * output (handles markdown code fences) and runs each test case.
- * Returns the fraction of passed cases as the coding score.
+ * output (handles markdown code fences) and runs each test case inside the
+ * container sandbox (network-disabled, read-only, capability-dropped — see
+ * `core/sandbox/container-sandbox.ts`). Model-derived code is NEVER evaluated
+ * in the API process (audit finding CI-CHAT-V3-0001: `new Function` on model
+ * output is remote code execution). When the sandbox is disabled or
+ * unavailable the rubric fails closed with `codingScore: 0` — no host
+ * fallback.
  */
-function evaluateCodeUnitTest(
+async function evaluateCodeUnitTest(
   output: string,
   rubric: {
     languageHint: string;
@@ -62,12 +86,13 @@ function evaluateCodeUnitTest(
     cases: ReadonlyArray<{ input: unknown; expected: unknown }>;
     partialCredit: boolean;
   }
-): {
+): Promise<{
   codingScore: number;
   instructionFollowingScore: number;
   structuredOutputScore: number;
   notes: string[];
-} {
+  unscored?: boolean;
+}> {
   const notes: string[] = [];
   // Strip markdown fences if present
   let code = output.trim();
@@ -87,27 +112,79 @@ function evaluateCodeUnitTest(
   }
   notes.push('function_found');
 
-  // Attempt to execute the function. Sandboxed in a vm-like Function constructor.
-  let fn: ((arg: unknown) => unknown) | null = null;
+  // Execute the harness in the container sandbox. Fail-closed: sandbox
+  // disabled or Docker unavailable → no execution, and the result is UNSCORED
+  // (not a 0 for the model). Never fall back to an in-process interpreter.
+  //
+  // The program is the shared harness (runtime/sandbox-harness.ts): the model's
+  // code runs in a child process that never sees the expected values, and the
+  // verdict is the one line the parent prints with this run's nonce. A program
+  // that prints a forged verdict and exits, calls process.exit / process.kill /
+  // process.abort, or throws before the cases run therefore cannot raise its
+  // own score.
+  const unscoredResult = (note: string) => ({
+    codingScore: 0,
+    instructionFollowingScore: 0.5,
+    structuredOutputScore: 0.7,
+    notes: [...notes, note],
+    unscored: true,
+  });
+  const tests = rubric.cases.map((c) => ({ args: [c.input], expected: c.expected }));
+  const timeoutMs = rubricSandboxTimeoutMs();
+  const harness = buildInlineHarness('javascript', code, rubric.functionName, tests, { timeoutMs });
+  let outcome: 'ok' | 'timeout' | 'error' | 'oom' | 'blocked';
+  let stdout: string;
+  let stderr: string;
   try {
-    const wrapped = `${code}\nreturn ${rubric.functionName};`;
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
-    fn = new Function(wrapped)() as (arg: unknown) => unknown;
+    const result = await executeCode({
+      language: 'javascript',
+      code: harness.script,
+      timeoutMs,
+    });
+    outcome = result.outcome;
+    stdout = result.stdout;
+    stderr = result.stderr;
   } catch (e) {
-    notes.push(`compile_error: ${(e as Error).message.substring(0, 100)}`);
-    return { codingScore: 0, instructionFollowingScore: 0.5, structuredOutputScore: 0.7, notes };
+    if (e instanceof CodeExecutionDisabledError || e instanceof SandboxUnavailableError) {
+      return unscoredResult('code_execution_unavailable_fail_closed');
+    }
+    return unscoredResult(`sandbox_error: ${(e as Error).message.substring(0, 100)}`);
   }
 
-  // Run cases
-  let passed = 0;
-  for (const c of rubric.cases) {
-    try {
-      const result = fn!(c.input);
-      if (result === c.expected) passed += 1;
-    } catch {
-      // Case threw — counts as fail
-    }
+  if (outcome !== 'ok') {
+    // The container itself was stopped or refused: no verdict on the code.
+    return unscoredResult(`sandbox_run_${outcome}`);
   }
+
+  // 'local' only labels the discarded metadata: the program ran in the container sandbox.
+  const verdict = parseHarnessOutput(
+    'javascript',
+    rubric.functionName,
+    tests,
+    stdout,
+    stderr,
+    'local',
+    harness.nonce
+  );
+  const status = verdict.details.status;
+  if (status === 'error') {
+    // No authenticated verdict: the harness or the sandbox failed, not the model.
+    return unscoredResult(`sandbox_no_verdict: ${verdict.details.reason ?? 'unknown'}`);
+  }
+  if (status === 'timeout') {
+    notes.push('sandbox_run_timeout');
+    return {
+      codingScore: 0,
+      instructionFollowingScore: 1.0,
+      structuredOutputScore: fenceMatch ? 0.8 : 1.0,
+      notes,
+    };
+  }
+  if (verdict.details.reason === 'load_error' || verdict.details.reason === 'no_results') {
+    notes.push(`code_${verdict.details.reason}`);
+  }
+  const passed = verdict.details.passedCases;
+  notes.push('executed_in_sandbox');
   const codingScore = passed / rubric.cases.length;
   notes.push(`unit_tests: ${passed}/${rubric.cases.length}`);
 
@@ -316,7 +393,10 @@ function evaluateTwoLineBugFix(
 
 // ─── Top-level dispatcher ────────────────────────────────────────────────
 
-export function evaluateTaskOutput(task: BenchmarkTask, output: string): EvaluationResult {
+export async function evaluateTaskOutput(
+  task: BenchmarkTask,
+  output: string
+): Promise<EvaluationResult> {
   if (!output || typeof output !== 'string') {
     return {
       score: 0,
@@ -329,10 +409,12 @@ export function evaluateTaskOutput(task: BenchmarkTask, output: string): Evaluat
   const rubric = task.rubric as { kind: string } & Record<string, unknown>;
   let dimensionScores: Record<string, number> = {};
   let notes: string[] = [];
+  let unscored = false;
 
   switch (rubric.kind) {
     case 'codeUnitTest': {
-      const r = evaluateCodeUnitTest(output, rubric as never);
+      const r = await evaluateCodeUnitTest(output, rubric as never);
+      unscored = r.unscored === true;
       dimensionScores = {
         coding: r.codingScore,
         instruction_following: r.instructionFollowingScore,
@@ -406,5 +488,6 @@ export function evaluateTaskOutput(task: BenchmarkTask, output: string): Evaluat
     dimensionScores,
     passed: finalScore >= 0.5,
     notes,
+    ...(unscored ? { unscored: true } : {}),
   };
 }

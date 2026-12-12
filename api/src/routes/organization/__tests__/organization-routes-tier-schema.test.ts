@@ -54,6 +54,14 @@ vi.mock('@/middleware/auth-middleware', () => ({
       // no-op: RBAC coarse gate isn't under test here
     },
   requirePlatformAdmin: () => requirePlatformAdminPreHandlerMock,
+  // The PUT route now asks whether the caller is a platform admin (tier changes
+  // are platform-admin only — see organization-routes-tier-authz.test.ts). This
+  // suite is about the tier ENUM, so it treats the caller as one.
+  isPlatformAdminRequest: () => true,
+}));
+
+vi.mock('@/services/security-audit-service', () => ({
+  recordSecurityEvent: vi.fn(async () => {}),
 }));
 
 vi.mock('@/middleware/require-permission-middleware', () => ({
@@ -93,10 +101,16 @@ describe('organization-routes-clean — tier enum (HTTP behavior)', () => {
     requirePlatformAdminPreHandlerMock.mockImplementation(async () => {
       // default: caller passes the platform-admin gate
     });
-    server = Fastify();
+    // Build on a LOCAL instance and publish it only once ready. Under load the
+    // 10 s hookTimeout fired on the first (heavy) import, and the still-running
+    // hook then registered the routes on the NEXT test's `server`, which
+    // surfaced as "Method 'GET' already declared for route '/v1/organizations'"
+    // (2026-11-06 full-suite run). A late hook now only touches its own orphan.
+    const instance = Fastify();
     const { organizationRoutesClean } = await import('@/routes/organization/organization-routes-clean');
-    await organizationRoutesClean(server);
-    await server.ready();
+    await organizationRoutesClean(instance);
+    await instance.ready();
+    server = instance;
   });
 
   afterEach(async () => {

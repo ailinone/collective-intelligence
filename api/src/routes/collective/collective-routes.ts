@@ -28,7 +28,8 @@
  */
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { authenticate } from '@/middleware/auth-middleware';
+import { authenticate, isPlatformAdminRequest } from '@/middleware/auth-middleware';
+import { isModelIdentityHidden, maskModelIdentityDeep } from '@/utils/branding';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { createRouteRateLimit } from '@/api/middleware/route-rate-limit';
@@ -81,6 +82,9 @@ function shapeSignal(signal: CollectiveSignalRecord): Record<string, unknown> {
     modelId: signal.modelId,
     providerId: signal.providerId,
     role: signal.role,
+    // 0007a/0007b — DAG reconstruction substrate
+    participantIndex: signal.participantIndex,
+    parents: signal.parents,
     decision: {
       type: signal.decisionType,
       value: signal.decisionValue,
@@ -96,6 +100,18 @@ function shapeSignal(signal: CollectiveSignalRecord): Record<string, unknown> {
     },
     createdAt: signal.createdAt.toISOString(),
   };
+}
+
+/**
+ * Under AILIN_HIDE_MODELS the real model and provider of every collective
+ * participant (signal `modelId` / `providerId`, plus any identity inside the
+ * run `metadata`, `config` and persisted trace spans) must not reach a tenant.
+ * Platform operators keep the raw payload: they read it to audit the
+ * collective. Authorization comes from the authenticated principal only.
+ */
+function maskForCaller<T>(req: FastifyRequest, payload: T): T {
+  if (!isModelIdentityHidden() || isPlatformAdminRequest(req)) return payload;
+  return maskModelIdentityDeep(payload);
 }
 
 // ─── Auth helpers ───────────────────────────────────────────────────────
@@ -162,11 +178,13 @@ export async function registerCollectiveRoutes(server: FastifyInstance): Promise
           return reply.status(404).send({ error: 'run not found' });
         }
 
-        return reply.status(200).send({
-          run: shapeRun(fetched.run),
-          signals: fetched.signals.map(shapeSignal),
-          signalCount: fetched.signals.length,
-        });
+        return reply.status(200).send(
+          maskForCaller(req, {
+            run: shapeRun(fetched.run),
+            signals: fetched.signals.map(shapeSignal),
+            signalCount: fetched.signals.length,
+          })
+        );
       } catch (err) {
         log.error(
           {
@@ -221,12 +239,14 @@ export async function registerCollectiveRoutes(server: FastifyInstance): Promise
           return reply.status(404).send({ error: 'trace not persisted for this run' });
         }
 
-        return reply.status(200).send({
-          runId: fetched.run.id,
-          strategy: fetched.run.strategy,
-          spanCount: spans.length,
-          spans,
-        });
+        return reply.status(200).send(
+          maskForCaller(req, {
+            runId: fetched.run.id,
+            strategy: fetched.run.strategy,
+            spanCount: spans.length,
+            spans,
+          })
+        );
       } catch (err) {
         log.error(
           {
@@ -269,10 +289,12 @@ export async function registerCollectiveRoutes(server: FastifyInstance): Promise
 
       try {
         const runs = await listCollectiveRunsByRequestId(query.requestId, organizationId, limit);
-        return reply.status(200).send({
-          runs: runs.map(shapeRun),
-          count: runs.length,
-        });
+        return reply.status(200).send(
+          maskForCaller(req, {
+            runs: runs.map(shapeRun),
+            count: runs.length,
+          })
+        );
       } catch (err) {
         log.error(
           {

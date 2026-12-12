@@ -16,6 +16,7 @@
 import { BaseStrategy, safeResponseContent, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import { resolvePreferredExecutor } from './preferred-model-helper';
+import { collectiveSelectionMode, requestVerifiers, selectByVerifier } from './candidate-selection';
 import { PoolBuilder } from '@/core/pool/pool-builder';
 import type {
   ChatRequest,
@@ -230,7 +231,7 @@ export class ParallelStrategy extends BaseStrategy {
     });
 
     // Select best response
-    const bestExecution = this.selectBestExecution(executions);
+    const bestExecution = this.selectBestExecution(executions, request, context);
 
     // Calculate total cost and duration
     const totalCost = executions.reduce((sum, e) => sum + e.cost, 0);
@@ -309,7 +310,7 @@ export class ParallelStrategy extends BaseStrategy {
       type: 'phase_start',
       summary: 'Parallel: 2 models competing.',
     });
-    yield this.progressChunk('2 models executing in parallel...', 0, 2);
+    yield this.progressChunk('2 models executing in parallel...', 0, 2, { key: '2 models executing in parallel...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const result = await this.execute(request, context);
@@ -318,7 +319,7 @@ export class ParallelStrategy extends BaseStrategy {
       type: 'synthesis_complete',
       summary: 'Parallel: best response selected.',
     });
-    yield this.progressChunk('Best response selected.', 1, 2);
+    yield this.progressChunk('Best response selected.', 1, 2, { key: 'Best response selected.' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     yield result.finalResponse;
@@ -669,34 +670,25 @@ export class ParallelStrategy extends BaseStrategy {
   }
 
   /**
-   * Select best execution from parallel results
-   *
-   * Selection criteria:
-   * 1. Must be successful
-   * 2. Higher quality score
-   * 3. Longer, more detailed response (tie-breaker)
+   * Select the best successful execution. With COLLECTIVE_SELECTION_MODE=verifier
+   * (R2-05): the one an objective verifier passes, else the strongest model's
+   * (executions keep the model ranking order). Otherwise the legacy content
+   * score (quality heuristic, length, finish reason).
    */
-  private selectBestExecution(executions: ModelExecution[]): ModelExecution {
-    // Filter successful
+  private selectBestExecution(executions: ModelExecution[], request: ChatRequest, context: OrchestrationContext): ModelExecution {
     const successful = executions.filter((e) => e.success);
-
     if (successful.length === 0) {
       throw new Error('No successful executions');
     }
-
     if (successful.length === 1) {
       return successful[0];
     }
-
-    // Score each execution
-    const scored = successful.map((execution) => ({
-      execution,
-      score: this.scoreExecution(execution),
-    }));
-
-    // Sort by score descending
+    if (collectiveSelectionMode() === 'verifier') {
+      const candidates = successful.map((item, rank) => ({ item, rank, text: safeResponseContent(item.response) }));
+      return selectByVerifier(candidates, requestVerifiers(request, context)).chosen.item;
+    }
+    const scored = successful.map((execution) => ({ execution, score: this.scoreExecution(execution) }));
     scored.sort((a, b) => b.score - a.score);
-
     return scored[0].execution;
   }
 

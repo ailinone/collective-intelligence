@@ -17,10 +17,18 @@
  * Integration: Called from continuous-benchmark-job after benchmark run completes.
  * Instead of directly upserting weights, the job should call evaluateChallenger()
  * first and only promote if approved.
+ *
+ * R2-09 (CI7-F09): a challenger is promoted only with at least
+ * CC_MIN_CHALLENGER_SAMPLES results (30) AND the lower bound of the 95%
+ * bootstrap interval of (challenger - champion) above zero, besides the
+ * margin. A niche without a champion is not "promoted" (there is nothing to
+ * beat). A promotion MERGES the challenger into the champion's running mean,
+ * weighted by sample counts, instead of overwriting it with a few samples.
  */
 import { prisma } from '@/database/client';
 import { logger } from '@/utils/logger';
 import { ciMetrics } from '@/observability/ci-metrics';
+import { differenceOfMeans } from '@/core/evaluation/off-policy-estimators';
 
 const log = logger.child({ component: 'champion-challenger' });
 
@@ -32,8 +40,15 @@ const CONFIG = {
   /** Minimum sample count before a champion can be challenged */
   minChampionSamples: parseInt(process.env.CC_MIN_CHAMPION_SAMPLES || '10', 10),
   /** Minimum sample count for challenger data to be considered */
-  minChallengerSamples: parseInt(process.env.CC_MIN_CHALLENGER_SAMPLES || '3', 10),
+  minChallengerSamples: parseInt(process.env.CC_MIN_CHALLENGER_SAMPLES || '30', 10),
 };
+
+interface ChallengerAggregate {
+  avgQuality: number;
+  successRate: number;
+  sampleCount: number;
+  qualities: number[];
+}
 
 export interface BenchmarkResult {
   taskType: string;
@@ -85,33 +100,32 @@ export interface ChampionChallengerResult {
 /**
  * Aggregates benchmark results into per-(taskType, complexity, strategy) metrics.
  */
-function aggregateChallengerResults(
-  results: BenchmarkResult[]
-): Map<string, { avgQuality: number; successRate: number; sampleCount: number }> {
-  const buckets = new Map<string, { totalQuality: number; successCount: number; count: number }>();
-
+function aggregateChallengerResults(results: BenchmarkResult[]): Map<string, ChallengerAggregate> {
+  const buckets = new Map<string, { qualities: number[]; successCount: number }>();
   for (const r of results) {
+    if (!Number.isFinite(r.qualityScore)) continue;
     const key = `${r.taskType}|${r.complexity}|${r.strategy}`;
-    const bucket = buckets.get(key) ?? { totalQuality: 0, successCount: 0, count: 0 };
-    bucket.totalQuality += r.qualityScore;
+    const bucket = buckets.get(key) ?? { qualities: [], successCount: 0 };
+    bucket.qualities.push(r.qualityScore);
     bucket.successCount += r.success ? 1 : 0;
-    bucket.count += 1;
     buckets.set(key, bucket);
   }
-
-  const aggregated = new Map<
-    string,
-    { avgQuality: number; successRate: number; sampleCount: number }
-  >();
+  const aggregated = new Map<string, ChallengerAggregate>();
   for (const [key, bucket] of buckets) {
+    const n = bucket.qualities.length;
     aggregated.set(key, {
-      avgQuality: bucket.count > 0 ? bucket.totalQuality / bucket.count : 0,
-      successRate: bucket.count > 0 ? bucket.successCount / bucket.count : 0,
-      sampleCount: bucket.count,
+      avgQuality: n > 0 ? bucket.qualities.reduce((a, b) => a + b, 0) / n : 0,
+      successRate: n > 0 ? bucket.successCount / n : 0,
+      sampleCount: n,
+      qualities: bucket.qualities,
     });
   }
-
   return aggregated;
+}
+
+/** 95% bootstrap interval of challenger quality minus the champion's mean. */
+function deltaInterval(challenger: ChallengerAggregate, champion: StrategyWeightRow) {
+  return differenceOfMeans(challenger.qualities, [champion.avgQuality]);
 }
 
 /**
@@ -166,25 +180,18 @@ export async function evaluateChallenger(
 
     const champion = championMap.get(key);
 
-    // No existing champion — this is a new entry, auto-promote
+    // No champion to beat: nothing is promoted (CI7-F09; a new niche learns online).
     if (!champion || champion.sampleCount < CONFIG.minChampionSamples) {
-      const [taskType, complexity, strategy] = key.split('|');
-      promoted.push({
-        taskType,
-        complexity,
-        strategy,
-        championQuality: champion?.avgQuality ?? 0,
-        challengerQuality: challenger.avgQuality,
-        delta: challenger.avgQuality - (champion?.avgQuality ?? 0),
-      });
+      unchanged++;
       continue;
     }
 
     const delta = challenger.avgQuality - champion.avgQuality;
+    const interval = deltaInterval(challenger, champion);
     const [taskType, complexity, strategy] = key.split('|');
 
-    // Check for critical degradation
-    if (delta < -CONFIG.degradationLimit) {
+    // Critical degradation: beyond the limit AND significantly below the champion
+    if (delta < -CONFIG.degradationLimit && interval.upper < 0) {
       hasCriticalDegradation = true;
       rejected.push({
         taskType,
@@ -198,8 +205,8 @@ export async function evaluateChallenger(
       continue;
     }
 
-    // Check for promotion
-    if (delta >= CONFIG.promotionThreshold) {
+    // Promotion: the margin AND the 95% lower bound above zero
+    if (delta >= CONFIG.promotionThreshold && interval.lower > 0) {
       promoted.push({
         taskType,
         complexity,
@@ -285,6 +292,7 @@ export async function promoteChallenger(
   }
 
   const challengerMap = aggregateChallengerResults(challengerResults);
+  const championMap = await loadChampionWeights();
   const promotedKeys = new Set(
     evaluation.promoted.map((p) => `${p.taskType}|${p.complexity}|${p.strategy}`)
   );
@@ -293,13 +301,20 @@ export async function promoteChallenger(
     if (!promotedKeys.has(key)) continue;
 
     const [taskType, complexity, strategy] = key.split('|');
-    const weight = 1.0 + challenger.avgQuality * 0.5;
+    const champion = championMap.get(key);
+    const n0 = champion?.sampleCount ?? 0;
+    const n = n0 + challenger.sampleCount;
+    const merge = (old: number | undefined, fresh: number): number =>
+      n > 0 ? ((old ?? 0) * n0 + fresh * challenger.sampleCount) / n : fresh;
+    const avgQuality = merge(champion?.avgQuality, challenger.avgQuality);
+    const successRate = merge(champion?.successRate, challenger.successRate);
+    const weight = 1.0 + avgQuality * 0.5;
 
     await prisma.strategyWeight.upsert({
       where: { taskType_complexity_strategy: { taskType, complexity, strategy } },
       update: {
-        avgQuality: challenger.avgQuality,
-        successRate: challenger.successRate,
+        avgQuality,
+        successRate,
         weight,
         sampleCount: { increment: challenger.sampleCount },
       },
@@ -315,9 +330,6 @@ export async function promoteChallenger(
       },
     });
 
-    log.info(
-      { taskType, complexity, strategy, quality: challenger.avgQuality, weight },
-      'Strategy weight promoted'
-    );
+    log.info({ taskType, complexity, strategy, quality: avgQuality, weight }, 'Strategy weight promoted (merged)');
   }
 }

@@ -48,6 +48,12 @@ export interface ExtendedFastifyRequest extends Omit<FastifyRequest, 'user'> {
    */
   actingUserEmail?: string;
   actingUserTenant?: string;
+  /**
+   * True only after attachForwardedActorIdentity verified the actor token and
+   * replaced the key's identity with the acting user (end-user memory uses it
+   * to treat `userId` as a real person rather than the key owner).
+   */
+  forwardedActorVerified?: boolean;
   organizationTier?: string;
   userContext?: OrchestrationContext;
   metricsStartTime?: bigint;

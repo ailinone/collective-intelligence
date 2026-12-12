@@ -43,7 +43,7 @@
  * first and downstream consumers can begin depending on a uniform shape.
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import {
   incrementPromptMetric,
   PROMPT_METRIC_NAMES,

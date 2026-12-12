@@ -458,7 +458,7 @@ export const ONTOLOGY_SEED: ReadonlyArray<OntologyEntry> = [
     narrower: [],
   },
   {
-    // Added 2026-09-05 (LOTE AO): present in the legacy union since
+    // Added 2026-09-05: present in the legacy union since
     // 2026-06-11 but never seeded — `legacy-capability-uri.test.ts` only
     // missed it because its manual union mirror was equally stale.
     slug: 'image_upscale',
@@ -551,7 +551,7 @@ export const ONTOLOGY_SEED: ReadonlyArray<OntologyEntry> = [
     narrower: [],
   },
   {
-    // Added LOTE AX (2026-09-06): distinct from `audio_generation` (TTS) —
+    // Added 2026-09-06: distinct from `audio_generation` (TTS) —
     // structured composition plans, minutes-long output, no "spoken text"
     // input. ElevenLabs Music (`POST /v1/music`) onboarding.
     slug: 'music_generation',

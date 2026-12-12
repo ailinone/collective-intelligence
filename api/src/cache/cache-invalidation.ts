@@ -64,7 +64,13 @@ export class CacheInvalidationService {
 
     try {
       // Subscribe to cache invalidation channel
-      const subscriber = this.redis.duplicate();
+      // A subscriber must queue its first command until the socket is up and
+      // must not inherit the fail-fast command timeout of the request client.
+      const subscriber = this.redis.duplicate({
+        enableOfflineQueue: true,
+        commandTimeout: undefined,
+        maxRetriesPerRequest: null,
+      });
 
       await subscriber.subscribe('cache:invalidation', (err) => {
         if (err) {

@@ -44,6 +44,10 @@
 
 import type { ChatRequest, ChatMessage, OrchestrationContext, ModelCapability } from '@/types';
 import {
+  stampExecutionSystemPrompt,
+  stripClientExecutionSystemPrompt,
+} from './execution-system-prompt-inheritance';
+import {
   renderSlotAugmentation,
   hashSlotValues,
   validatePromptSlots,
@@ -379,12 +383,20 @@ export function withExecutionSystemPrompt(
   context: OrchestrationContext
 ): ChatRequest {
   const prompt = buildExecutionSystemPrompt(request, context);
-  if (!prompt) return request;
+  // No prompt built: still clear any client-supplied carrier so nothing
+  // the engine did not write can reach a provider (2026-11).
+  if (!prompt) return stripClientExecutionSystemPrompt(request);
 
-  return {
-    ...request,
-    messages: [{ role: 'system', content: prompt }, ...request.messages],
-  };
+  // Prepend to `messages` AND stamp the carrier (2026-11): strategy
+  // sub-requests replace `messages` but spread the request, so the carrier
+  // is what lets BaseStrategy.executeModel re-inherit the prompt.
+  return stampExecutionSystemPrompt(
+    {
+      ...request,
+      messages: [{ role: 'system', content: prompt }, ...request.messages],
+    },
+    prompt
+  );
 }
 
 export function injectExecutionSystemPrompt(

@@ -28,8 +28,20 @@ import { AudioOrchestrationService } from '@/services/audio-orchestration-servic
 import { getProviderRegistry } from '@/providers/provider-registry';
 import { getTranslationService } from '@/services/translation-service';
 import type { ChatMessage, OrchestrationContext } from '@/types';
-import { isObject } from '@/utils/type-guards';
 import WebSocket from 'ws';
+import {
+  VoiceTurnController,
+  type ResponseContext,
+} from '@/providers/realtime-voice/voice-turn-controller';
+import {
+  readChatStream,
+  type StreamedToolCall,
+} from '@/providers/realtime-voice/chat-stream-reader';
+import {
+  functionCallEvent,
+  normalizeRealtimeTools,
+  toChatCompletionTools,
+} from '@/providers/realtime-voice/realtime-tools';
 
 const log = logger.child({ component: 'AilinRealtimeClient' });
 
@@ -49,6 +61,24 @@ const VAD_ENERGY_THRESHOLD = 200; // RMS energy threshold for speech detection (
 const DEEPGRAM_ENDPOINTING_MS = 200; // Phrase boundary: 200ms pause → is_final
 const DEEPGRAM_SAMPLE_RATE = 24000; // PCM sample rate from client
 const DEEPGRAM_ENCODING = 'linear16'; // Int16 PCM
+
+/**
+ * `semantic` (default): frame VAD, semantic end of turn and barge-in
+ * (voice-turn-controller.ts). `legacy`: the previous timer, which ends a turn
+ * only when audio packets stop arriving.
+ */
+function compositeTurnDetection(): 'semantic' | 'legacy' {
+  return (process.env.REALTIME_COMPOSITE_TURN_DETECTION ?? '').trim().toLowerCase() === 'legacy'
+    ? 'legacy'
+    : 'semantic';
+}
+
+/** How a TTS strategy streams one response's audio and learns that it was interrupted. */
+interface AudioOut {
+  aborted(): boolean;
+  signal?: AbortSignal;
+  onAudio(): void;
+}
 
 export interface AilinSessionConfig {
   modalities?: ('text' | 'audio')[];
@@ -92,6 +122,10 @@ export class AilinRealtimeClient extends EventEmitter {
   private ttsQueue: Promise<void> = Promise.resolve(); // Ordered TTS queue
   private phraseCounter = 0;
 
+  // Frame VAD + semantic end of turn + barge-in (R3-17); null in legacy mode.
+  private turns: VoiceTurnController | null = null;
+  private turnTicker: ReturnType<typeof setInterval> | null = null;
+
   constructor(config: {
     organizationId: string;
     userId: string;
@@ -125,6 +159,8 @@ export class AilinRealtimeClient extends EventEmitter {
         );
         this.startVadTimer();
       }
+    } else if (compositeTurnDetection() === 'semantic') {
+      this.startTurnController();
     } else {
       this.startVadTimer();
     }
@@ -147,6 +183,11 @@ export class AilinRealtimeClient extends EventEmitter {
     this.conversationHistory.push({ role: 'user', content: text });
   }
 
+  /** The client's result for a tool the model called; `response.create` then continues. */
+  sendToolResult(callId: string, output: string): void {
+    this.conversationHistory.push({ role: 'tool', tool_call_id: callId, content: output });
+  }
+
   sendAudio(buffer: Buffer): void {
     // ── Streaming STT path (translation mode) ──────────────────
     // Forward audio directly to Deepgram WebSocket.
@@ -156,7 +197,12 @@ export class AilinRealtimeClient extends EventEmitter {
       return;
     }
 
-    // ── Legacy batch path (non-translation / chat mode) ────────
+    if (this.turns) {
+      this.turns.pushAudio(buffer);
+      return;
+    }
+
+    // ── Legacy batch path (REALTIME_COMPOSITE_TURN_DETECTION=legacy) ──
     this.audioChunks.push(buffer);
     const now = Date.now();
     this.lastAudioTime = now;
@@ -178,6 +224,8 @@ export class AilinRealtimeClient extends EventEmitter {
 
   requestResponse(): void {
     if (!this.connected || !this.sessionConfig) return;
+    // Push-to-talk: the client committed the audio of a turn still open.
+    if (this.turns?.commitNow()) return;
     this.cancelled = false;
     this.activeAbort = new AbortController();
 
@@ -191,8 +239,8 @@ export class AilinRealtimeClient extends EventEmitter {
       });
     } else if (this.conversationHistory.length > 0) {
       const lastMsg = this.conversationHistory[this.conversationHistory.length - 1];
-      if (lastMsg.role === 'user') {
-        this.processTextInput(lastMsg.content as string).catch((err: unknown) => {
+      if (lastMsg.role === 'user' || lastMsg.role === 'tool') {
+        this.processTextInput(this.activeAbort.signal).catch((err: unknown) => {
           const message = err instanceof Error ? err.message : String(err);
           log.error({ requestId: this.requestId, error: message }, 'Text pipeline failed');
           this.emit('error', { type: 'error', error: { type: 'processing_error', message } });
@@ -202,6 +250,7 @@ export class AilinRealtimeClient extends EventEmitter {
   }
 
   cancelResponse(): void {
+    if (this.turns?.cancelResponse('client_cancel')) return;
     this.cancelled = true;
     this.activeAbort?.abort();
     this.emit('response.cancelled', { type: 'response.cancelled' });
@@ -210,6 +259,7 @@ export class AilinRealtimeClient extends EventEmitter {
   disconnect(): void {
     this.cancelled = true;
     this.activeAbort?.abort();
+    this.stopTurnController();
     this.stopVadTimer();
     this.stopStreamingSTT();
     this.connected = false;
@@ -261,34 +311,28 @@ export class AilinRealtimeClient extends EventEmitter {
     if (this.sessionConfig?.translation?.enabled) {
       await this.processAudioTranslation(sttResult.text, pipeStart);
     } else {
-      await this.processTextInput(sttResult.text);
+      await this.processTextInput(this.activeAbort?.signal ?? new AbortController().signal);
     }
   }
 
-  private async processTextInput(_userText: string): Promise<void> {
+  /**
+   * One response of the composite pipeline: chat stream -> sentence-level TTS.
+   * `signal` aborts both (barge-in or client cancel); `context` records the
+   * marks of the turn when the turn controller drives it.
+   */
+  private async processTextInput(signal: AbortSignal, context?: ResponseContext): Promise<void> {
     const pipeStart = Date.now();
     const wantAudio = this.hasAudioModality();
-    let fullResponse = '';
-
-    // TTS pipeline state
+    const aborted = () => this.cancelled || signal.aborted;
     let ttsPending: Promise<void> = Promise.resolve();
     let pendingText = '';
     let lastFlushTime = Date.now();
 
     const flushToTTS = (text: string): void => {
-      if (!text.trim() || this.cancelled || !wantAudio) return;
-      const textToSpeak = text;
+      if (!text.trim() || aborted() || !wantAudio) return;
       lastFlushTime = Date.now();
-      log.info(
-        {
-          requestId: this.requestId,
-          textLen: textToSpeak.length,
-          text: textToSpeak.substring(0, 60),
-        },
-        'Pipeline: TTS flush'
-      );
       ttsPending = ttsPending.then(() =>
-        this.synthesizeAndStreamAudio(textToSpeak).catch((err) => {
+        this.synthesizeAndStreamAudio(text, signal, context).catch((err) => {
           log.warn(
             { requestId: this.requestId, error: err instanceof Error ? err.message : String(err) },
             'Pipeline: TTS chunk failed (text delivered)'
@@ -297,156 +341,129 @@ export class AilinRealtimeClient extends EventEmitter {
       );
     };
 
-    // HTTP loopback to own /v1/chat/completions — reliable SSE parsing, full middleware stack
-    const baseUrl = process.env.API_BASE_URL || `http://127.0.0.1:${process.env.PORT || '3000'}`;
-    log.info({ requestId: this.requestId, wantAudio }, 'Pipeline: chat stream start');
-
+    let streamed: { text: string; toolCalls: StreamedToolCall[] };
     try {
-      const response = await fetch(`${baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(this.authToken ? { Authorization: `Bearer ${this.authToken}` } : {}),
-          'X-Organization-Id': this.organizationId,
-          'X-User-Id': this.userId,
-        },
-        body: JSON.stringify({
-          model: 'ailin-fast', // L9: Virtual alias — strategy:speed, diversifies providers
-          messages: this.buildMessages(),
-          temperature: this.sessionConfig?.temperature ?? 0.8,
-          max_tokens: 1024,
-          stream: true,
-          prefer_speed: true, // L9: Prioritize low-latency providers in triage
-          metadata: { max_retry_attempts: 5 }, // L9: Limit retry cascade (default is 1154 candidates!)
-        }),
-        signal: this.activeAbort?.signal ?? AbortSignal.timeout(20000), // L9: 20s max for chat — fail fast
-      });
-
-      if (!response.ok)
-        throw new Error(
-          `Chat API ${response.status}: ${(await response.text()).substring(0, 200)}`
-        );
-
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error('No response body');
-      const decoder = new TextDecoder();
-      let sseBuffer = '';
-
-      // SSE drain loop: continues until either the stream finishes (`done`)
-      // or we get cancelled. Use `instanceof Uint8Array` to narrow the chunk
-      // value, avoiding both the `any` widening from the underlying reader
-      // and the `as unknown as` laundering pattern.
-      while (!this.cancelled) {
-        const result = await reader.read();
-        if (result.done) break;
-        const value: unknown = result.value;
-        if (!(value instanceof Uint8Array)) continue;
-
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split('\n');
-        sseBuffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const data = line.slice(6).trim();
-          if (data === '[DONE]') continue;
-          try {
-            // SSE chunks come over the wire as `unknown` JSON. Narrow each
-            // level structurally so `.choices[0].delta.content` is type-safe.
-            const chunk: unknown = JSON.parse(data);
-            const choicesRaw = isObject(chunk)
-              ? (chunk as { choices?: unknown }).choices
-              : undefined;
-            // `Array.isArray` on `unknown` narrows to `any[]` (TS quirk),
-            // so explicitly re-annotate the array element as `unknown` to
-            // keep the chain honest.
-            const firstChoice: unknown =
-              Array.isArray(choicesRaw) && choicesRaw.length > 0 ? choicesRaw[0] : undefined;
-            const deltaObj = isObject(firstChoice)
-              ? (firstChoice as { delta?: unknown }).delta
-              : undefined;
-            const delta = isObject(deltaObj)
-              ? (deltaObj as { content?: unknown }).content
-              : undefined;
-            if (typeof delta === 'string' && delta.length > 0) {
-              fullResponse += delta;
-              pendingText += delta;
-              this.emit('response.text.delta', { type: 'response.text.delta', delta });
-
-              if (SENTENCE_DELIMITERS.test(delta) && pendingText.length >= MIN_TTS_CHARS) {
-                flushToTTS(pendingText);
-                pendingText = '';
-              } else if (
-                pendingText.length >= MIN_TTS_CHARS * 3 ||
-                (Date.now() - lastFlushTime > MAX_TTS_WAIT_MS &&
-                  pendingText.length >= MIN_TTS_CHARS)
-              ) {
-                flushToTTS(pendingText);
-                pendingText = '';
-              }
-            }
-          } catch {
-            /* skip */
+      const body = await this.openChatStream(signal);
+      streamed = await readChatStream(body, {
+        aborted,
+        onText: (delta) => {
+          context?.mark('first_text_at');
+          pendingText += delta;
+          this.emit('response.text.delta', { type: 'response.text.delta', delta });
+          const sentenceDone =
+            SENTENCE_DELIMITERS.test(delta) && pendingText.length >= MIN_TTS_CHARS;
+          const waitedTooLong =
+            pendingText.length >= MIN_TTS_CHARS * 3 ||
+            (Date.now() - lastFlushTime > MAX_TTS_WAIT_MS && pendingText.length >= MIN_TTS_CHARS);
+          if (sentenceDone || waitedTooLong) {
+            flushToTTS(pendingText);
+            pendingText = '';
           }
-        }
-      }
+        },
+      });
     } catch (err) {
-      if (this.cancelled) {
-        /* expected */
-      } else {
-        const msg = err instanceof Error ? err.message : 'Chat stream failed';
-        log.error({ requestId: this.requestId, error: msg }, 'Pipeline: chat error');
-        this.emit('error', { type: 'error', error: { type: 'chat_error', message: msg } });
-        return;
-      }
+      if (aborted()) return;
+      const msg = err instanceof Error ? err.message : 'Chat stream failed';
+      log.error({ requestId: this.requestId, error: msg }, 'Pipeline: chat error');
+      this.emit('error', { type: 'error', error: { type: 'chat_error', message: msg } });
+      return;
     }
 
     // Don't emit response.done after cancellation (response.cancelled already sent)
-    if (this.cancelled) return;
+    if (aborted()) return;
+    if (pendingText.trim()) flushToTTS(pendingText);
+    await ttsPending;
+    if (aborted()) return;
+    this.finishResponse(streamed, wantAudio, pipeStart);
+  }
 
+  private async openChatStream(signal: AbortSignal): Promise<ReadableStream<Uint8Array>> {
+    // HTTP loopback to own /v1/chat/completions — reliable SSE parsing, full middleware stack
+    const baseUrl = process.env.API_BASE_URL || `http://127.0.0.1:${process.env.PORT || '3000'}`;
+    const tools = normalizeRealtimeTools(this.sessionConfig?.tools);
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(this.authToken ? { Authorization: `Bearer ${this.authToken}` } : {}),
+        'X-Organization-Id': this.organizationId,
+        'X-User-Id': this.userId,
+      },
+      body: JSON.stringify({
+        model: 'ailin-fast', // L9: Virtual alias — strategy:speed, diversifies providers
+        messages: this.buildMessages(),
+        temperature: this.sessionConfig?.temperature ?? 0.8,
+        max_tokens: 1024,
+        stream: true,
+        prefer_speed: true, // L9: Prioritize low-latency providers in triage
+        metadata: { max_retry_attempts: 5 }, // L9: Limit retry cascade (default is 1154 candidates!)
+        ...(tools.length > 0 ? { tools: toChatCompletionTools(tools), tool_choice: 'auto' } : {}),
+      }),
+      // L9: 20s max for chat — fail fast; the signal also ends it on barge-in.
+      signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+    });
+    if (!response.ok) {
+      throw new Error(`Chat API ${response.status}: ${(await response.text()).substring(0, 200)}`);
+    }
+    if (!response.body) throw new Error('No response body');
+    return response.body;
+  }
+
+  /** History, tool calls and `response.done` of a response that ran to its end. */
+  private finishResponse(
+    streamed: { text: string; toolCalls: StreamedToolCall[] },
+    wantAudio: boolean,
+    pipeStart: number
+  ): void {
+    const { text, toolCalls } = streamed;
+    if (text || toolCalls.length > 0) {
+      this.conversationHistory.push({
+        role: 'assistant',
+        content: text,
+        ...(toolCalls.length > 0
+          ? {
+              tool_calls: toolCalls.map((call, index) => ({
+                id: call.id,
+                type: 'function' as const,
+                index,
+                function: { name: call.name, arguments: call.arguments },
+              })),
+            }
+          : {}),
+      });
+    }
+    for (const call of toolCalls) {
+      this.emit(
+        'response.function_call_arguments.done',
+        functionCallEvent({ callId: call.id, name: call.name, arguments: call.arguments })
+      );
+    }
     log.info(
       {
         requestId: this.requestId,
-        chatMs: Date.now() - pipeStart,
-        responseLen: fullResponse.length,
+        totalMs: Date.now() - pipeStart,
+        responseLen: text.length,
+        toolCalls: toolCalls.length,
       },
-      'Pipeline: chat complete'
-    );
-
-    // Flush remaining text to TTS
-    if (pendingText.trim()) {
-      flushToTTS(pendingText);
-    }
-
-    // Wait for all TTS to finish
-    await ttsPending;
-
-    // Store in history
-    if (fullResponse) {
-      this.conversationHistory.push({ role: 'assistant', content: fullResponse });
-    }
-
-    const totalMs = Date.now() - pipeStart;
-    log.info(
-      { requestId: this.requestId, totalMs, responseLen: fullResponse.length, hasAudio: wantAudio },
       'Pipeline: complete'
     );
-
-    // Emit response.done
+    const message = {
+      type: 'message',
+      role: 'assistant',
+      content: [
+        { type: 'text', text },
+        ...(wantAudio ? [{ type: 'audio', transcript: text }] : []),
+      ],
+    };
+    const calls = toolCalls.map((call) => ({
+      type: 'function_call',
+      call_id: call.id,
+      name: call.name,
+      arguments: call.arguments,
+    }));
     this.emit('response.done', {
       type: 'response.done',
-      response: {
-        output: [
-          {
-            type: 'message',
-            role: 'assistant',
-            content: [
-              { type: 'text', text: fullResponse },
-              ...(wantAudio ? [{ type: 'audio', transcript: fullResponse }] : []),
-            ],
-          },
-        ],
-      },
+      response: { output: text || calls.length === 0 ? [message, ...calls] : calls },
     });
   }
 
@@ -561,15 +578,24 @@ export class AilinRealtimeClient extends EventEmitter {
   // Target: <200ms first byte. Uses HTTP streaming from self-hosted sidecars
   // or Cartesia WebSocket for cloud. Falls back to batch via AudioOrchestrationService.
 
-  private async synthesizeAndStreamAudio(text: string): Promise<void> {
-    if (this.cancelled) return;
+  private async synthesizeAndStreamAudio(
+    text: string,
+    signal?: AbortSignal,
+    context?: ResponseContext
+  ): Promise<void> {
+    const out: AudioOut = {
+      aborted: () => this.cancelled || signal?.aborted === true,
+      signal,
+      onAudio: () => context?.mark('first_audio_at'),
+    };
+    if (out.aborted()) return;
     const ttsStart = Date.now();
 
     try {
       // Strategy 1: Direct HTTP streaming to self-hosted sidecar (lowest latency)
       const selfHostedTtsUrl = process.env.SELF_HOSTED_TTS_URL;
       if (selfHostedTtsUrl) {
-        const streamed = await this.streamFromSidecar(selfHostedTtsUrl, text, ttsStart);
+        const streamed = await this.streamFromSidecar(selfHostedTtsUrl, text, ttsStart, out);
         if (streamed) return;
         // Fall through to batch if streaming failed
       }
@@ -578,7 +604,7 @@ export class AilinRealtimeClient extends EventEmitter {
       const cartesiaAdapter = getProviderRegistry().get('cartesia');
       const cartesiaKey = cartesiaAdapter?.getApiKey();
       if (cartesiaKey) {
-        const streamed = await this.streamFromCartesia(cartesiaKey, text, ttsStart);
+        const streamed = await this.streamFromCartesia(cartesiaKey, text, ttsStart, out);
         if (streamed) return;
       }
 
@@ -591,11 +617,12 @@ export class AilinRealtimeClient extends EventEmitter {
         requestId: this.requestId,
       });
 
-      if (this.cancelled) return;
+      if (out.aborted()) return;
 
       const audioBuffer = ttsResult.audioBuffer;
       for (let offset = 0; offset < audioBuffer.length; offset += TTS_CHUNK_BYTES) {
-        if (this.cancelled) break;
+        if (out.aborted()) break;
+        out.onAudio();
         this.emit('response.audio.delta', {
           type: 'response.audio.delta',
           delta: audioBuffer
@@ -625,10 +652,12 @@ export class AilinRealtimeClient extends EventEmitter {
   private async streamFromSidecar(
     baseUrl: string,
     text: string,
-    startTime: number
+    startTime: number,
+    out: AudioOut
   ): Promise<boolean> {
     try {
       const response = await fetch(`${baseUrl}/v1/audio/speech`, {
+        signal: out.signal,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -646,7 +675,7 @@ export class AilinRealtimeClient extends EventEmitter {
       let firstChunk = true;
 
       // TTS audio drain: terminates when stream ends OR caller cancels.
-      while (!this.cancelled) {
+      while (!out.aborted()) {
         const result = await reader.read();
         if (result.done) break;
         const value: unknown = result.value;
@@ -664,6 +693,7 @@ export class AilinRealtimeClient extends EventEmitter {
         }
 
         // Emit 4KB sub-chunks for smooth playback
+        out.onAudio();
         for (let i = 0; i < chunk.length; i += TTS_CHUNK_BYTES) {
           this.emit('response.audio.delta', {
             type: 'response.audio.delta',
@@ -698,10 +728,12 @@ export class AilinRealtimeClient extends EventEmitter {
   private async streamFromCartesia(
     apiKey: string,
     text: string,
-    startTime: number
+    startTime: number,
+    out: AudioOut
   ): Promise<boolean> {
     try {
       const response = await fetch('https://api.cartesia.ai/tts/bytes', {
+        signal: out.signal,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -723,7 +755,7 @@ export class AilinRealtimeClient extends EventEmitter {
       let firstChunk = true;
 
       // Cartesia audio drain: terminates when stream ends OR caller cancels.
-      while (!this.cancelled) {
+      while (!out.aborted()) {
         const result = await reader.read();
         if (result.done) break;
         const value: unknown = result.value;
@@ -740,6 +772,7 @@ export class AilinRealtimeClient extends EventEmitter {
           firstChunk = false;
         }
 
+        out.onAudio();
         for (let i = 0; i < chunk.length; i += TTS_CHUNK_BYTES) {
           this.emit('response.audio.delta', {
             type: 'response.audio.delta',
@@ -770,7 +803,42 @@ export class AilinRealtimeClient extends EventEmitter {
     }
   }
 
-  // ── Server-side VAD (Voice Activity Detection) ──
+  // ── Frame VAD + semantic end of turn + barge-in (R3-17) ──
+
+  private startTurnController(): void {
+    this.stopTurnController();
+    this.turns = new VoiceTurnController({
+      transcribe: (audio) => this.transcribeTurn(audio),
+      respond: async (transcript, context) => {
+        this.conversationHistory.push({ role: 'user', content: transcript });
+        await this.processTextInput(context.signal, context);
+      },
+      emit: (type, payload) => this.emit(type, { type, ...payload }),
+    });
+    // Wall-clock fallback for clients that stop sending audio when the user is silent.
+    this.turnTicker = setInterval(() => this.turns?.tick(), 100);
+    this.turnTicker.unref?.();
+  }
+
+  private stopTurnController(): void {
+    if (this.turnTicker) clearInterval(this.turnTicker);
+    this.turnTicker = null;
+    this.turns?.close();
+    this.turns = null;
+  }
+
+  private async transcribeTurn(pcm: Buffer): Promise<string> {
+    const result = await this.audioService.transcribeAudio({
+      audioBuffer: this.wrapPcmInWav(pcm, 24000, 1, 16),
+      filename: 'realtime-audio.wav',
+      responseFormat: 'json',
+      userContext: this.buildOrchestrationContext(),
+      requestId: this.requestId,
+    });
+    return result.text;
+  }
+
+  // ── Server-side VAD (Voice Activity Detection) — legacy mode ──
   // Detects speech boundaries and auto-flushes audio buffer
 
   private startVadTimer(): void {

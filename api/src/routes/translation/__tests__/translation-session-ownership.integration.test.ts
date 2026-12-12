@@ -87,6 +87,10 @@ async function clearOwnerKeys(): Promise<void> {
   const redis = getRedisClient();
   const keys = await redis.keys(`${OWNER_KEY_PREFIX}tr-ownership-test-*`);
   if (keys.length > 0) await redis.del(...keys);
+  // Creating a session takes a paid-session slot per organization and the cap is small, so a Redis
+  // that outlives a run (a developer machine, a retried job on a shared instance) would answer 429
+  // to the next run. The slots of these two test tenants belong to this file: drop them too.
+  await redis.del(`paid-session-slots:translation:${ORG_A}`, `paid-session-slots:translation:${ORG_B}`);
 }
 
 function sessionPayloadFor(sessionId: string) {

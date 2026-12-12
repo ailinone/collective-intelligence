@@ -24,7 +24,7 @@
 #   REAL_ENSEMBLE      — Phase 2c.2 (raises NotImplementedError on this image)
 
 # Stage 1: install deps + cached pip layer
-FROM python:3.13-slim AS builder
+FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 AS builder
 
 WORKDIR /app
 
@@ -33,13 +33,17 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
-# Pin only the runtime deps; mirrors the relevant subset of pyproject.toml.
-COPY model-stack/requirements-coord-serving.txt /app/requirements.txt
-RUN pip install --no-cache-dir --user -r /app/requirements.txt
+# Install exactly the locked set: every package, direct and transitive, at one
+# version, with the SHA-256 of every release file it may come from
+# (requirements-coord-serving.lock.txt, `uv pip compile --universal
+# --generate-hashes` over requirements-coord-serving.txt; the command is in its
+# header). pip refuses anything that is not in the lock or does not match a hash.
+COPY model-stack/requirements-coord-serving.lock.txt /app/requirements.lock.txt
+RUN pip install --no-cache-dir --user --require-hashes --no-deps -r /app/requirements.lock.txt
 
 
 # Stage 2: minimal runtime image
-FROM python:3.13-slim AS runtime
+FROM python:3.13-slim@sha256:7249d5587b78209a006dc4a3b5340678f84ea729239193aa559962cd8c1fce50 AS runtime
 
 # Run as non-root for defence-in-depth.
 RUN groupadd --system coord && useradd --system --gid coord --create-home coord

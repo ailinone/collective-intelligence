@@ -77,7 +77,7 @@ class EmbeddingCache {
       throw err;
     }
     const elapsed = performance.now() - t0;
-    // 2026-09-04 (LOTE AK): this used to observe
+    // 2026-09-04: this used to observe
     // PROVIDER_DISCOVERY_DURATION_MS — a different subsystem's metric. Every
     // cache miss injected a TEI round-trip into the provider-discovery
     // histogram, so neither series measured what its name claimed.

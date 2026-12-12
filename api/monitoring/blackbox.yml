@@ -1,0 +1,55 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Blackbox exporter modules for the production infra probes (see infra-alerts.yml).
+#
+# Runs on the dedicated ci node, a different machine from the main swarm node, so it
+# watches the public endpoints from outside the failure domain it is watching.
+modules:
+  # Plain GET that must answer 2xx.
+  http_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      headers:
+        User-Agent: "ailin-blackbox/1 (infra-probes)"
+
+  # POST with an empty JSON body to the one unauthenticated prefix the gateway proxies to the
+  # studio web upstream (/console/api/public/). Next answers 404 there when healthy; a dead
+  # upstream gives 502/503/504, which is what this module must NOT accept. /health and / are
+  # answered by the gateway itself and do not prove the web is up.
+  http_web_upstream_post:
+    prober: http
+    timeout: 10s
+    http:
+      method: POST
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      headers:
+        Content-Type: "application/json"
+        User-Agent: "ailin-blackbox/1 (infra-probes)"
+      body: "{}"
+      valid_status_codes: [200, 400, 401, 404, 422]
+
+  # Redis liveness (job blackbox_redis in prometheus.production.yml): an inline PING that must
+  # be answered with +PONG. The instances of this stack have no password; a Redis that required
+  # one would answer -NOAUTH, which this module treats as a failure on purpose, so a change of
+  # that kind is noticed and the module updated.
+  tcp_redis_ping:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: false
+      query_response:
+        - send: "PING\r\n"
+        - expect: "^\\+PONG"

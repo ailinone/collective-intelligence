@@ -29,7 +29,7 @@
  * legacy alias does not trigger a validation failure — it is normalized instead.
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { incrementPromptMetric, PROMPT_METRIC_NAMES } from './prompts/prompt-metrics';
 import { PromptSlotValueSchema } from './prompts/prompt-slots';
 import { logger } from '@/utils/logger';
@@ -39,6 +39,10 @@ const log = logger.child({ component: 'triage-schema' });
 const MAX_TOKENS_CEILING = 131_072;
 const MAX_MODELS = 9;
 const MAX_DELIBERATION_ROUNDS = 5;
+/** The plan the triage LLM writes is shaped by the user's prompt, so its fan-out is bounded
+ *  here (R0-09): stages run in sequence and every role is a paid call. */
+export const MAX_TRIAGE_STAGES = 6;
+export const MAX_TRIAGE_ROLES_PER_STAGE = 6;
 
 /** Maximum length of a `task_context` string. Short by design: task context is meant
  *  to augment, not replace, the canonical strategy prompt. */
@@ -78,7 +82,7 @@ export const AugmentationSandboxSchema = z
   .optional();
 
 /**
- * T-Strict (Lote 3): core fields are `.strict()` so unknown keys are rejected
+ * T-Strict: core fields are `.strict()` so unknown keys are rejected
  * with a structured drift signal. Extension-prone sub-objects (stages,
  * model_roles) use `.strip()` which silently drops unknown keys so the
  * triage LLM can evolve without breaking resilience — drops are counted via
@@ -103,11 +107,31 @@ export const TriageModelRoleSchema = z
   })
   .strip();
 
+/** At most MAX_TRIAGE_ROLES_PER_STAGE roles whose `count`s sum to at most MAX_MODELS. */
+function capRoles<T extends { count: number }>(roles: T[]): T[] {
+  const kept: T[] = [];
+  let models = 0;
+  for (const role of roles.slice(0, MAX_TRIAGE_ROLES_PER_STAGE)) {
+    const room = MAX_MODELS - models;
+    if (room <= 0) break;
+    const count = Math.min(role.count, room);
+    kept.push(count === role.count ? role : { ...role, count });
+    models += count;
+  }
+  return kept;
+}
+
 export const TriageStageSchema = z
   .object({
     name: z.string().min(1).default('main'),
     strategy: z.string().min(1).default('single'),
-    model_roles: z.array(TriageModelRoleSchema).default([]),
+    // Truncated, not rejected: an over-long plan is content, not contract (a rejection
+    // would drop the whole plan to heuristic triage). Roles are kept while the sum of
+    // their `count` fits MAX_MODELS; the last kept role is trimmed to what is left.
+    model_roles: z
+      .array(TriageModelRoleSchema)
+      .default([])
+      .transform((roles) => capRoles(roles)),
     required_capabilities: z.array(z.string()).default([]),
     max_tokens: z.number().int().min(1).max(MAX_TOKENS_CEILING).default(2048),
     /** Short task-specific context (<=400 chars). See R1 in the prompts audit. */
@@ -127,8 +151,8 @@ export const TriageStageSchema = z
       .transform((s) => s.slice(0, 2000))
       .optional(),
     /**
-     * Structured video-generation attributes (additive, 2026-09-06 —
-     * "LOTE AS" finding #3). Populated only for stages whose
+     * Structured video-generation attributes (additive, 2026-09-06).
+     * Populated only for stages whose
      * `required_capabilities` includes `video_generation`; the triage LLM
      * extracts these from the user's free-text request instead of leaving
      * duration/resolution/aspect-ratio/audio intent buried in
@@ -159,7 +183,10 @@ export const TriageExecutionPlanSchema = z
      *  enabling for this task. Only applied when the client did not already
      *  supply its own `request.tools`. */
     recommended_tools: z.array(z.string()).optional(),
-    stages: z.array(TriageStageSchema).default([]),
+    stages: z
+      .array(TriageStageSchema)
+      .default([])
+      .transform((stages) => stages.slice(0, MAX_TRIAGE_STAGES)),
   })
   .strip();
 

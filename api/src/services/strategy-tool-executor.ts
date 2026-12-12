@@ -24,6 +24,7 @@ import type { ToolResult, ToolExecutionContext } from '@/services/advanced-tool-
 import type { Logger } from 'pino';
 import { toolRegistry, isBlockedFromStrategyAutoExecution } from '@/core/tools/tool-registry';
 import { getToolsBaseDir } from '@/utils/tools-workspace-guard';
+import { inlineModerationService } from '@/services/inline-moderation-service';
 
 interface ParsedStrategyToolCall {
   functionName: string;
@@ -87,23 +88,60 @@ function parseStrategyToolCall(
     organizationId: context?.organizationId,
     userId: context?.userId,
     timeout: context?.timeout || 30000,
+    observerFeed: context?.observerFeed,
   };
 
   return { functionName, args, execContext };
 }
 
 /**
+ * R1-31: a strategy tool call runs for a tenant or not at all. Without an organization the tenant
+ * moderation policy, the sandbox scope and the receipts have no owner, so the call is refused.
+ * `STRATEGY_TOOL_TENANT_REQUIRED=off` restores the previous pass-through (rollback only).
+ */
+export function strategyToolTenantRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.STRATEGY_TOOL_TENANT_REQUIRED ?? '').trim().toLowerCase() !== 'off';
+}
+
+function tenantRefusal(
+  toolCall: ToolCall,
+  execContext: ToolExecutionContext,
+  log: Logger
+): ToolResult | null {
+  if (!strategyToolTenantRequired()) return null;
+  if (typeof execContext.organizationId === 'string' && execContext.organizationId.length > 0) {
+    return null;
+  }
+  log.warn(
+    { toolName: toolCall.function?.name },
+    'Refusing strategy tool execution without a tenant'
+  );
+  return {
+    tool_call_id: toolCall.id,
+    success: false,
+    error: 'tenant_context_required: tool calls run only for an authenticated organization.',
+  };
+}
+
+/**
  * Execute a tool call on behalf of a strategy.
  * Only tools marked `safeForStrategies: true` in the registry are permitted.
  * Uses the SAME real implementations as the chat processor.
+ *
+ * `serverAttachedToolNames` is the engine's provenance stamp
+ * (`ChatRequest[SERVER_ATTACHED_TOOL_NAMES]`); callers without one (the agentic
+ * planner) get the strict tenant allowlist.
  */
 export async function executeToolForStrategy(
   toolCall: ToolCall,
   log: Logger,
-  context?: Partial<ToolExecutionContext>
+  context?: Partial<ToolExecutionContext>,
+  serverAttachedToolNames?: ReadonlySet<string>
 ): Promise<ToolResult> {
   const parsed = parseStrategyToolCall(toolCall, log, context);
   if ('errorResult' in parsed) return parsed.errorResult;
+  const refusal = tenantRefusal(toolCall, parsed.execContext, log);
+  if (refusal) return refusal;
 
   if (!toolRegistry.isInitialized()) {
     log.warn('Tool registry not initialized — tool execution unavailable in strategy context');
@@ -121,7 +159,11 @@ export async function executeToolForStrategy(
   // from an LLM the tenant's prompt steers (the planner prompt even suggests
   // write_file). Same shared rule, so the refusal is an error result.
   if (
-    isBlockedFromStrategyAutoExecution(parsed.functionName, toolRegistry.get(parsed.functionName))
+    isBlockedFromStrategyAutoExecution(
+      parsed.functionName,
+      toolRegistry.get(parsed.functionName),
+      serverAttachedToolNames
+    )
   ) {
     log.warn(
       { toolName: parsed.functionName },
@@ -130,8 +172,44 @@ export async function executeToolForStrategy(
     return {
       tool_call_id: toolCall.id,
       success: false,
-      error: `Tool "${parsed.functionName}" is not permitted for automatic server-side execution on a chat request (filesystem-mutating or SSRF-capable). Use the /v1/tools/* API (admin/owner) instead.`,
+      error: `Tool "${parsed.functionName}" is not permitted for automatic server-side execution on a chat request (not on the tenant tool allowlist). Use the /v1/tools/* API (admin/owner) instead.`,
     };
+  }
+
+  // V3-0005 (audit 2026-10-20): model-derived tool arguments are screened
+  // against the tenant's ModerationPolicy before execution. No organizationId
+  // ⇒ no tenant policy ⇒ skip (same pass-through as an unconfigured tenant).
+  // Any screening failure is fail-closed: an error ToolResult, never execution.
+  if (parsed.execContext.organizationId) {
+    try {
+      const decision = await inlineModerationService.screen({
+        organizationId: parsed.execContext.organizationId,
+        surface: 'tool_args',
+        texts: [JSON.stringify(parsed.args)],
+      });
+      if (!decision.allowed) {
+        log.warn(
+          {
+            toolName: parsed.functionName,
+            organizationId: parsed.execContext.organizationId,
+            reason: decision.reason,
+          },
+          'Tool arguments blocked by inline moderation'
+        );
+        return {
+          tool_call_id: toolCall.id,
+          success: false,
+          error: `Tool arguments rejected by the organization content moderation policy (${decision.reason ?? 'moderation_blocked'}).`,
+        };
+      }
+    } catch (e) {
+      log.error({ err: e, toolName: parsed.functionName }, 'Tool-args moderation gate crashed — failing closed');
+      return {
+        tool_call_id: toolCall.id,
+        success: false,
+        error: 'Tool arguments rejected by the organization content moderation policy (moderation_fail_closed).',
+      };
+    }
   }
 
   return toolRegistry.executeForStrategy(parsed.functionName, parsed.args, toolCall.id, parsed.execContext);
@@ -165,6 +243,8 @@ export async function executeQuorumApprovedToolForStrategy(
 ): Promise<ToolResult> {
   const parsed = parseStrategyToolCall(toolCall, log, context);
   if ('errorResult' in parsed) return parsed.errorResult;
+  const refusal = tenantRefusal(toolCall, parsed.execContext, log);
+  if (refusal) return refusal;
 
   if (!toolRegistry.isInitialized()) {
     log.warn('Tool registry not initialized — tool execution unavailable in strategy context');

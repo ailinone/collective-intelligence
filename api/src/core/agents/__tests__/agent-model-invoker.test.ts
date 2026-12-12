@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Unit tests for `createDynamicAgentInvoker` (ADR-024, LOTE AV).
+ * Unit tests for `createDynamicAgentInvoker` (ADR-024).
  *
  * Three things this invoker must get right, each with its own test:
  *   1. A text-only turn (no tool calls) — the common "final answer" case.
@@ -103,7 +103,11 @@ describe('createDynamicAgentInvoker', () => {
         created: 0,
         model: 'm1',
         choices: [
-          { index: 0, message: { role: 'assistant', content: 'final answer' }, finish_reason: 'stop' },
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'final answer' },
+            finish_reason: 'stop',
+          },
         ],
       }),
     });
@@ -149,7 +153,10 @@ describe('createDynamicAgentInvoker', () => {
                 {
                   id: 'call_1',
                   type: 'function',
-                  function: { name: 'computer_shell', arguments: '{"command":"echo","args":["hi"]}' },
+                  function: {
+                    name: 'computer_shell',
+                    arguments: '{"command":"echo","args":["hi"]}',
+                  },
                 },
               ],
             },
@@ -174,7 +181,10 @@ describe('createDynamicAgentInvoker', () => {
     });
   });
 
-  it('malformed JSON arguments become an empty object rather than throwing', async () => {
+  // Arguments that are not a JSON object are flagged, not turned into an empty call:
+  // the loop answers a flagged call with an error instead of running the tool with
+  // arguments the model never wrote (agent-loop.tool-transcript.test.ts).
+  it('malformed JSON arguments do not throw: the call is flagged and carries no arguments', async () => {
     selectModelsMock.mockResolvedValue([
       { model: { id: 'm1', provider: 'p1' }, score: 1, reason: 'test' },
     ]);
@@ -207,16 +217,74 @@ describe('createDynamicAgentInvoker', () => {
     const invoke = await loadInvoker();
     const turn = await invoke({ messages: [], availableTools: [], stepIndex: 0 });
 
-    expect(turn.toolCalls?.[0]).toEqual({ id: 'call_1', name: 'some_tool', arguments: {} });
+    expect(turn.toolCalls?.[0]).toEqual({
+      id: 'call_1',
+      name: 'some_tool',
+      arguments: {},
+      argumentsError: 'not a JSON object',
+    });
+  });
+
+  it('sends an assistant turn with its calls, and each tool result with the id of its call', async () => {
+    selectModelsMock.mockResolvedValue([
+      { model: { id: 'm1', provider: 'p1' }, score: 1, reason: 'test' },
+    ]);
+    const chatCompletion = vi.fn().mockResolvedValue({
+      id: 'r1',
+      object: 'chat.completion',
+      created: 0,
+      model: 'm1',
+      choices: [
+        { index: 0, message: { role: 'assistant', content: 'done' }, finish_reason: 'stop' },
+      ],
+    });
+    providerGetMock.mockReturnValue({ chatCompletion });
+
+    const invoke = await loadInvoker();
+    await invoke({
+      messages: [
+        { role: 'user', content: 'run both' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [
+            { id: 'call_a', name: 'computer_shell', arguments: { command: 'echo' } },
+            { id: 'call_b', name: 'computer_shell', arguments: { command: 'date' } },
+          ],
+        },
+        { role: 'tool', toolCallId: 'call_a', name: 'computer_shell', content: 'a-out' },
+        { role: 'tool', toolCallId: 'call_b', name: 'computer_shell', content: 'b-out' },
+      ],
+      availableTools: [],
+      stepIndex: 1,
+    });
+
+    const sent = chatCompletion.mock.calls[0][0].messages;
+    expect(sent[1].tool_calls).toEqual([
+      {
+        id: 'call_a',
+        type: 'function',
+        function: { name: 'computer_shell', arguments: '{"command":"echo"}' },
+      },
+      {
+        id: 'call_b',
+        type: 'function',
+        function: { name: 'computer_shell', arguments: '{"command":"date"}' },
+      },
+    ]);
+    expect(sent.slice(2).map((m: { tool_call_id: string }) => m.tool_call_id)).toEqual([
+      'call_a',
+      'call_b',
+    ]);
   });
 
   it('propagates a selection error rather than swallowing it', async () => {
     selectModelsMock.mockRejectedValue(new Error('selector exploded'));
 
     const invoke = await loadInvoker();
-    await expect(
-      invoke({ messages: [], availableTools: [], stepIndex: 0 })
-    ).rejects.toThrow('selector exploded');
+    await expect(invoke({ messages: [], availableTools: [], stepIndex: 0 })).rejects.toThrow(
+      'selector exploded'
+    );
   });
 
   it('throws a clear error when no model is dynamically selected', async () => {
@@ -238,5 +306,28 @@ describe('createDynamicAgentInvoker', () => {
     await expect(invoke({ messages: [], availableTools: [], stepIndex: 0 })).rejects.toThrow(
       /ghost-provider/
     );
+  });
+
+  it('R3-06: routes the selector by step and caps the completion to the turn budget', async () => {
+    const chatCompletion = vi.fn().mockResolvedValue({
+      id: 'r1',
+      object: 'chat.completion',
+      created: 0,
+      model: 'm1',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    });
+    // 0.001 USD per prompt token, 0.002 per completion token.
+    const calculateCost = (_m: unknown, prompt: number, completion: number) => prompt * 0.001 + completion * 0.002;
+    selectModelsMock.mockResolvedValue([{ model: { id: 'm1', provider: 'p1' }, score: 1, reason: 'test' }]);
+    providerGetMock.mockReturnValue({ chatCompletion, calculateCost });
+    const { createDynamicAgentInvoker } = await import('../agent-model-invoker');
+    const invoke = createDynamicAgentInvoker('req-1', userContext, undefined, (step) => ({ taskType: 'analysis', complexity: step === 0 ? 'high' : 'medium' }));
+    // 40 characters ~ 10 prompt tokens = 0.01 USD; 0.05 left -> 20 completion tokens.
+    await invoke({ messages: [{ role: 'user', content: 'x'.repeat(40) }], availableTools: [], stepIndex: 0, maxCostUsd: 0.05 });
+    expect(selectModelsMock.mock.calls[0][1]).toMatchObject({ taskType: 'analysis', complexity: 'high' });
+    expect(chatCompletion.mock.calls[0][0].max_tokens).toBe(20);
+    await expect(
+      invoke({ messages: [{ role: 'user', content: 'x'.repeat(400) }], availableTools: [], stepIndex: 1, maxCostUsd: 0.05 })
+    ).rejects.toThrow(/budget_exhausted/);
   });
 });

@@ -93,6 +93,11 @@ data:
   num_workers: 8
   prefetch_factor: 4
   shuffle_buffer: 10000
+  # train_path and val_path must be HuggingFace datasets saved with save_to_disk
+  # (an `input_ids` list per example). Missing or unreadable data is an error.
+  # true is for smoke tests only: random tokens instead, checkpoints marked
+  # synthetic. Prefer the --allow-synthetic-data flag over editing this file.
+  allow_synthetic_data: false
 
 # ── Distributed ───────────────────────────────────────────────
 distributed:

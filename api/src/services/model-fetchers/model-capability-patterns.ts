@@ -112,7 +112,7 @@ export const MODEL_CAPABILITY_PATTERNS: CapabilityPattern[] = [
       /-reranker$/,
       /-reranker-/,
       /^cohere-rerank/,
-      // `relace-code-reranker` REMOVED 2026-09-09 (LOTE AT): the id never
+      // `relace-code-reranker` REMOVED 2026-09-09: the id never
       // appeared anywhere in Relace's official OpenAPI spec (no rerank
       // model is documented there at all) — it was an unverified/likely-
       // fabricated pinnedFallback entry, not a real discoverable model. See
@@ -189,7 +189,7 @@ export const MODEL_CAPABILITY_PATTERNS: CapabilityPattern[] = [
       /^databricks-e5[-/]/,
       /-embedding$/,
       /-embeddings$/,
-      // `relace-embedding` REMOVED 2026-09-09 (LOTE AT): the id never
+      // `relace-embedding` REMOVED 2026-09-09: the id never
       // appeared anywhere in Relace's official OpenAPI spec (no
       // /v1/embeddings path is documented at all) — it was an unverified/
       // likely-fabricated pinnedFallback entry, not a real discoverable

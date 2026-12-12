@@ -325,7 +325,7 @@ describe('Collective Intelligence Integration Tests', () => {
       expect([200, 401, 404]).toContain(response.statusCode);
     });
 
-    it('should get human-readable explanation', async () => {
+    it('answers 404 for the explanation of a request that has no trace of this organization', async () => {
       const response = await server.inject({
         method: 'GET',
         url: '/v1/reasoning/test-request-123/explain',
@@ -334,7 +334,10 @@ describe('Collective Intelligence Integration Tests', () => {
         },
       });
 
-      expect([200, 401, 500]).toContain(response.statusCode);
+      // Before the owner check this answered 200 for any id, including a trace of another organization.
+      // The positive case (an organization reading the explanation of its own trace) is in
+      // src/tests/security/ci-routes-org-scope.test.ts, "reasoning trace routes — owner check".
+      expect(response.statusCode).toBe(404);
     });
   });
 

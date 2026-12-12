@@ -27,6 +27,8 @@ shape:
     "teacher_reason": "task-type-match",
     "teacher_scheduler": "teacher-triage-proxy",
     "teacher_confidence": 0.85,
+    "teacher_confidence_kind": "heuristic",  // what the number is; absent in
+                                             // traces written before this field
     "teacher_aggregation_method": "teacher_proxy_passthrough",
     "teacher_full_decision": { ... }         // verbatim AggregatedDecision
   }
@@ -157,6 +159,7 @@ class TeacherTraceWriter:
             "teacher_reason": decision.reason,
             "teacher_scheduler": decision.scheduler,
             "teacher_confidence": decision.confidence,
+            "teacher_confidence_kind": decision.confidence_kind,
             "teacher_aggregation_method": decision.aggregation_method,
             "teacher_full_decision": _decision_as_dict(decision),
         }
@@ -275,6 +278,7 @@ def _decision_as_dict(decision: AggregatedDecision) -> dict[str, Any]:
         "reason": decision.reason,
         "scheduler": decision.scheduler,
         "confidence": decision.confidence,
+        "confidence_kind": decision.confidence_kind,
         "aggregation_method": decision.aggregation_method,
         "tier_results": [
             {
@@ -287,6 +291,7 @@ def _decision_as_dict(decision: AggregatedDecision) -> dict[str, Any]:
                         "role": v.role,
                         "reason": v.reason,
                         "confidence": v.confidence,
+                        "confidence_kind": v.confidence_kind,
                         "rationale": v.rationale,
                         "features": dict(v.features),
                     }

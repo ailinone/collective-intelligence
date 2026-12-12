@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Tier 2 — empirical capability-attribute probing (LOTE AZ, 2026-09-23).
+ * Tier 2 — empirical capability-attribute probing (2026-09-23).
  *
  * DELIBERATELY NOT part of the hourly/startup discovery cycle
  * (model-discovery-runner.ts) and NOT registered in

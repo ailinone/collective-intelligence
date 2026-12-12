@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * GAP-A11 (LOTE AM, 2026-09-05) — generic `{placeholder}` base URL templating.
+ * GAP-A11 (2026-09-05) — generic `{placeholder}` base URL templating.
  *
  * Before this feature, a product/account/workspace-scoped baseUrl (the
  * Infomaniak case: `.../ai/{product_id}/openai/v1`) shipped the literal

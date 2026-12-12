@@ -18,19 +18,31 @@
  * fails, and never adds latency to the chat response itself.
  *
  * Design constraints:
+ *  - RETENTION: rows (raw visitor IP + messages + response text) are deleted
+ *    by log-retention-job.ts — by default on the same TTL as RequestLog
+ *    (90 days), overridable via ANONYMOUS_CHAT_LOG_RETENTION_DAYS (I5 /
+ *    A09-012 remediation). This table is for abuse investigation, not
+ *    indefinite storage.
  *  - FIRE-AND-FORGET: every entry point catches its own errors and logs;
  *    an audit-write failure must NEVER break or delay an anonymous chat.
  *  - CONTENT CAPS: messages and response text are capped to keep rows
  *    bounded (anonymous input is small; the cap only defends against abuse).
- *  - GEO: ip-api.com free tier (no key, 45 req/min) with an in-process
- *    TTL cache. Private/loopback IPs skip lookup. If the platform later
- *    needs offline geo, swap `lookupGeo()` only — the contract is local.
+ *  - GEO: off by default. The lookup sent the visitor's raw IP to ip-api.com
+ *    over plain HTTP (no TLS, no contract); ANONYMOUS_CHAT_GEO_LOOKUP=ip-api
+ *    turns it back on (rollback only).
+ *  - PII (R1-39): the raw visitor IP is no longer stored (visitor_ip stays
+ *    NULL; ANONYMOUS_CHAT_LOG_STORE_RAW_IP=true is the rollback), ip_hash is
+ *    the HMAC pseudonym of privacy/ip-pseudonym.ts, and the messages and the
+ *    response text go through the shared secret and PII redactor
+ *    (CONTENT_REDACTION_MODE=legacy is the rollback).
  */
 
 import { prisma } from '@/database/client';
 import { Prisma } from '@/generated/prisma/index.js';
 import { logger } from '@/utils/logger';
+import { redactDeep, redactForEgress } from '@/utils/secret-redaction';
 import { pushAnonymousChatOperational } from './systems-push';
+import { ipPseudonym } from './privacy/ip-pseudonym';
 
 const log = logger.child({ component: 'anonymous-chat-audit' });
 
@@ -55,12 +67,11 @@ export interface AnonymousChatAuditInput {
   metadata?: Record<string, unknown>;
 }
 
-function sha256Hex(value: string): string {
-  // Local import to keep this module dependency-light at load time.
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  const { createHash } = require('node:crypto') as typeof import('node:crypto');
-  return createHash('sha256').update(value).digest('hex');
-}
+const fitResponse = (text: string | undefined): string | undefined =>
+  text === undefined ? undefined : redactForEgress(text.slice(0, MAX_RESPONSE_CHARS));
+
+const storeRawIp = (): boolean => process.env.ANONYMOUS_CHAT_LOG_STORE_RAW_IP === 'true';
+const geoLookupEnabled = (): boolean => process.env.ANONYMOUS_CHAT_GEO_LOOKUP?.trim().toLowerCase() === 'ip-api';
 
 function isPrivateIp(ip: string): boolean {
   return (
@@ -148,8 +159,8 @@ async function enrichWithGeo(id: string, ip: string): Promise<void> {
 export function recordAnonymousChat(input: AnonymousChatAuditInput): void {
   void (async () => {
     try {
-      const messagesJson = fitMessages(input.messages ?? []);
-      const responseText = input.responseText?.slice(0, MAX_RESPONSE_CHARS);
+      const messagesJson = fitMessages(redactDeep(input.messages ?? []));
+      const responseText = fitResponse(input.responseText);
       const ip = input.visitorIp?.trim() || undefined;
 
       const row = await prisma.anonymousChatLog.create({
@@ -157,8 +168,8 @@ export function recordAnonymousChat(input: AnonymousChatAuditInput): void {
           requestId: input.requestId,
           apiKeyId: input.apiKeyId,
           visitorFingerprint: input.visitorFingerprint,
-          visitorIp: ip,
-          ipHash: ip ? sha256Hex(ip) : undefined,
+          visitorIp: storeRawIp() ? ip : undefined,
+          ipHash: ipPseudonym(ip),
           userAgent: input.userAgent?.slice(0, 512) || undefined,
           acceptLanguage: input.acceptLanguage?.slice(0, 256) || undefined,
           modelRequested: input.modelRequested,
@@ -174,7 +185,7 @@ export function recordAnonymousChat(input: AnonymousChatAuditInput): void {
       });
 
       // Geo enrichment never blocks and never fails the write.
-      if (ip && !isPrivateIp(ip)) {
+      if (ip && geoLookupEnabled() && !isPrivateIp(ip)) {
         void enrichWithGeo(row.id, ip);
       }
 

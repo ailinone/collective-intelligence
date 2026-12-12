@@ -40,6 +40,11 @@ import {
 } from '@/services/model-capability-inference';
 import { getDiscoveryComplianceClass } from '@/providers/catalog/consolidation-matrix';
 import { listOfferedPricingCells, type OfferedCell } from '@/services/pricing-tiers';
+import {
+  collectiveStrategyEnabledFromEnv,
+  isGatedCollectiveFamily,
+  type StrategyFamily,
+} from '@/services/strategy-family';
 
 /** Default rows per page when `?limit=` is omitted. */
 export const DEFAULT_PAGE_SIZE = 100;
@@ -270,8 +275,22 @@ export function buildStrategyTierCompositeEntry(cell: OfferedCell): RankedEntry 
  * resolveStrategyTier/parseStrategyTier) — this does not invent a new naming
  * scheme, it lists exactly what already resolves.
  */
-export function buildStrategyTierCompositeEntries(): RankedEntry[] {
-  return listOfferedPricingCells().map((cell) => buildStrategyTierCompositeEntry(cell));
+export function buildStrategyTierCompositeEntries(
+  env: Record<string, string | undefined> = process.env
+): RankedEntry[] {
+  // Same posture as buildStrategyCatalog (strategy-descriptors.ts): a wave-3
+  // collective whose per-family runtime flag is off is hidden from the
+  // listing entirely, so /v1/models and /v1/models/strategies can never
+  // disagree about which cells a user can actually run.
+  return listOfferedPricingCells()
+    .filter(
+      (cell) =>
+        !(
+          isGatedCollectiveFamily(cell.strategy) &&
+          !collectiveStrategyEnabledFromEnv(cell.strategy as StrategyFamily, env)
+        )
+    )
+    .map((cell) => buildStrategyTierCompositeEntry(cell));
 }
 
 /** Normalize a model's loosely-typed `metadata` blob into a plain object. */
@@ -288,7 +307,10 @@ export function getModelMetadata(model: Model): Record<string, unknown> | undefi
  * code paths emit byte-identical rows — and so the streaming path can serialize
  * ONE row at a time without ever materializing the whole ~64k-row array.
  */
-export function buildModelDto({ model, operability }: RankedEntry): Record<string, unknown> {
+export function buildModelDto(
+  { model, operability }: RankedEntry,
+  alsoOfferedBy?: readonly string[]
+): Record<string, unknown> {
   const metadata = getModelMetadata(model);
   const originProvider =
     typeof metadata?.originalProvider === 'string' && metadata.originalProvider.length > 0
@@ -324,7 +346,7 @@ export function buildModelDto({ model, operability }: RankedEntry): Record<strin
       : null;
   const inventoryClass = getDiscoveryComplianceClass(model.provider) ?? 'unclassified';
 
-  return {
+  const row: Record<string, unknown> = {
     id: model.id,
     name: model.name,
     displayName: model.displayName,
@@ -359,6 +381,13 @@ export function buildModelDto({ model, operability }: RankedEntry): Record<strin
     performance: model.performance,
     status: model.status,
   };
+  // ci#735: other providers offering the same logical model, when this row
+  // survived the origin-side dedup as the group representative. Absent for
+  // singleton rows (the field, not an empty array — consumers branch on it).
+  if (alsoOfferedBy && alsoOfferedBy.length > 0) {
+    row.alsoOfferedBy = [...alsoOfferedBy];
+  }
+  return row;
 }
 
 /**
@@ -394,9 +423,9 @@ export type ModelsListFilters = {
 export function hasModelsListFilters(filters: ModelsListFilters): boolean {
   return Boolean(
     (typeof filters.search === 'string' && filters.search.trim().length > 0) ||
-      (typeof filters.provider === 'string' && filters.provider.trim().length > 0) ||
-      (typeof filters.capability === 'string' && filters.capability.trim().length > 0) ||
-      (typeof filters.modality === 'string' && filters.modality.trim().length > 0)
+    (typeof filters.provider === 'string' && filters.provider.trim().length > 0) ||
+    (typeof filters.capability === 'string' && filters.capability.trim().length > 0) ||
+    (typeof filters.modality === 'string' && filters.modality.trim().length > 0)
   );
 }
 
@@ -455,7 +484,11 @@ export function filterRankedEntries(
 ): RankedEntry[] {
   const searchTokens =
     typeof filters.search === 'string'
-      ? filters.search.trim().toLowerCase().split(/\s+/).filter((token) => token.length > 0)
+      ? filters.search
+          .trim()
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((token) => token.length > 0)
       : [];
   const provider =
     typeof filters.provider === 'string' && filters.provider.trim().length > 0
@@ -603,13 +636,14 @@ export function resolveModelsPage(
  */
 export async function* streamModelsResponse(
   head: Record<string, unknown>,
-  entries: Iterable<RankedEntry>
+  entries: Iterable<RankedEntry>,
+  alsoOfferedBy?: ReadonlyMap<RankedEntry, readonly string[]>
 ): AsyncGenerator<string> {
   const headJson = JSON.stringify(head);
   yield `${headJson.slice(0, -1)},"data":[`;
   let first = true;
   for (const entry of entries) {
-    const row = JSON.stringify(buildModelDto(entry));
+    const row = JSON.stringify(buildModelDto(entry, alsoOfferedBy?.get(entry)));
     yield first ? row : `,${row}`;
     first = false;
   }

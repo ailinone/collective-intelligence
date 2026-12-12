@@ -35,6 +35,44 @@ import { prisma } from '@/database/client';
 import { Prisma } from '@/generated/prisma/index.js';
 import { logger } from '@/utils/logger';
 import type { OrchestrationResult } from '@/types';
+import { getSelectionCalibration } from '@/config/selection-calibration';
+import { normalizeSelectionTaskType } from '@/core/selection/selection-scoring';
+import { classifyExecutionOutcome } from './quality-signal';
+
+/**
+ * Default half-life (days) for strategy-weight decay: a stale row loses half
+ * its weight every 30 days of un-observation. Soft on purpose — 7 or 14 days
+ * would erode rarely-sampled-but-legitimate strategies faster than their
+ * natural sampling rate can recover them.
+ */
+export const DEFAULT_DECAY_HALF_LIFE_DAYS = 30;
+
+/** Weights never decay below this floor (mirrored in the decay SQL). */
+export const DECAY_WEIGHT_FLOOR = 0.1;
+
+/**
+ * Soft exponential decay factor for a sample of `ageDays` (days since the
+ * row was last updated), with the given half-life: 2^(-age / halfLife).
+ *
+ * Pure and exported for unit testing. Exponential-soft by design:
+ *   - continuous in elapsed age, so the accumulated decay depends only on
+ *     how stale the sample is, NOT on how often the decay job happens to
+ *     run (daily vs weekly vs missed-tick converge to the same result);
+ *   - strictly positive, so weights approach — never reach — the SQL floor
+ *     (GREATEST(0.1, ...)) and a strategy can always recover;
+ *   - bounded to (0, 1]: no input can INCREASE a weight.
+ *
+ * Degenerate inputs are clamped defensively (never NaN, never > 1):
+ *   - age <= 0 → 1 (nothing to decay);
+ *   - halfLife <= 0 or non-finite → treated as no decay (1) rather than a
+ *     div-by-zero explosion.
+ */
+export function softExponentialDecayFactor(ageDays: number, halfLifeDays: number): number {
+  if (!Number.isFinite(ageDays) || ageDays <= 0) return 1;
+  if (!Number.isFinite(halfLifeDays) || halfLifeDays <= 0) return 1;
+  const factor = Math.pow(2, -ageDays / halfLifeDays);
+  return Math.min(1, Math.max(Number.MIN_VALUE, factor));
+}
 
 /**
  * Execution insight (compact representation)
@@ -51,7 +89,11 @@ export interface ExecutionInsight {
   modelAllocations: string; // Compact: "oai:gpt4o:pri,ant:son:rev"
 
   // Results
-  qualityScore: number; // 0-1
+  // CFM2-F06: qualityScore is now OPTIONAL — a missing judge/quality score
+  // must never be fabricated (the old `|| 0.8` optimism inflated every
+  // learning table downstream: buckets, strategy_weights, model buckets).
+  qualityScore?: number; // 0-1, only present when actually measured
+  qualityMeasured: boolean; // false => writers must skip quality accumulation
   cost: number; // USD
   latency: number; // ms
   success: boolean;
@@ -198,7 +240,9 @@ export class AutoLearningSystem {
     taskAnalysis: { type: string; complexity: string; contextSize: number }
   ): ExecutionInsight {
     return {
-      taskType: taskAnalysis.type,
+      // Canonical task type: a free-form request `task_type` cannot mint
+      // unbounded strategy_weights rows (CI7-F02).
+      taskType: normalizeSelectionTaskType(taskAnalysis.type),
       complexity: taskAnalysis.complexity,
       contextSizeKB: Math.floor(taskAnalysis.contextSize / 1000),
 
@@ -206,11 +250,26 @@ export class AutoLearningSystem {
       modelsUsed: result.modelsUsed.length,
       modelAllocations: this.compactAllocations(result.modelsUsed),
 
-      qualityScore: Math.round((result.qualityScore || 0.8) * 100) / 100, // 2 decimals
-      cost: Math.round(result.totalCost * 1000000) / 1000000, // 6 decimals
-      latency: Math.round(result.totalDuration / 100) * 100, // Round to 100ms
+      // CFM2-F06 follow-up (Fase 2): a non-finite producer score is
+      // UNMEASURED — the old `!== undefined` check let NaN through, and
+      // updateBucket then folded it into the hourly learning_data avg_quality.
+      qualityScore:
+        result.qualityScore !== undefined && Number.isFinite(result.qualityScore)
+          ? Math.round(result.qualityScore * 100) / 100
+          : undefined,
+      qualityMeasured:
+        result.qualityScore !== undefined && Number.isFinite(result.qualityScore),
+      // Non-finite producer cost/duration clamp to 0 at the source — a NaN
+      // would survive Math.round and poison every downstream aggregate.
+      cost: Number.isFinite(result.totalCost) ? Math.round(result.totalCost * 1000000) / 1000000 : 0,
+      latency: Number.isFinite(result.totalDuration) ? Math.round(result.totalDuration / 100) * 100 : 0,
 
-      success: true,
+      // CFM2-F06: derive success from the actual model executions instead of
+      // hardcoding `true` — a run where every provider call failed is not a
+      // success, and the old constant made success_rate meaningless.
+      // R1-25: success means an answer was produced (not degraded, not empty,
+      // provider usage above zero tokens), not merely that some call returned.
+      success: classifyExecutionOutcome(result).succeeded,
       timestamp: Date.now(),
     };
   }
@@ -255,6 +314,21 @@ export class AutoLearningSystem {
         LIMIT 1
       `;
 
+      // Fase 2 follow-up (plano Fase 0): same CFM2-F06 guard as
+      // updateStrategyWeights — `?? 0` does not catch NaN, so a non-finite
+      // insight.qualityScore is UNMEASURED and never enters the CASE below
+      // (the guard param stays false and the score param stays null).
+      const qualityMeasured =
+        insight.qualityMeasured === true &&
+        insight.qualityScore !== undefined &&
+        Number.isFinite(Number(insight.qualityScore));
+      const safeQuality = qualityMeasured ? Number(insight.qualityScore) : null;
+      // Same guard for the money/latency running averages: Postgres float8
+      // ACCEPTS NaN, so one non-finite producer value would poison this
+      // bucket's avg_cost/avg_latency forever. Unmeasured → 0 convention.
+      const safeCost = Number.isFinite(insight.cost) ? insight.cost : 0;
+      const safeLatency = Number.isFinite(insight.latency) ? insight.latency : 0;
+
       if (existing.length > 0) {
         // Update existing bucket (incremental averages)
         const current = existing[0];
@@ -265,9 +339,12 @@ export class AutoLearningSystem {
           SET
             count = ${newCount},
             success_count = success_count + ${insight.success ? 1 : 0},
-            avg_quality = ((avg_quality * ${current.count}) + ${insight.qualityScore}) / ${newCount},
-            avg_cost = ((avg_cost * ${current.count}) + ${insight.cost}) / ${newCount},
-            avg_latency = ((avg_latency * ${current.count}) + ${insight.latency}) / ${newCount},
+            avg_quality = CASE
+              WHEN ${qualityMeasured} THEN ((avg_quality * ${current.count}) + ${safeQuality}) / ${newCount}
+              ELSE avg_quality
+            END,
+            avg_cost = ((avg_cost * ${current.count}) + ${safeCost}) / ${newCount},
+            avg_latency = ((avg_latency * ${current.count}) + ${safeLatency}) / ${newCount},
             strategy_distribution = jsonb_set(
               COALESCE(strategy_distribution, '{}'::jsonb),
               ARRAY[${insight.strategy}],
@@ -298,7 +375,7 @@ export class AutoLearningSystem {
           ) VALUES (
             ${bucket}, ${insight.taskType}, ${insight.complexity},
             1, ${insight.success ? 1 : 0},
-            ${insight.qualityScore}, ${insight.cost}, ${insight.latency},
+            ${safeQuality ?? 0}, ${safeCost}, ${safeLatency},
             jsonb_build_object(${insight.strategy}::text, 1),
             '[]'::jsonb,
             NOW(),
@@ -325,7 +402,7 @@ export class AutoLearningSystem {
    */
   private async updateModelBuckets(
     result: OrchestrationResult,
-    qualityScore: number
+    qualityScore: number | undefined
   ): Promise<void> {
     if (process.env.LEARNING_MODEL_BUCKETS_ENABLED === 'false') return;
     try {
@@ -368,7 +445,10 @@ export class AutoLearningSystem {
       // The overall (judged) quality is attributed to each participating model —
       // per-model quality is not tracked per execution; this is the best
       // available signal and is explicitly an approximation.
-      const quality = Number.isFinite(qualityScore) ? Math.min(Math.max(qualityScore, 0), 1) : null;
+      const quality =
+        qualityScore !== undefined && Number.isFinite(qualityScore)
+          ? Math.min(Math.max(qualityScore, 0), 1)
+          : null;
 
       const rows = entries.map(
         ([modelId, a]) => Prisma.sql`(
@@ -426,20 +506,35 @@ export class AutoLearningSystem {
    */
   private async updateStrategyWeights(insight: ExecutionInsight): Promise<void> {
     try {
-      // Calculate cost efficiency (quality / cost)
-      const qualityValue = Number(insight.qualityScore);
-      const safeQuality = Number.isFinite(qualityValue)
-        ? Number(Math.min(Math.max(qualityValue, 0), 1).toFixed(6))
-        : 0;
+      // CFM2-F06 (Fase 0): a MISSING quality score must never enter this
+      // upsert as 0. The old code coerced Number(undefined) → NaN → 0, so an
+      // unmeasured run dragged avg_quality/avg_cost_efficiency toward 0 (and,
+      // with the adaptive router previously fabricating 0.8, measured-looking
+      // garbage entered here too). Mirrors the `WHEN ${qualityMeasured}`
+      // CASE pattern already used by the model-buckets upsert in this file.
+      const qualityMeasured =
+        insight.qualityMeasured === true &&
+        insight.qualityScore !== undefined &&
+        Number.isFinite(Number(insight.qualityScore));
+      const safeQuality = qualityMeasured
+        ? Number(Math.min(Math.max(Number(insight.qualityScore), 0), 1).toFixed(6))
+        : null;
       const costValue = Number(insight.cost);
-      const rawCostEfficiency = costValue > 0 ? safeQuality / costValue : 0;
-      const normalizedCostEfficiency = Number.isFinite(rawCostEfficiency) ? rawCostEfficiency : 0;
-      const costEfficiencyUpperBound = 9_999.999_000;
-      const costEfficiency = Number(
-        Math.min(Math.max(normalizedCostEfficiency, 0), costEfficiencyUpperBound).toFixed(6)
-      );
+      const costEfficiency =
+        qualityMeasured && costValue > 0
+          ? Number(
+              Math.min(Math.max((safeQuality as number) / costValue, 0), 9_999.999_000).toFixed(6)
+            )
+          : null;
       const successIncrement = insight.success ? 1.0 : 0.0;
 
+      // INSERT VALUES: strategy_weights.avg_quality / avg_cost_efficiency are
+      // DECIMAL(10,6) NOT NULL (prisma/schema.sql), so a FIRST insert of an
+      // unmeasured run must write 0 — there is no NULL option. That is safe
+      // because the DO UPDATE branch below only ever folds quality into the
+      // running averages when `qualityMeasured` is true; a fabricated 0 can
+      // therefore never UPDATE an existing aggregate (the poisoning path this
+      // replaces: Number(undefined) → NaN → 0 feeding the incremental avg).
       await prisma.$executeRaw`
         INSERT INTO strategy_weights (
           task_type, complexity, strategy,
@@ -450,8 +545,8 @@ export class AutoLearningSystem {
           ${insight.strategy},
           1.0,
           ${successIncrement},
-          ${safeQuality},
-          ${costEfficiency},
+          ${safeQuality ?? 0},
+          ${costEfficiency ?? 0},
           1
         )
         ON CONFLICT (task_type, complexity, strategy) DO UPDATE
@@ -470,18 +565,24 @@ export class AutoLearningSystem {
             1.0,
             GREATEST(
               0.0,
-              (
-                (strategy_weights.avg_quality * strategy_weights.sample_count) + ${safeQuality}
-              ) / (strategy_weights.sample_count + 1)
+              CASE
+                WHEN ${qualityMeasured} THEN (
+                  (strategy_weights.avg_quality * strategy_weights.sample_count) + ${safeQuality}
+                ) / (strategy_weights.sample_count + 1)
+                ELSE strategy_weights.avg_quality
+              END
             )
           ),
           avg_cost_efficiency = LEAST(
             9999.999999,
             GREATEST(
               0.0,
-              (
-                (strategy_weights.avg_cost_efficiency * strategy_weights.sample_count) + ${costEfficiency}
-              ) / (strategy_weights.sample_count + 1)
+              CASE
+                WHEN ${qualityMeasured} THEN (
+                  (strategy_weights.avg_cost_efficiency * strategy_weights.sample_count) + ${costEfficiency}
+                ) / (strategy_weights.sample_count + 1)
+                ELSE strategy_weights.avg_cost_efficiency
+              END
             )
           ),
           updated_at = NOW()
@@ -562,7 +663,10 @@ export class AutoLearningSystem {
         typeof best.sample_count === 'number'
           ? best.sample_count
           : parseInt(String(best.sample_count), 10);
-      const confidence = Math.min(sampleCount / 100, 1.0);
+      const confidence = Math.min(
+        sampleCount / getSelectionCalibration().triage.learnedOverride.confidenceSaturationSamples,
+        1.0
+      );
 
       return {
         strategy: best.strategy,
@@ -684,8 +788,11 @@ export class AutoLearningSystem {
           newWeight = Math.min(newWeight + 0.1, 1.5);
           improved.push(`${weight.task_type}:${weight.strategy}`);
         } else if (score < 0.5 || successRate < 0.7) {
-          // Low performer - decrease weight
-          newWeight = Math.max(newWeight - 0.1, 0.5);
+          // Low performer - decrease weight. Floor must match the decay
+          // floor (DECAY_WEIGHT_FLOOR): the old 0.5 floor RAISED a
+          // decay-pinned 0.1 row to 0.5 via Math.max — a "decrease" that
+          // quintupled a bad strategy's weight.
+          newWeight = Math.max(newWeight - 0.1, DECAY_WEIGHT_FLOOR);
           degraded.push(`${weight.task_type}:${weight.strategy}`);
         }
 
@@ -1067,19 +1174,29 @@ export class AutoLearningSystem {
   /**
    * Apply temporal decay to strategy weights.
    *
-   * Weights for low-sample rows that haven't been updated recently decay by
-   * `decayFactor` per call (default 0.95 ≈ 5% decay per week).
-   * Well-established rows (sample_count >= stabilityThreshold) are left untouched
-   * so that high-confidence weights don't erode.
+   * Decay is proportional to the SAMPLE's age (time since the row was last
+   * updated), via a soft exponential factor `2^(-ageDays / halfLifeDays)`
+   * (see softExponentialDecayFactor below). Because the factor integrates
+   * elapsed time, the result is invariant to run cadence: a row untouched
+   * for 28 days loses ~48% of its weight whether the job ran daily, weekly,
+   * or once after a deploy gap — there is no per-run cliff like the old
+   * flat `decayFactor` (0.95 per invocation) had.
    *
-   * Call weekly from the CI reflection job.
+   * Bounds (all in SQL):
+   *   - staleDays: rows younger than this are never decayed (fresh evidence);
+   *   - stabilityThreshold: rows with sample_count >= threshold are never
+   *     decayed (high-confidence weights must not erode);
+   *   - GREATEST(0.1, ...): a weight never reaches zero, so a strategy can
+   *     always recover if it starts winning again.
+   *
+   * Daily from the BullMQ `strategy-weight-decay` cron (ADR-002).
    */
   async decayStrategyWeights(options?: {
-    decayFactor?: number;
+    halfLifeDays?: number;
     staleDays?: number;
     stabilityThreshold?: number;
   }): Promise<{ decayed: number }> {
-    const decayFactor = options?.decayFactor ?? 0.95;
+    const halfLifeDays = options?.halfLifeDays ?? DEFAULT_DECAY_HALF_LIFE_DAYS;
     const staleDays = options?.staleDays ?? 7;
     const stabilityThreshold = options?.stabilityThreshold ?? 100;
 
@@ -1087,17 +1204,27 @@ export class AutoLearningSystem {
       const result = await prisma.$executeRaw`
         UPDATE strategy_weights
         SET
-          weight = GREATEST(0.1, weight * ${decayFactor}),
+          weight = GREATEST(
+            0.1,
+            weight * POW(
+              0.5,
+              EXTRACT(EPOCH FROM (NOW() - updated_at)) / 86400.0 / ${halfLifeDays}
+            )
+          ),
           updated_at = NOW()
         WHERE
           updated_at < NOW() - (${staleDays} || ' days')::INTERVAL
           AND sample_count < ${stabilityThreshold}
+          -- Fase 2 follow-up: rows already pinned at the floor cannot change;
+          -- selecting them would refresh updated_at on a no-op and reset the
+          -- staleDays age gate (the row would look freshly evidenced forever).
+          AND weight > ${DECAY_WEIGHT_FLOOR}
       `;
 
       const decayed = typeof result === 'number' ? result : 0;
 
       this.log.info(
-        { decayed, decayFactor, staleDays, stabilityThreshold },
+        { decayed, halfLifeDays, staleDays, stabilityThreshold },
         'Strategy weights decay applied'
       );
 

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * RetrievalOrchestrationService — LOTE AP.
+ * RetrievalOrchestrationService — two-stage retrieval.
  *
  * Pins the two-stage retrieval contract:
  *   - stage 1 is the REAL pgvector kNN (`VectorStoreIngestService.search`),

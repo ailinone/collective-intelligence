@@ -9,6 +9,7 @@
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
 import { resolvePreferredExecutor } from './preferred-model-helper';
+import { evaluateAdmission } from '../strategy-admission';
 import type {
   ChatRequest,
   ChatResponse,
@@ -19,6 +20,12 @@ import type {
   ArtifactRef,
 } from '@/types';
 import { autoLearningSystem } from '@/core/learning/auto-learning-system';
+import {
+  collectiveStrategyEnabledFromEnv,
+  isGatedCollectiveFamily,
+  type StrategyFamily,
+} from '@/services/strategy-family';
+import { adaptiveDegradationTotal } from '@/observability/ci-metrics';
 
 /**
  * Adaptive Routing Strategy
@@ -108,6 +115,98 @@ export class AdaptiveStrategy extends BaseStrategy {
       selectionMethod = 'heuristic';
     }
 
+    // SAC-01/I4 (G4): adaptive is reachable from automatic traffic, so its
+    // sub-strategy choice is itself an automatic path — validate it against
+    // the auto policy table BEFORE delegating. Explicit-level strategies
+    // (and gated ones failing the budget/heavy-signal pre-flight) fall back
+    // to a proven auto strategy instead of being silently executed.
+    //
+    // Fase 0 (auto integrity): the same applies to the per-request FAMILY
+    // gate. The old policy fallback picked `'debate'` — itself a gated
+    // collective family — without consulting the gate, and the delegation
+    // below ran the intended sibling unchecked. Both points now honor
+    // `context.__gatedCollectiveFamiliesAllowed` (precomputed by
+    // buildContext; env-only fail-safe when absent) and degrade VISIBLY to a
+    // NON-gated fallback (`collaborative`, which the auto policy table keeps
+    // auto-eligible) with metric + log + observer event.
+    const familyBlocked = (name: string): boolean => {
+      if (!isGatedCollectiveFamily(name)) return false;
+      if (context.__gatedCollectiveFamiliesAllowed) {
+        return !context.__gatedCollectiveFamiliesAllowed.has(name);
+      }
+      // Contexto sem precompute (fixtures/path aninhado): fail-safe env read.
+      return !collectiveStrategyEnabledFromEnv(name as StrategyFamily);
+    };
+
+    let degraded: {
+      intendedStrategy: string;
+      reason: 'family_gate_blocked' | 'policy_blocked';
+      fallback: string;
+    } | undefined;
+
+    const policyDecision = evaluateAdmission(selectedStrategy, {
+      complexity: analysis.complexity,
+      qualityTarget: context.qualityTarget,
+      budgetUsd: context.budget ?? context.maxCost,
+    });
+    if (!policyDecision.allowed) {
+      const fallback = analysis.complexity === 'simple' ? 'single' : 'collaborative';
+      this.log.info(
+        {
+          blockedStrategy: selectedStrategy,
+          level: policyDecision.level,
+          reason: policyDecision.reason,
+          fallback,
+        },
+        'Adaptive: auto policy blocked sub-strategy — falling back'
+      );
+      degraded = { intendedStrategy: selectedStrategy, reason: 'policy_blocked', fallback };
+      selectedStrategy = fallback;
+    } else if (familyBlocked(selectedStrategy)) {
+      const fallback = analysis.complexity === 'simple' ? 'single' : 'collaborative';
+      this.log.info(
+        {
+          blockedStrategy: selectedStrategy,
+          reason: 'family_gate_blocked',
+          fallback,
+        },
+        'Adaptive: family gate blocked sub-strategy — falling back'
+      );
+      degraded = { intendedStrategy: selectedStrategy, reason: 'family_gate_blocked', fallback };
+      selectedStrategy = fallback;
+    }
+    if (degraded) {
+      // Re-validate the degraded fallback itself: the original block may have
+      // been policy/budget-driven, so the fallback ('collaborative') must pass
+      // the SAME policy table once more — and the family gate — before it is
+      // allowed to execute. A fallback that fails either degrades to 'single'
+      // (never gated, always auto) in one pass.
+      const fallbackPolicy = evaluateAdmission(selectedStrategy, {
+        complexity: analysis.complexity,
+        qualityTarget: context.qualityTarget,
+        budgetUsd: context.budget ?? context.maxCost,
+      });
+      if (!fallbackPolicy.allowed || familyBlocked(selectedStrategy)) {
+        this.log.info(
+          {
+            blockedFallback: selectedStrategy,
+            policyReason: fallbackPolicy.reason,
+            finalFallback: 'single',
+          },
+          'Adaptive: degraded fallback also blocked — degrading to single'
+        );
+        selectedStrategy = 'single';
+      }
+      adaptiveDegradationTotal.inc({
+        intended_strategy: degraded.intendedStrategy,
+        reason: degraded.reason,
+      });
+      this.emitObserverEvent(context, {
+        type: 'phase_start',
+        summary: `Adaptive: ${degraded.intendedStrategy} unavailable — using ${selectedStrategy}.`,
+      });
+    }
+
     // 3. Execute with selected strategy
     const execution = await this.executeWithStrategy(request, context, selectedStrategy);
 
@@ -125,6 +224,13 @@ export class AdaptiveStrategy extends BaseStrategy {
         requestAnalysis: analysis,
         selectedSubStrategy: selectedStrategy,
         selectionMethod,
+        ...(degraded
+          ? {
+              degraded: true,
+              degradationReason: degraded.reason,
+              intendedSubStrategy: degraded.intendedStrategy,
+            }
+          : {}),
         learningConfidence: recommendation?.confidence ?? 0,
         learningExpectedQuality: recommendation?.expectedQuality ?? null,
         learningSampleSize: recommendation?.sampleSize ?? 0,
@@ -182,14 +288,10 @@ export class AdaptiveStrategy extends BaseStrategy {
     analysis: { complexity: string; type: string; size: number },
     context: OrchestrationContext
   ): string {
-    // Data-driven heuristic (based on frozen benchmark results):
-    // - debate: 0.780 avg quality, best absolute performer (14/18 perfect scores)
-    // - consensus: 0.863 avg but 11% success rate (fragile)
-    // - collaborative: 0.663 avg, 4% success (unreliable)
-    // - single: fast but lower quality in complex tasks
-    //
-    // Strategy: use debate for complex tasks (proven best), single for simple,
-    // blind-debate for reasoning/factual tasks (independence matters)
+    // Heuristic cold-start routing (no learned data yet): multi-model
+    // deliberation for complex tasks, single model for simple. Once the
+    // bandit/learning layer warms up with current-traffic data it overrides
+    // this ladder entirely.
 
     if (context.budget && context.budget < 0.005) return 'cost-cascade';
 
@@ -227,19 +329,26 @@ export class AdaptiveStrategy extends BaseStrategy {
   ): Promise<{
     response: ChatResponse;
     cost: number;
-    qualityScore: number;
+    // CFM2-F06 (Fase 0): the delegate's score is propagated VERBATIM —
+    // undefined when nobody measured quality. The old `?? 0.8` fabricated an
+    // optimistic score that extractInsight() then recorded as measured,
+    // poisoning strategy_weights.avg_quality downstream.
+    qualityScore: number | undefined;
     modelsUsed: ModelExecution[];
     toolArtifacts: ArtifactRef[];
   }> {
-    // Try to resolve the actual strategy and delegate
-    const sibling = this.getSiblingStrategy?.(strategyName);
+    // Try to resolve the actual strategy and delegate.
+    // context is threaded explicitly so the gate check inside getSiblingStrategy
+    // uses THIS request's OrchestrationContext, not a stale closure from a
+    // concurrent injectProviderRegistry call on the shared singleton.
+    const sibling = this.getSiblingStrategy?.(strategyName, context);
     if (sibling) {
       this.log.debug({ delegateTo: strategyName }, 'Adaptive delegating to real sub-strategy');
       const result = await sibling.execute(request, context);
       return {
         response: result.finalResponse,
         cost: result.totalCost,
-        qualityScore: result.qualityScore ?? 0.8,
+        qualityScore: result.qualityScore,
         modelsUsed: result.modelsUsed,
         // Recomputed from the delegate's own ModelExecutions (not a
         // passthrough of result.toolArtifacts) so this is correct
@@ -257,6 +366,7 @@ export class AdaptiveStrategy extends BaseStrategy {
       { strategyName },
       'Sibling strategy not found — falling back to direct model call'
     );
+    adaptiveDegradationTotal.inc({ intended_strategy: strategyName, reason: 'sibling_not_found' });
     const eligible = this.getEligibleModels(context);
     const preference = resolvePreferredExecutor(eligible, context, []);
     if (preference.pinReason === 'pin-not-in-pool') {
@@ -288,7 +398,10 @@ export class AdaptiveStrategy extends BaseStrategy {
     return {
       response: execution.response,
       cost: execution.cost,
-      qualityScore: 0.8,
+      // CFM2-F06 (Fase 0): a raw model call has no quality measurement —
+      // leave it undefined instead of the old fabricated `0.8`. The engine's
+      // quality pipeline is the single place that measures quality.
+      qualityScore: undefined,
       modelsUsed: [execution],
       toolArtifacts: mergeArtifacts([execution]),
     };

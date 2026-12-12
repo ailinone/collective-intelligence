@@ -36,6 +36,41 @@ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vites
 
 vi.mock('@/middleware/auth-middleware', () => ({
   authenticate: async () => {},
+  isPlatformAdminRequest: () => false,
+}));
+// S0-06: self-service subscriptions must name an active catalog price, and the
+// plan recorded is the catalog plan of that price.
+const PLANS: Record<string, { id: string; name: string; tier?: string; status: string; organizationId?: string }> = {
+  plan_1: { id: 'plan_1', name: 'Starter Monthly', tier: 'starter', status: 'active' },
+  plan_archived: { id: 'plan_archived', name: 'Legacy', tier: 'pro', status: 'archived' },
+  plan_other_org: {
+    id: 'plan_other_org',
+    name: 'Private',
+    tier: 'enterprise',
+    status: 'active',
+    organizationId: 'org_someone_else',
+  },
+};
+const PRICE_PLAN: Record<string, string> = {
+  price_catalog_1: 'plan_1',
+  price_archived_plan: 'plan_archived',
+  price_other_org: 'plan_other_org',
+};
+vi.mock('@/services/billing-plan-service', () => ({
+  getBillingPrice: async (id: string) =>
+    PRICE_PLAN[id]
+      ? {
+          id,
+          billingPlanId: PRICE_PLAN[id],
+          currency: 'USD',
+          amount: 49,
+          billingCycle: 'monthly',
+          intervalCount: 1,
+          usageType: 'licensed',
+          active: true,
+        }
+      : null,
+  getBillingPlan: async (id: string) => PLANS[id] ?? null,
 }));
 vi.mock('@/services/anonymous-quota-gate', () => ({
   rejectAnonymousGuestKeyPreHandler: async () => {},
@@ -92,7 +127,7 @@ describe('POST /v1/enterprise/billing/subscriptions — plan validation', () => 
     createSubscriptionMock.mockReset();
   });
 
-  const basePayload = { billingCycle: 'monthly' as const };
+  const basePayload = { billingCycle: 'monthly' as const, priceId: 'price_catalog_1' };
 
   it('rejects an empty plan with 400', async () => {
     const res = await app.inject({
@@ -160,9 +195,55 @@ describe('POST /v1/enterprise/billing/subscriptions — plan validation', () => 
 
       expect(res.statusCode).toBe(200);
       expect(createSubscriptionMock).toHaveBeenCalledTimes(1);
-      expect(createSubscriptionMock.mock.calls[0][0]).toMatchObject({ plan });
+      // The label is the catalog plan of the price, whatever the client named.
+      expect(createSubscriptionMock.mock.calls[0][0]).toMatchObject({ plan: 'starter' });
     }
   );
+
+  it('records the catalog plan of the price, not the client label', async () => {
+    createSubscriptionMock.mockResolvedValue({
+      id: 'sub_test_124',
+      organizationId: 'org_test_123',
+      plan: 'starter',
+      status: 'active',
+      billingCycle: 'monthly',
+      amount: 49,
+      currency: 'USD',
+      startDate: Date.now(),
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/enterprise/billing/subscriptions',
+      payload: { ...basePayload, plan: 'enterprise' },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(createSubscriptionMock.mock.calls[0][0]).toMatchObject({
+      plan: 'starter',
+      priceId: 'price_catalog_1',
+    });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['client amount', { amount: 0 }],
+    ['client currency', { currency: 'BRL' }],
+    ['client Stripe price in metadata', { metadata: { stripePriceId: 'price_any' } }],
+    ['missing catalog priceId', { priceId: undefined }],
+    ['unknown priceId', { priceId: 'price_forged' }],
+    ['price of an archived plan', { priceId: 'price_archived_plan' }],
+    ["price of another organization's private plan", { priceId: 'price_other_org' }],
+    ['trial beyond the self-service cap', { trialDays: 3650 }],
+  ])('S0-06: refuses a self-service subscription with %s (400)', async (_name, override) => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/v1/enterprise/billing/subscriptions',
+      payload: { ...basePayload, plan: 'enterprise', ...override },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(createSubscriptionMock).not.toHaveBeenCalled();
+  });
 
   it('still rejects an invalid billingCycle with 400 (existing enum, unchanged)', async () => {
     const res = await app.inject({

@@ -28,6 +28,13 @@ validates that the code we ship actually WORKS against the versions we pin:
   5. transformers forward/backward on a tiny Llama (compile-level runtime).
   6. model/architectures: SDPA==math equivalence, cached-decode RoPE position
      fix, QK-norm forward, YaRN scaling — the 2026-10 architecture changes.
+  7. TRL pin: the installed trl is the one requirements-2026-10.txt pins.
+  8. SFT: one real step through train_sft's own dataset path, with the labels
+     checked to be -100 on every token outside the assistant reply.
+  9. DPO: one real step with train_dpo's own dataset path.
+ 10. Reward: one real step with train_reward's own dataset path.
+ 11. Tool-use LoRA: tokens added to the vocabulary are trained (modules_to_save):
+     their embedding rows change after one step.
 
 Exit code 0 only if everything passes. CPU-only; ~2-4 min.
 """
@@ -75,7 +82,7 @@ def _ver_tuple(v: str) -> tuple[int, ...]:
 
 
 def step_1_version_contract() -> dict[str, str]:
-    logger.info("[1/6] Version contract (floors enforced)")
+    logger.info("[1/11] Version contract (floors enforced)")
     resolved: dict[str, str] = {}
     failures: list[str] = []
     for pkg, floor in FLOOR_CONTRACT:
@@ -94,7 +101,7 @@ def step_1_version_contract() -> dict[str, str]:
 
 
 def step_2_vllm_v1() -> None:
-    logger.info("[2/6] vLLM V1 API gate (AsyncLLM)")
+    logger.info("[2/11] vLLM V1 API gate (AsyncLLM)")
     # Canonical V1 paths: vllm 0.32 has no top-level AsyncLLM export
     # (SamplingParams IS top-level). Mirrors serve.py exactly.
     from vllm import SamplingParams  # noqa: F401
@@ -129,7 +136,7 @@ def step_2_vllm_v1() -> None:
 
 
 def step_3_quantization() -> None:
-    logger.info("[3/6] Quantization module (fp8/gptq/bnb paths)")
+    logger.info("[3/11] Quantization module (fp8/gptq/bnb paths)")
     import serving.quantization.quantize as q
 
     assert hasattr(q, "quantize_fp8") and hasattr(q, "quantize_gptq")
@@ -140,7 +147,7 @@ def step_3_quantization() -> None:
 
 
 def step_4_grpo_cpu() -> None:
-    logger.info("[4/6] TRL GRPO — real 1-step CPU run with verifiable reward")
+    logger.info("[4/11] TRL GRPO — real 1-step CPU run with verifiable reward")
     # datasets.arrow_dataset — the re-export in datasets/__init__ is not
     # visible to type checkers (same false positive as train_grpo.py).
     from datasets.arrow_dataset import Dataset
@@ -221,7 +228,7 @@ def step_4_grpo_cpu() -> None:
 
 
 def step_5_transformers_fwdbwd() -> None:
-    logger.info("[5/6] transformers tiny forward/backward")
+    logger.info("[5/11] transformers tiny forward/backward")
     import torch
     from transformers import LlamaConfig, LlamaForCausalLM
 
@@ -242,7 +249,7 @@ def step_5_transformers_fwdbwd() -> None:
 
 
 def step_6_architecture() -> None:
-    logger.info("[6/6] AilinTransformer 2026-10 changes (SDPA/RoPE-fix/QK-norm/YaRN)")
+    logger.info("[6/11] AilinTransformer 2026-10 changes (SDPA/RoPE-fix/QK-norm/YaRN)")
     import torch
 
     from model.architectures.transformer import Attention, RotaryEmbedding
@@ -303,6 +310,289 @@ def step_6_architecture() -> None:
     logger.info("  architecture checks OK (SDPA==math, cache==full, YaRN, linear)")
 
 
+# ---------------------------------------------------------------------------
+# Trainers: one real step each (R3-22)
+# ---------------------------------------------------------------------------
+
+CHAT_SPECIALS = ["<|system|>", "<|user|>", "<|assistant|>", "<|tool|>", "<|eos|>"]
+
+
+def _tiny_chat_tokenizer() -> Any:
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    words = ["Say", "the", "number", "0", "1", "2", "3", "4", "5", "6", "7", "ok", ".", ":"]
+    vocab = {"[UNK]": 0, "[PAD]": 1}
+    for w in words:
+        vocab[w] = len(vocab)
+    backend = Tokenizer(models.WordLevel(vocab=vocab, unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="[UNK]", pad_token="[PAD]"
+    )
+    tokenizer.add_special_tokens(
+        {"eos_token": "<|eos|>", "additional_special_tokens": CHAT_SPECIALS[:4]}
+    )
+    from alignment.chat_format import CHAT_TEMPLATE
+
+    tokenizer.chat_template = CHAT_TEMPLATE
+    return tokenizer
+
+
+def _tiny_llama(vocab_size: int, classification: bool = False) -> Any:
+    from transformers import LlamaConfig, LlamaForCausalLM, LlamaForSequenceClassification
+
+    cfg = LlamaConfig(
+        vocab_size=vocab_size,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=128,
+        pad_token_id=1,
+        num_labels=1,
+    )
+    return LlamaForSequenceClassification(cfg) if classification else LlamaForCausalLM(cfg)
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> str:
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return str(path)
+
+
+def _pinned(pkg: str) -> str:
+    for line in (ROOT / "requirements-2026-10.txt").read_text().splitlines():
+        if line.strip().startswith(f"{pkg}=="):
+            return line.split("==", 1)[1].strip()
+    raise RuntimeError(f"{pkg} is not pinned in requirements-2026-10.txt")
+
+
+def step_7_trl_pin() -> None:
+    logger.info("[7/11] TRL pin")
+    installed, pinned = _version("trl"), _pinned("trl")
+    if installed != pinned:
+        raise RuntimeError(f"trl {installed} is installed, requirements-2026-10.txt pins {pinned}")
+    logger.info("  trl %s == pinned", installed)
+
+
+def step_8_sft_one_step() -> None:
+    logger.info("[8/11] SFT — 1 step through train_sft, assistant-only labels")
+    import tempfile
+
+    from trl import SFTConfig, SFTTrainer
+
+    from alignment.chat_format import IGNORE_INDEX, SFT_PRETOKENIZED_ARGS, AssistantOnlyCollator
+    from alignment.sft.train_sft import load_sft_dataset
+
+    tokenizer = _tiny_chat_tokenizer()
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = [{"instruction": f"Say the number {i} .", "output": f"{i}"} for i in range(8)]
+        cfg = {
+            "seed": 42,
+            "data": {
+                "dataset_path": _write_jsonl(Path(tmp) / "sft.jsonl", rows),
+                "dataset_format": "alpaca",
+                "max_length": 32,
+                "eval_split": 0.25,
+                "preprocessing_num_workers": 1,
+            },
+        }
+        splits = load_sft_dataset(cfg, tokenizer)
+        for row in splits["train"]:
+            trained = [
+                tokenizer.convert_ids_to_tokens(t)
+                for t, label in zip(row["input_ids"], row["labels"], strict=True)
+                if label != IGNORE_INDEX
+            ]
+            if len(trained) != 2 or trained[1] != "<|eos|>" or not trained[0].isdigit():
+                raise RuntimeError(f"labels are not assistant-only: trained tokens {trained}")
+        args = SFTConfig(
+            output_dir=str(Path(tmp) / "out"),
+            max_steps=1,
+            per_device_train_batch_size=2,
+            learning_rate=1e-4,
+            logging_steps=1,
+            save_strategy="no",
+            report_to="none",
+            bf16=False,
+            max_length=32,
+            **SFT_PRETOKENIZED_ARGS,
+        )
+        trainer = SFTTrainer(
+            model=_tiny_llama(len(tokenizer)),
+            args=args,
+            train_dataset=splits["train"],
+            processing_class=tokenizer,
+            data_collator=AssistantOnlyCollator(tokenizer.pad_token_id),
+        )
+        result = trainer.train()
+    logger.info("  SFT step OK: loss=%.4f", float(result.training_loss))
+
+
+def step_9_dpo_one_step() -> None:
+    logger.info("[9/11] DPO — 1 step through train_dpo's dataset path")
+    import tempfile
+
+    from trl import DPOConfig, DPOTrainer
+
+    from alignment.dpo.train_dpo import load_preference_dataset
+
+    tokenizer = _tiny_chat_tokenizer()
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = [
+            {"prompt": f"Say the number {i} .", "chosen": f"{i}", "rejected": f"{(i + 1) % 8}"}
+            for i in range(8)
+        ]
+        cfg = {
+            "seed": 42,
+            "data": {
+                "dataset_path": _write_jsonl(Path(tmp) / "dpo.jsonl", rows),
+                "eval_split": 0.25,
+                "preprocessing_num_workers": 1,
+            },
+        }
+        splits = load_preference_dataset(cfg, tokenizer)
+        args = DPOConfig(
+            output_dir=str(Path(tmp) / "out"),
+            max_steps=1,
+            per_device_train_batch_size=2,
+            learning_rate=1e-4,
+            logging_steps=1,
+            save_strategy="no",
+            report_to="none",
+            bf16=False,
+            max_length=32,
+        )
+        # The model is built in memory, so it has no hub name for TRL to reload as the reference:
+        # hand it a reference model explicitly (a train_dpo run loads from a path and needs none).
+        trainer = DPOTrainer(
+            model=_tiny_llama(len(tokenizer)),
+            ref_model=_tiny_llama(len(tokenizer)),
+            args=args,
+            train_dataset=splits["train"],
+            processing_class=tokenizer,
+        )
+        result = trainer.train()
+    logger.info("  DPO step OK: loss=%.4f", float(result.training_loss))
+
+
+def step_10_reward_one_step() -> None:
+    logger.info("[10/11] Reward model — 1 step through train_reward's dataset path")
+    import tempfile
+
+    from trl import RewardConfig, RewardTrainer
+
+    from alignment.reward_model.train_reward import load_preference_dataset
+
+    tokenizer = _tiny_chat_tokenizer()
+    with tempfile.TemporaryDirectory() as tmp:
+        rows = [
+            {"prompt": f"Say the number {i} .", "chosen": f"{i}", "rejected": f"{(i + 1) % 8}"}
+            for i in range(8)
+        ]
+        path = _write_jsonl(Path(tmp) / "pairs.jsonl", rows)
+        splits = load_preference_dataset(path, tokenizer, max_length=32, eval_split=0.25)
+        args = RewardConfig(
+            output_dir=str(Path(tmp) / "out"),
+            max_steps=1,
+            per_device_train_batch_size=2,
+            learning_rate=1e-4,
+            logging_steps=1,
+            save_strategy="no",
+            report_to="none",
+            bf16=False,
+            max_length=32,
+        )
+        trainer = RewardTrainer(
+            model=_tiny_llama(len(tokenizer), classification=True),
+            args=args,
+            train_dataset=splits["train"],
+            processing_class=tokenizer,
+        )
+        result = trainer.train()
+    logger.info("  Reward step OK: loss=%.4f", float(result.training_loss))
+
+
+def step_11_tool_use_new_tokens_train() -> None:
+    logger.info("[11/11] Tool-use LoRA — added tokens are trained (modules_to_save)")
+    import tempfile
+
+    import torch
+    from datasets.arrow_dataset import Dataset
+    from peft import LoraConfig, TaskType, get_peft_model
+    from trl import SFTConfig, SFTTrainer
+
+    from alignment.chat_format import (
+        SFT_PRETOKENIZED_ARGS,
+        AssistantOnlyCollator,
+        lora_modules_to_save,
+        prepare_supervised_dataset,
+    )
+    from alignment.tool_use.tool_format import (
+        TOOL_CALL_END,
+        TOOL_CALL_START,
+        TOOL_RESULT_END,
+        TOOL_RESULT_START,
+        tool_use_messages,
+    )
+
+    tokenizer = _tiny_chat_tokenizer()
+    added = [TOOL_CALL_START, TOOL_CALL_END, TOOL_RESULT_START, TOOL_RESULT_END]
+    tokenizer.add_special_tokens({"additional_special_tokens": CHAT_SPECIALS[:4] + added})
+    model = _tiny_llama(len(tokenizer))
+    new_ids = tokenizer.convert_tokens_to_ids(added)
+    before = model.get_input_embeddings().weight[new_ids].detach().clone()
+
+    lora = LoraConfig(
+        r=4,
+        lora_alpha=8,
+        target_modules=["q_proj", "v_proj"],
+        task_type=TaskType.CAUSAL_LM,
+        modules_to_save=lora_modules_to_save(model, added_tokens=len(added)),
+    )
+    model = get_peft_model(model, lora)
+    rows = [
+        {
+            "messages": [
+                {"role": "user", "content": f"Say the number {i} ."},
+                {"role": "assistant", "tool_calls": [{"name": "say", "arguments": {"n": i}}]},
+            ]
+        }
+        for i in range(4)
+    ]
+    dataset = prepare_supervised_dataset(
+        Dataset.from_list(rows), tokenizer, max_length=64, to_messages_fn=tool_use_messages
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        args = SFTConfig(
+            output_dir=tmp,
+            max_steps=1,
+            per_device_train_batch_size=2,
+            learning_rate=1e-2,
+            save_strategy="no",
+            report_to="none",
+            bf16=False,
+            max_length=64,
+            **SFT_PRETOKENIZED_ARGS,
+        )
+        SFTTrainer(
+            model=model,
+            args=args,
+            train_dataset=dataset,
+            processing_class=tokenizer,
+            data_collator=AssistantOnlyCollator(tokenizer.pad_token_id),
+        ).train()
+    # merge_and_unload puts the trained copy of each module in modules_to_save back in place.
+    merged = model.merge_and_unload()
+    after = merged.get_input_embeddings().weight[new_ids].detach()
+    if torch.allclose(before, after):
+        raise RuntimeError("the embeddings of the added tool tokens did not change after a step")
+    logger.info(
+        "  added tool tokens trained: max |delta| = %.2e", float((after - before).abs().max())
+    )
+
+
 def main() -> None:
     steps: list[tuple[str, Any]] = [
         ("version-contract", step_1_version_contract),
@@ -311,6 +601,11 @@ def main() -> None:
         ("grpo-cpu", step_4_grpo_cpu),
         ("transformers-fwdbwd", step_5_transformers_fwdbwd),
         ("architecture", step_6_architecture),
+        ("trl-pin", step_7_trl_pin),
+        ("sft-1-step", step_8_sft_one_step),
+        ("dpo-1-step", step_9_dpo_one_step),
+        ("reward-1-step", step_10_reward_one_step),
+        ("tool-use-new-tokens", step_11_tool_use_new_tokens_train),
     ]
     failed: list[str] = []
     for name, fn in steps:
@@ -325,7 +620,7 @@ def main() -> None:
     if failed:
         logger.error("INTEGRATION SMOKE FAILED: %s", ", ".join(failed))
         sys.exit(1)
-    logger.info("INTEGRATION SMOKE PASSED (all 6 steps)")
+    logger.info("INTEGRATION SMOKE PASSED (all %d steps)", len(steps))
 
 
 if __name__ == "__main__":

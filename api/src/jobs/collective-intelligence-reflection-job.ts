@@ -19,12 +19,16 @@ const log = logger.child({ component: 'ci-reflection-job' });
 const CONFIG = {
   enabled: process.env.CI_REFLECTION_JOB_ENABLED !== 'false',
   cronSchedule: process.env.CI_REFLECTION_CRON || '15 */6 * * *',
-  // Weekly decay: every Sunday at 02:00 UTC (override via env)
+  // Legacy node-cron fallback schedule — NOT started anywhere since ADR-002
+  // (BullMQ is the only scheduler; the `strategy-weight-decay` BullMQ cron is
+  // authoritative and carries its own CI_DECAY_CRON envOverride). Kept only
+  // so stopCollectiveIntelligenceReflectionJob() has something to stop.
   decayCronSchedule: process.env.CI_DECAY_CRON || '0 2 * * 0',
   maxOrganizations: Math.max(1, Number(process.env.CI_REFLECTION_MAX_ORGANIZATIONS || 200)),
   cleanupLearningData: process.env.CI_REFLECTION_CLEANUP_LEARNING_DATA === 'true',
-  // Decay parameters
-  decayFactor: parseFloat(process.env.CI_DECAY_FACTOR || '0.95'),
+  // Decay parameters — age-based soft exponential decay
+  // (see softExponentialDecayFactor in auto-learning-system.ts).
+  decayHalfLifeDays: parseFloat(process.env.CI_DECAY_HALF_LIFE_DAYS || '30'),
   decayStaleDays: parseInt(process.env.CI_DECAY_STALE_DAYS || '7', 10),
   decayStabilityThreshold: parseInt(process.env.CI_DECAY_STABILITY_THRESHOLD || '100', 10),
 };
@@ -114,11 +118,11 @@ export async function runCollectiveIntelligenceReflectionNow(): Promise<void> {
 export async function runStrategyWeightsDecayNow(): Promise<void> {
   if (!CONFIG.enabled) return;
   log.info(
-    { decayFactor: CONFIG.decayFactor, staleDays: CONFIG.decayStaleDays },
+    { halfLifeDays: CONFIG.decayHalfLifeDays, staleDays: CONFIG.decayStaleDays },
     'Running strategy weights decay'
   );
   await autoLearningSystem.decayStrategyWeights({
-    decayFactor: CONFIG.decayFactor,
+    halfLifeDays: CONFIG.decayHalfLifeDays,
     staleDays: CONFIG.decayStaleDays,
     stabilityThreshold: CONFIG.decayStabilityThreshold,
   });

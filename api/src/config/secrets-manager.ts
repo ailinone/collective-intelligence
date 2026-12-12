@@ -23,6 +23,7 @@ import {
 } from './providers/index.js';
 import type { SecretsProvider } from './providers/secrets-provider.js';
 import { recordSecretAudit } from '@/services/secret-audit-service';
+import { recordSecretsBootstrapOutcome } from './secrets-bootstrap-status.js';
 
 interface CacheEntry {
   value: string;
@@ -57,6 +58,11 @@ export class SecretsManager {
   async initialize(): Promise<void> {
     if (this.initialized) return;
 
+    // Sorted by priority in the constructor: index 0 is the configured primary.
+    // `results` below is index-aligned with `this.providers` until it is
+    // narrowed to the survivors.
+    const primary: SecretsProvider | undefined = this.providers[0];
+
     // Use allSettled so that a single provider failure (e.g. expired GCP ADC)
     // does not prevent the application from starting with remaining providers.
     const results = await Promise.allSettled(
@@ -80,6 +86,21 @@ export class SecretsManager {
         );
       }
     });
+
+    // Coarse, credential-free outcome for GET /health/live: the post-deploy
+    // gate asks every replica instead of grepping logs it cannot always read
+    // (see config/secrets-bootstrap-status.ts). OK means the PRIMARY provider
+    // initialized and, when it can tell (GCP), authenticated. A process that
+    // kept running on a fallback provider reports failed, like the log-based
+    // gate did (the "initialized and authenticated" line never appeared).
+    const primaryOk = results[0]?.status === 'fulfilled' && primary?.authenticated !== false;
+    recordSecretsBootstrapOutcome({ ok: primaryOk, provider: primary?.type });
+    if (!primaryOk && succeeded.length > 0) {
+      logger.warn(
+        { provider: primary?.id, type: primary?.type },
+        'Primary secrets provider did not initialize and authenticate; running on a fallback provider (reported as secretsBootstrap=failed on /health/live)'
+      );
+    }
 
     if (succeeded.length === 0) {
       throw new Error(

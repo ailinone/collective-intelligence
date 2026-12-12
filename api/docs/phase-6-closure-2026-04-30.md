@@ -212,7 +212,7 @@ re-flag the 14 rows as a defect.
 |---|---|
 | Lint baseline ≤ baseline | TBD — to be verified before deploy |
 | All catalog tests green | YES (387/388 in last run) |
-| All J-invariant tests green | YES (145/145 across discovery-compliance-registry + sublote-e1) |
+| All J-invariant tests green | YES (145/145 across discovery-compliance-registry + E1 pass) |
 | Strategy tests green | YES (multi-hop / double-diamond / critique-repair / agentic / collaborative / strategy-contract) |
 | `git status` clean for committed work | YES — Phase 6 fixes all on main |
 | Operator-bound followups documented | YES — 4 items above |

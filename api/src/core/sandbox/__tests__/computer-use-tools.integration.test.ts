@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * ADVERSARIAL tests for the `computer_use` TOOL SURFACE (ADR-024, LOTE AQ).
+ * ADVERSARIAL tests for the `computer_use` TOOL SURFACE (ADR-024).
  *
  * `container-sandbox-adversarial.integration.test.ts` attacks the container.
  * This file attacks the layer above it — the tools an LLM actually calls —

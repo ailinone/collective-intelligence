@@ -38,9 +38,20 @@ import { Prisma } from '@/generated/prisma/index.js';
 
 export interface ApiKeyRotationOptions {
   keyId: string;
+  /** Days the old key keeps authenticating. 0 revokes it at once. */
   gracePeriodDays?: number;
+  /** Revoke the old key at once (rotation after a leak). Same effect as gracePeriodDays: 0. */
+  revokeImmediately?: boolean;
   reason?: string;
   performedBy?: string; // User ID
+}
+
+/** Raised when the key changed status between the read and the rotation (e.g. a concurrent revoke). */
+export class ApiKeyRotationConflictError extends Error {
+  constructor(keyId: string) {
+    super(`API key ${keyId} changed while it was being rotated; nothing was rotated`);
+    this.name = 'ApiKeyRotationConflictError';
+  }
 }
 
 export interface ApiKeyGenerationOptions {
@@ -69,6 +80,35 @@ const KEY_PREFIX = 'ai1sk_';
 const KEY_LENGTH_BYTES = 32; // 256 bits
 const BCRYPT_ROUNDS = 12;
 const DEFAULT_GRACE_PERIOD_DAYS = 7;
+const DEFAULT_MAX_GRACE_PERIOD_DAYS = 30;
+
+function envDays(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+}
+
+/**
+ * Grace period, in days, during which a rotated key keeps authenticating.
+ *
+ * `API_KEY_ROTATION_GRACE_PERIOD_DAYS` (default 7) applies when neither the request nor the key
+ * names one; `API_KEY_ROTATION_MAX_GRACE_PERIOD_DAYS` (default 30) caps any value. 0 means the old
+ * key is revoked at once.
+ */
+export function resolveRotationGracePeriodDays(
+  requested?: number | null,
+  keyDefault?: number | null
+): number {
+  const max = envDays('API_KEY_ROTATION_MAX_GRACE_PERIOD_DAYS', DEFAULT_MAX_GRACE_PERIOD_DAYS);
+  const candidate =
+    typeof requested === 'number' && Number.isFinite(requested)
+      ? requested
+      : typeof keyDefault === 'number' && Number.isFinite(keyDefault)
+        ? keyDefault
+        : envDays('API_KEY_ROTATION_GRACE_PERIOD_DAYS', DEFAULT_GRACE_PERIOD_DAYS);
+  return Math.min(Math.max(0, Math.floor(candidate)), max);
+}
 const DEFAULT_ROTATION_INTERVAL_DAYS = 90;
 
 const notificationLogger = logger.child({ service: 'api-key-rotation-notifications' });
@@ -284,7 +324,7 @@ export async function createApiKey(
       keyPrefix,
       autoRotate: options.autoRotate ?? false,
       rotationIntervalDays: options.rotationIntervalDays ?? DEFAULT_ROTATION_INTERVAL_DAYS,
-      gracePeriodDays: options.gracePeriodDays ?? DEFAULT_GRACE_PERIOD_DAYS,
+      gracePeriodDays: resolveRotationGracePeriodDays(options.gracePeriodDays),
       ipWhitelist: options.ipWhitelist ?? [],
       permissions: options.permissions ? (options.permissions as Prisma.InputJsonValue) : undefined,
       expiresAt: options.expiresAt,
@@ -346,10 +386,6 @@ export async function rotateApiKey(
   newKey: ApiKey & { user: User; organization: Organization };
   plainKey: string;
 }> {
-  const gracePeriodDays = options.gracePeriodDays ?? DEFAULT_GRACE_PERIOD_DAYS;
-  const expirationDate = new Date();
-  expirationDate.setDate(expirationDate.getDate() + gracePeriodDays);
-
   // 1. Get existing key
   const oldKey = await prisma.apiKey.findUnique({
     where: { id: options.keyId },
@@ -366,6 +402,18 @@ export async function rotateApiKey(
   if (oldKey.status !== 'active') {
     throw new Error(`Cannot rotate key with status: ${oldKey.status}`);
   }
+
+  const gracePeriodDays = options.revokeImmediately
+    ? 0
+    : resolveRotationGracePeriodDays(options.gracePeriodDays, oldKey.gracePeriodDays);
+  const revokeImmediately = gracePeriodDays === 0;
+  const rotatedAt = new Date();
+  const graceEnd = new Date(rotatedAt.getTime() + gracePeriodDays * 24 * 60 * 60 * 1000);
+  // A rotation never extends the old key's lifetime past an expiry it already had.
+  const expirationDate =
+    oldKey.expiresAt && oldKey.expiresAt.getTime() < graceEnd.getTime()
+      ? oldKey.expiresAt
+      : graceEnd;
 
   // 2. Generate new key
   const plainKey = generateApiKey();
@@ -401,15 +449,32 @@ export async function rotateApiKey(
       },
     });
 
-    // Update old key
-    const updatedOldKey = await tx.apiKey.update({
+    // Update old key, conditionally on it still being active: a revoke that committed after the
+    // read above must not be undone by this rotation (it would bring a revoked key back).
+    const transitioned = await tx.apiKey.updateMany({
+      where: { id: oldKey.id, status: 'active' },
+      data: revokeImmediately
+        ? {
+            status: 'revoked',
+            statusReason: 'rotation-security',
+            expiresAt: expirationDate,
+            revokedAt: rotatedAt,
+            rotatedAt,
+            nextKeyId: newKey.id,
+          }
+        : {
+            status: 'rotating',
+            statusReason: 'rotation-initiated',
+            expiresAt: expirationDate,
+            rotatedAt,
+            nextKeyId: newKey.id,
+          },
+    });
+    if (transitioned.count !== 1) {
+      throw new ApiKeyRotationConflictError(oldKey.id);
+    }
+    const updatedOldKey = await tx.apiKey.findUniqueOrThrow({
       where: { id: oldKey.id },
-      data: {
-        status: 'rotating',
-        expiresAt: expirationDate,
-        rotatedAt: new Date(),
-        nextKeyId: newKey.id,
-      },
       include: {
         user: true,
         organization: true,
@@ -428,6 +493,7 @@ export async function rotateApiKey(
         metadata: {
           gracePeriodDays,
           expiresAt: expirationDate,
+          revokedImmediately: revokeImmediately,
           automatic: !options.performedBy,
         },
       },
@@ -435,6 +501,10 @@ export async function rotateApiKey(
 
     return { updatedOldKey, newKey };
   });
+
+  // The auth cache holds the old key as active with no expiry; drop it so the new status and
+  // expiry apply on the next request instead of after the cache TTL.
+  invalidateApiKeyAuthCache(oldKey.quickHash);
 
   logger.info(
     {

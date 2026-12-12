@@ -7,541 +7,97 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Source: https://github.com/ailinone/collective-intelligence
 
-import { syncModelCatalog } from '../src/services/model-catalog-service';
+/**
+ * Sync Vertex AI models into the model catalog DB.
+ *
+ * 2026-10-20 rewrite — this script used to carry a hand-copied static model
+ * list ("copiada do model-discovery-service.ts") frozen in the 2025-09
+ * Gemini 2.5/veo-3/imagen-4 era. Running it re-seeded retired models (e.g.
+ * gemini-2.5-flash-lite, gemini-2.0-flash-001) as ACTIVE catalog rows that
+ * 404 at call time — exactly the stale-seed footgun the 2026-10-19 audit
+ * flagged. The static list is gone: the VertexAIModelFetcher (live AI Studio
+ * + Model Garden discovery, repo-sourced tier-table pricing from
+ * api/config/c3/operator-approval, capability inference fallback) is now the
+ * single source of truth, so this script can never resurrect a model the
+ * upstream API no longer serves.
+ *
+ * Usage: npx tsx scripts/sync-vertex-ai-models.ts
+ * Credentials: VERTEX_AI_API_KEY (or GOOGLE_API_KEY), optionally
+ * VERTEX_AI_PROJECT_ID / VERTEX_AI_LOCATION — same env the fetcher reads.
+ */
 
-// Definição direta dos modelos Vertex AI (copiada do model-discovery-service.ts)
-const vertexAIModels = [
-  // Gemini 2.5 Flash-Lite Preview via Vertex AI (latest preview)
-  {
-    id: 'gemini-2.5-flash-lite-preview-09-2025',
-    name: 'gemini-2.5-flash-lite-preview-09-2025',
-    displayName: 'Gemini 2.5 Flash-Lite Preview (Vertex AI)',
-    contextWindow: 1048576, // 1M tokens
-    maxOutputTokens: 65536, // 65K tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'structured_output', 'grounding', 'code_execution', 'context_caching',
-      'implicit_caching', 'batch', 'thinking_mode'
-    ],
-    inputCostPer1K: 0.00010, outputCostPer1K: 0.00040,
-    performance: { latencyMs: 400, throughput: 250, quality: 0.90, reliability: 0.97 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'fast',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      thinking_budget: '512-24576 tokens',
-      features: ['thinking_mode', 'low_latency', 'structured_output', 'grounding', 'code_execution', 'context_caching']
-    },
-  },
-  // Gemini 2.5 Flash-Lite via Vertex AI
-  {
-    id: 'gemini-2.5-flash-lite',
-    name: 'gemini-2.5-flash-lite',
-    displayName: 'Gemini 2.5 Flash-Lite (Vertex AI)',
-    contextWindow: 1048576, // 1M tokens
-    maxOutputTokens: 65536, // 65K tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'structured_output', 'grounding', 'code_execution', 'context_caching',
-      'implicit_caching', 'batch', 'thinking_mode'
-    ],
-    inputCostPer1K: 0.00010, outputCostPer1K: 0.00040,
-    performance: { latencyMs: 400, throughput: 250, quality: 0.90, reliability: 0.97 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'fast',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      thinking_budget: '512-24576 tokens',
-      features: ['thinking_mode', 'low_latency', 'structured_output', 'grounding', 'code_execution', 'context_caching']
-    },
-  },
-  // Gemini 2.5 Flash via Vertex AI
-  {
-    id: 'gemini-2.5-flash',
-    name: 'gemini-2.5-flash',
-    displayName: 'Gemini 2.5 Flash (Vertex AI)',
-    contextWindow: 1048576, // 1M tokens
-    maxOutputTokens: 65536, // 65K tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'structured_output', 'grounding', 'code_execution', 'context_caching',
-      'implicit_caching', 'batch', 'thinking_mode'
-    ],
-    inputCostPer1K: 0.00030, outputCostPer1K: 0.00250,
-    performance: { latencyMs: 600, throughput: 200, quality: 0.94, reliability: 0.98 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'balanced',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      thinking_budget: '512-24576 tokens',
-      features: ['thinking_mode', 'structured_output', 'grounding', 'code_execution', 'context_caching']
-    },
-  },
-  // Gemini 2.5 Flash Preview via Vertex AI
-  {
-    id: 'gemini-2.5-flash-preview-09-2025',
-    name: 'gemini-2.5-flash-preview-09-2025',
-    displayName: 'Gemini 2.5 Flash Preview (Vertex AI)',
-    contextWindow: 1048576, // 1M tokens
-    maxOutputTokens: 65536, // 65K tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'structured_output', 'grounding', 'code_execution', 'context_caching',
-      'implicit_caching', 'batch', 'thinking_mode'
-    ],
-    inputCostPer1K: 0.00030, outputCostPer1K: 0.00250,
-    performance: { latencyMs: 600, throughput: 200, quality: 0.94, reliability: 0.98 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'balanced',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      thinking_budget: '512-24576 tokens',
-      features: ['thinking_mode', 'structured_output', 'grounding', 'code_execution', 'context_caching']
-    },
-  },
-  // Gemini 2.0 Flash-001 via Vertex AI
-  {
-    id: 'gemini-2.0-flash-001',
-    name: 'gemini-2.0-flash-001',
-    displayName: 'Gemini 2.0 Flash-001 (Vertex AI)',
-    contextWindow: 1048576, // 1M tokens
-    maxOutputTokens: 8192,
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'structured_output', 'grounding', 'code_execution', 'context_caching',
-      'batch', 'live_api'
-    ],
-    inputCostPer1K: 0.00010, outputCostPer1K: 0.00040,
-    performance: { latencyMs: 600, throughput: 200, quality: 0.92, reliability: 0.98 },
-    metadata: {
-      family: 'Gemini 2.0',
-      tier: 'fast',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['live_api', 'context_caching', 'grounding', 'code_execution', 'batch']
-    },
-  },
-  // Gemini 2.5 Computer Use Preview via Vertex AI
-  {
-    id: 'gemini-2.5-computer-use-preview-10-2025',
-    name: 'gemini-2.5-computer-use-preview-10-2025',
-    displayName: 'Gemini 2.5 Computer Use Preview (Vertex AI)',
-    contextWindow: 131072, // 128k tokens
-    maxOutputTokens: 65536, // 65K tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'structured_output', 'computer_use'
-    ],
-    inputCostPer1K: 0.00200, outputCostPer1K: 0.00800,
-    performance: { latencyMs: 1000, throughput: 100, quality: 0.95, reliability: 0.97 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'computer_use',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      thinking_budget: 'dynamic',
-      features: ['computer_use', 'vision', 'function_calling', 'dynamic_shared_quotas', 'global_endpoint']
-    },
-  },
-  // Gemini 2.5 Flash Image via Vertex AI
-  {
-    id: 'gemini-2.5-flash-image',
-    name: 'gemini-2.5-flash-image',
-    displayName: 'Gemini 2.5 Flash Image (Vertex AI)',
-    contextWindow: 32768, // 32k tokens
-    maxOutputTokens: 32768, // 32k tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'image_generation', 'image_editing'
-    ],
-    inputCostPer1K: 0.00030, outputCostPer1K: 0.000039,
-    performance: { latencyMs: 800, throughput: 150, quality: 0.93, reliability: 0.97 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'image_generation',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['native_image_generation', 'image_editing', 'flexibility', 'contextual_understanding']
-    },
-  },
-  // Gemini 2.5 Flash Image Preview via Vertex AI
-  {
-    id: 'gemini-2.5-flash-image-preview',
-    name: 'gemini-2.5-flash-image-preview',
-    displayName: 'Gemini 2.5 Flash Image Preview (Vertex AI)',
-    contextWindow: 32768, // 32k tokens
-    maxOutputTokens: 32768, // 32k tokens
-    capabilities: [
-      'chat', 'vision', 'multimodal', 'function_calling', 'streaming',
-      'image_generation', 'image_editing'
-    ],
-    inputCostPer1K: 0.00030, outputCostPer1K: 0.000039,
-    performance: { latencyMs: 800, throughput: 150, quality: 0.93, reliability: 0.97 },
-    metadata: {
-      family: 'Gemini 2.5',
-      tier: 'image_generation',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['native_image_generation', 'image_editing', 'preview_features']
-    },
-  },
-  // Veo 3.1 Generate Preview via Vertex AI
-  {
-    id: 'veo-3.1-generate-preview',
-    name: 'veo-3.1-generate-preview',
-    displayName: 'Veo 3.1 Generate Preview (Vertex AI)',
-    contextWindow: 1024, // 1k tokens for text prompt
-    maxOutputTokens: 0, // Video output
-    capabilities: [
-      'video_generation', 'text_to_video', 'image_to_video', 'video_extension',
-      'frame_interpolation', 'video_inpainting', 'video_outpainting'
-    ],
-    inputCostPer1K: 0.00040, outputCostPer1K: 0.00015,
-    performance: { latencyMs: 20000, throughput: 10, quality: 0.92, reliability: 0.95 },
-    metadata: {
-      family: 'Veo',
-      tier: 'video_generation',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_video', 'image_to_video', 'reference_to_video', 'frame_interpolation', 'inpainting', 'outpainting']
-    },
-  },
-  // Imagen 4.0 Ultra Generate-001 via Vertex AI
-  {
-    id: 'imagen-4.0-ultra-generate-001',
-    name: 'imagen-4.0-ultra-generate-001',
-    displayName: 'Imagen 4.0 Ultra Generate-001 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00006, outputCostPer1K: 0.00006,
-    performance: { latencyMs: 3000, throughput: 50, quality: 0.96, reliability: 0.98 },
-    metadata: {
-      family: 'Imagen 4',
-      tier: 'ultra',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'prompt_enhancement', 'high_quality', 'slow_speed']
-    },
-  },
-  // Imagen 4.0 Generate-001 via Vertex AI
-  {
-    id: 'imagen-4.0-generate-001',
-    name: 'imagen-4.0-generate-001',
-    displayName: 'Imagen 4.0 Generate-001 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00004, outputCostPer1K: 0.00004,
-    performance: { latencyMs: 2000, throughput: 75, quality: 0.94, reliability: 0.98 },
-    metadata: {
-      family: 'Imagen 4',
-      tier: 'standard',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'prompt_enhancement', 'balanced_performance']
-    },
-  },
-  // Imagen 4.0 Fast Generate-001 via Vertex AI
-  {
-    id: 'imagen-4.0-fast-generate-001',
-    name: 'imagen-4.0-fast-generate-001',
-    displayName: 'Imagen 4.0 Fast Generate-001 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00002, outputCostPer1K: 0.00002,
-    performance: { latencyMs: 1000, throughput: 150, quality: 0.90, reliability: 0.97 },
-    metadata: {
-      family: 'Imagen 4',
-      tier: 'fast',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'prompt_enhancement', 'high_speed', 'lower_quality']
-    },
-  },
-  // Imagen 3.0 Capability-002 via Vertex AI
-  {
-    id: 'imagen-3.0-capability-002',
-    name: 'imagen-3.0-capability-002',
-    displayName: 'Imagen 3.0 Capability-002 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'image_editing', 'inpainting', 'outpainting',
-      'background_replacement', 'subject_customization', 'style_customization',
-      'controlled_customization', 'instruct_customization'
-    ],
-    inputCostPer1K: 0.00003, outputCostPer1K: 0.00003,
-    performance: { latencyMs: 2500, throughput: 60, quality: 0.93, reliability: 0.97 },
-    metadata: {
-      family: 'Imagen 3',
-      tier: 'capability',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['editing_suite', 'mask_editing', 'customization', 'reference_images']
-    },
-  },
-  // Veo 3.0 Generate-001 via Vertex AI
-  {
-    id: 'veo-3.0-generate-001',
-    name: 'veo-3.0-generate-001',
-    displayName: 'Veo 3.0 Generate-001 (Vertex AI)',
-    contextWindow: 1024, // 1k tokens for text prompt
-    maxOutputTokens: 0, // Video output
-    capabilities: [
-      'video_generation', 'text_to_video', 'image_to_video', 'video_extension',
-      'frame_interpolation', 'video_inpainting', 'video_outpainting'
-    ],
-    inputCostPer1K: 0.00040, outputCostPer1K: 0.00015,
-    performance: { latencyMs: 20000, throughput: 10, quality: 0.92, reliability: 0.95 },
-    metadata: {
-      family: 'Veo',
-      tier: 'video_generation',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_video', 'image_to_video', 'reference_to_video', 'frame_interpolation', 'inpainting', 'outpainting']
-    },
-  },
-  // Veo 3.0 Fast Generate-001 via Vertex AI
-  {
-    id: 'veo-3.0-fast-generate-001',
-    name: 'veo-3.0-fast-generate-001',
-    displayName: 'Veo 3.0 Fast Generate-001 (Vertex AI)',
-    contextWindow: 1024, // 1k tokens for text prompt
-    maxOutputTokens: 0, // Video output
-    capabilities: [
-      'video_generation', 'text_to_video', 'image_to_video', 'video_extension',
-      'frame_interpolation', 'video_inpainting', 'video_outpainting'
-    ],
-    inputCostPer1K: 0.00015, outputCostPer1K: 0.00015,
-    performance: { latencyMs: 15000, throughput: 15, quality: 0.89, reliability: 0.94 },
-    metadata: {
-      family: 'Veo',
-      tier: 'fast_video_generation',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_video', 'image_to_video', 'reference_to_video', 'fast_generation']
-    },
-  },
-  // Imagen 4.0 Ultra Generate Preview-06-06 via Vertex AI
-  {
-    id: 'imagen-4.0-ultra-generate-preview-06-06',
-    name: 'imagen-4.0-ultra-generate-preview-06-06',
-    displayName: 'Imagen 4.0 Ultra Generate Preview-06-06 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00006, outputCostPer1K: 0.00006,
-    performance: { latencyMs: 3000, throughput: 50, quality: 0.96, reliability: 0.98 },
-    metadata: {
-      family: 'Imagen 4',
-      tier: 'ultra_preview',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'prompt_enhancement', 'high_quality', 'preview_features']
-    },
-  },
-  // Imagen 4.0 Fast Generate Preview-06-06 via Vertex AI
-  {
-    id: 'imagen-4.0-fast-generate-preview-06-06',
-    name: 'imagen-4.0-fast-generate-preview-06-06',
-    displayName: 'Imagen 4.0 Fast Generate Preview-06-06 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00002, outputCostPer1K: 0.00002,
-    performance: { latencyMs: 1000, throughput: 150, quality: 0.90, reliability: 0.97 },
-    metadata: {
-      family: 'Imagen 4',
-      tier: 'fast_preview',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'prompt_enhancement', 'high_speed', 'preview_features']
-    },
-  },
-  // Imagen 4.0 Generate Preview-06-06 via Vertex AI
-  {
-    id: 'imagen-4.0-generate-preview-06-06',
-    name: 'imagen-4.0-generate-preview-06-06',
-    displayName: 'Imagen 4.0 Generate Preview-06-06 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00004, outputCostPer1K: 0.00004,
-    performance: { latencyMs: 2000, throughput: 75, quality: 0.94, reliability: 0.98 },
-    metadata: {
-      family: 'Imagen 4',
-      tier: 'standard_preview',
-      year: 2025,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'prompt_enhancement', 'preview_features']
-    },
-  },
-  // Lyria-002 via Vertex AI
-  {
-    id: 'lyria-002',
-    name: 'lyria-002',
-    displayName: 'Lyria-002 (Vertex AI)',
-    contextWindow: 1000, // For text prompts
-    maxOutputTokens: 0, // Audio output
-    capabilities: [
-      'music_generation', 'text_to_music', 'negative_prompting',
-      'reproducibility', 'multiple_samples'
-    ],
-    inputCostPer1K: 0.01000, outputCostPer1K: 0.01000,
-    performance: { latencyMs: 20000, throughput: 5, quality: 0.88, reliability: 0.93 },
-    metadata: {
-      family: 'Lyria',
-      tier: 'music_generation',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_music', 'instrumental_only', '30_seconds', 'watermarking']
-    },
-  },
-  // Imagen 3.0 Generate-002 via Vertex AI
-  {
-    id: 'imagen-3.0-generate-002',
-    name: 'imagen-3.0-generate-002',
-    displayName: 'Imagen 3.0 Generate-002 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'text_to_image', 'negative_prompt', 'prompt_enhancement'
-    ],
-    inputCostPer1K: 0.00003, outputCostPer1K: 0.00003,
-    performance: { latencyMs: 2500, throughput: 60, quality: 0.93, reliability: 0.97 },
-    metadata: {
-      family: 'Imagen 3',
-      tier: 'generate',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'negative_prompt', 'prompt_enhancement', 'english_only']
-    },
-  },
-  // Imagen 3.0 Capability-001 via Vertex AI
-  {
-    id: 'imagen-3.0-capability-001',
-    name: 'imagen-3.0-capability-001',
-    displayName: 'Imagen 3.0 Capability-001 (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'image_editing', 'inpainting', 'outpainting',
-      'background_replacement', 'subject_customization', 'style_customization',
-      'controlled_customization', 'instruct_customization'
-    ],
-    inputCostPer1K: 0.00003, outputCostPer1K: 0.00003,
-    performance: { latencyMs: 2500, throughput: 60, quality: 0.93, reliability: 0.97 },
-    metadata: {
-      family: 'Imagen 3',
-      tier: 'capability',
-      year: 2024,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['editing_suite', 'mask_editing', 'customization', 'reference_images']
-    },
-  },
-  // Imagegeneration (Imagen 2) via Vertex AI
-  {
-    id: 'imagegeneration',
-    name: 'imagegeneration',
-    displayName: 'Imagegeneration (Imagen 2) (Vertex AI)',
-    contextWindow: 480, // 480 tokens for text prompt
-    maxOutputTokens: 0, // Image output
-    capabilities: [
-      'image_generation', 'image_editing', 'inpainting', 'outpainting',
-      'product_editing', 'mask_editing', 'background_replacement'
-    ],
-    inputCostPer1K: 0.00003, outputCostPer1K: 0.00003,
-    performance: { latencyMs: 3000, throughput: 50, quality: 0.91, reliability: 0.96 },
-    metadata: {
-      family: 'Imagen 2',
-      tier: 'generation_editing',
-      year: 2023,
-      publisher: 'google',
-      via: 'vertex-ai',
-      features: ['text_to_image', 'mask_editing', 'segmentation', 'product_editing', 'multi_language']
-    },
-  },
-];
+import { syncModelCatalog, type CatalogModelEntry } from '../src/services/model-catalog-service';
+import { VertexAIModelFetcher } from '../src/services/model-fetchers/vertex-ai-model-fetcher';
+import type { ProviderModel } from '../src/services/model-fetchers/provider-model-fetcher';
 
-async function syncVertexAIModels() {
-  console.log('🔄 SINCRONIZANDO MODELOS VERTEX AI\n');
-  console.log('='.repeat(60));
+function toCatalogEntry(model: ProviderModel): CatalogModelEntry {
+  return {
+    name: model.name,
+    displayName: model.displayName ?? model.name,
+    contextWindow: model.contextWindow,
+    maxOutputTokens: model.maxOutputTokens,
+    // Fetcher prices are per-1M (repo operator-approval tier tables); the
+    // catalog schema stores per-1K — same conversion the old static list
+    // applied by hand (0.10/1M was written as 0.00010/1K).
+    inputCostPer1K: model.pricing.inputCostPer1M / 1000,
+    outputCostPer1K: model.pricing.outputCostPer1M / 1000,
+    capabilities: model.capabilities,
+    performance: model.performance,
+    metadata: model.metadata ? { ...model.metadata } : undefined,
+  };
+}
 
+async function syncVertexAIModels(): Promise<void> {
   try {
-    // Modelos já definidos diretamente no script
-    console.log('📋 Modelos Vertex AI carregados...');
-    console.log(`📊 Encontrados ${vertexAIModels.length} modelos`);
+    const fetcher = new VertexAIModelFetcher();
+    console.log('🔄 Descobrindo modelos via VertexAIModelFetcher (AI Studio + Model Garden)...');
 
-    // Preparar dados para sync
-    const catalogData = [{
-      name: 'vertex-ai',
-      displayName: 'Google Cloud Vertex AI',
-      status: 'active' as const,
-      metadata: {
-        modelGarden: true,
-        projectId: process.env.GOOGLE_CLOUD_PROJECT || 'YOUR_PROJECT_ID',
-        location: 'us-central1'
+    const discovered = await fetcher.getModels();
+
+    // A live discovery returning zero models is never a valid catalog state —
+    // fail loudly instead of seeding an empty provider row that would mask a
+    // credentials/endpoint problem as "provider has no models".
+    if (discovered.length === 0) {
+      throw new Error(
+        'VertexAIModelFetcher returned 0 models — check VERTEX_AI_API_KEY/GOOGLE_API_KEY ' +
+          'and VERTEX_AI_PROJECT_ID/VERTEX_AI_LOCATION before syncing. Refusing to seed an empty catalog.'
+      );
+    }
+
+    const models = discovered.map(toCatalogEntry);
+
+    const catalogData = [
+      {
+        name: 'vertex-ai',
+        displayName: 'Vertex AI (Google Cloud)',
+        status: 'active' as const,
+        metadata: {
+          modelGarden: true,
+          projectId: process.env.VERTEX_AI_PROJECT_ID ?? 'your-gcp-project',
+          location: process.env.VERTEX_AI_LOCATION ?? 'us-central1',
+          source: 'live-discovery-vertex-ai-model-fetcher',
+          syncedAt: new Date().toISOString(),
+        },
+        models,
       },
-      models: vertexAIModels
-    }];
+    ];
 
     console.log('🔄 Sincronizando com banco de dados...');
 
-    // Executar sync
     await syncModelCatalog(catalogData);
 
     console.log('✅ Modelos Vertex AI sincronizados com sucesso!');
     console.log(`   • Provider: vertex-ai`);
-    console.log(`   • Modelos: ${vertexAIModels.length}`);
+    console.log(`   • Modelos: ${models.length} (live discovery — nenhum id estático)`);
     console.log(`   • Status: active`);
 
-    // Listar modelos sincronizados
     console.log('\n📋 Modelos sincronizados:');
-    vertexAIModels.forEach(model => {
+    models.forEach((model) => {
       console.log(`   • ${model.name}: ${model.displayName}`);
     });
-
-  } catch (error: any) {
-    console.error('❌ Falha na sincronização:', error.message);
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('❌ Falha na sincronização:', message);
     process.exit(1);
   }
 }

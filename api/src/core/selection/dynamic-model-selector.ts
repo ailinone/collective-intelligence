@@ -34,10 +34,20 @@ import {
 import { prisma } from '@/database/client';
 import { Prisma } from '@/generated/prisma/index.js';
 import { logger } from '@/utils/logger';
+import { currentRequestRestrictions } from '@/core/orchestration/request-restrictions';
 import { getModelCapabilityValidator } from '@/services/model-capability-validator';
 import { getModelPerformanceTracker } from '@/services/model-performance-tracker';
 import { getProviderRegistry } from '@/providers/provider-registry';
 import { createModelSelectionConfig } from '@/config/model-selection-config';
+import { getSelectionCalibration } from '@/config/selection-calibration';
+import { sabCuratedOrderMode, sabMeasuredQuality } from './sab-candidate-index/encode';
+import {
+  boundedCostEfficiency,
+  boundedQualityPerCost,
+  monotonicCostFit, cacheAwareInputCostUsd,
+  normalizeSelectionTaskType,
+  softSaturateScore,
+} from './selection-scoring';
 import { popularityPriorFromMetadata } from './popularity-prior';
 import { getAllCatalogModels, getCatalogIndices } from '@/services/model-catalog-service';
 import { getModelRepository } from '@/services/model-repository';
@@ -194,6 +204,12 @@ export interface CuratedBucketRow {
   providerName: string;
   contextWindow: number;
   usageCount: number;
+  /**
+   * Measured quality in [0, 1], -1 (or absent) when the row only has a prior.
+   * Breaks usage ties before the uid (OP045-F06); the SQL snapshot does not
+   * select it, so that path keeps its usage-then-uid order.
+   */
+  measuredQuality?: number;
 }
 
 let curatedBucketSnapshotCache: { rows: CuratedBucketRow[]; expiresAt: number } | null = null;
@@ -263,6 +279,13 @@ interface CuratedFairSelection {
 
 function sortByUsageThenUid(a: CuratedBucketRow, b: CuratedBucketRow): number {
   if (b.usageCount !== a.usageCount) return b.usageCount - a.usageCount;
+  // OP045-F06: a real signal before the alphabetical tie-break (same rule as
+  // the SAB encoder's compareCuratedRows, so both paths pick the same rows).
+  if (sabCuratedOrderMode() === 'measured') {
+    const qa = a.measuredQuality ?? -1;
+    const qb = b.measuredQuality ?? -1;
+    if (qa !== qb) return qb - qa;
+  }
   // usage_count ties (the dominant case today — see module doc) fall back to
   // `uid` for a deterministic, repeatable order — NOT physical/ctid order,
   // which is exactly the non-determinism the original bug rode on.
@@ -822,6 +845,7 @@ export function getFullCacheFairCandidateModels(
         providerName: model.provider,
         contextWindow: model.contextWindow,
         usageCount: 0, // unavailable here — see limitation #1 above.
+        measuredQuality: sabMeasuredQuality(model.performance),
       });
     } else if (serverlessCallable) {
       aggregatedCandidates.push(model);
@@ -2225,6 +2249,63 @@ export class DynamicModelSelector {
       }
     }
 
+    // ── Camada 1d: circuit-breaker + runtime-proven-bad gate ─────────────────
+    // Drop candidates whose provider circuit is OPEN/HALF_OPEN or whose
+    // operability state is runtime-proven-bad (auth_failed / no_credits /
+    // rate_limited / temporarily_unavailable), consulting the same zero-I/O
+    // snapshot base-strategy's eligible pool has used since 2026-08-21
+    // (dead-candidate-skip). The selector pipeline above reacts slowly to
+    // dead providers (errorLearning = 7-day window; perf tracker = >=60%
+    // failure over 15 min with >=5 samples), so during a provider death
+    // (e.g. aiml err_insufficient_credits, 2026-10-22) triage and the
+    // post-fallback dynamic selection kept NOMINATING dead candidates —
+    // each nomination burned ~0.7-2s of doomed attempt + re-selection on
+    // the request's critical path before landing on a live provider.
+    // Half-open included: a permanently-dead provider oscillates
+    // OPEN->HALF_OPEN->OPEN and an OPEN-only snapshot misses it (RC-3).
+    // Same never-collapse FAILSAFE + env kill-switch as the gates above.
+    if (process.env.SELECTION_CIRCUIT_GATE !== 'false') {
+      try {
+        const { isDeadCandidateProvider } = await import(
+          '@/core/orchestration/dead-candidate-skip.js'
+        );
+        const beforeCircuit = modelsToUse.length;
+        const circuitAlive = modelsToUse.filter(
+          (m) => !isDeadCandidateProvider(m.provider, m.id)
+        );
+        const circuitRemoved = beforeCircuit - circuitAlive.length;
+        if (circuitRemoved > 0) {
+          if (circuitAlive.length >= POOL_FAILSAFE_MIN) {
+            log.info(
+              {
+                requestId: context.requestId,
+                before: beforeCircuit,
+                after: circuitAlive.length,
+                removed: circuitRemoved,
+              },
+              'Circuit-breaker gate applied — dropped OPEN/HALF_OPEN-circuit and proven-bad providers'
+            );
+            modelsToUse = circuitAlive;
+          } else {
+            log.warn(
+              {
+                requestId: context.requestId,
+                wouldRemain: circuitAlive.length,
+                poolSize: beforeCircuit,
+                threshold: POOL_FAILSAFE_MIN,
+              },
+              'FAILSAFE: circuit-breaker gate would collapse pool below minimum — bypassing gate'
+            );
+          }
+        }
+      } catch (err) {
+        log.warn(
+          { requestId: context.requestId, error: String(err) },
+          'Circuit-breaker gate unavailable — proceeding without it'
+        );
+      }
+    }
+
     // ── #2 Credential gate (prove-before-admit) ──────────────────────────────
     // Drop candidates with NO resolvable execution adapter — i.e. no registered
     // provider with a configured credential (registry membership == a key that
@@ -2414,7 +2495,7 @@ export class DynamicModelSelector {
 
     const modelsWithHistory = await Promise.all(
       modelsToUse.map(async (model) => {
-        let validatedCapabilities = model.capabilities;
+        const validatedCapabilities = model.capabilities;
 
         // PERF (2026-06-28, Phase 1): resolve the adapter ONLY for the bounded
         // validation subset (validationCandidateIds, ~25 top-by-quality). Calling
@@ -2425,40 +2506,17 @@ export class DynamicModelSelector {
         // Only these ~25 actually USE the adapter (for capability validation); the rest
         // resolved it and discarded it. Adapter resolution for EXECUTION happens later
         // in base-strategy, so this does not change which models are selectable.
-        if (validationCandidateIds.has(model.id)) {
+        if (validationCandidateIds.has(model.id) && !capabilityValidator.hasVerifiedResult(model.id)) {
           try {
             const modelResult = await getProviderRegistry().findModel(model.id);
             if (modelResult?.adapter) {
-              const validationResult = await capabilityValidator.validateCapabilities(
-                model, // Current model from the catalog
-                modelResult.adapter // Provider-specific adapter (OpenAI, VertexAI, etc.)
-              );
-
-              // Update capabilities if validation found issues
-              if (validationResult.validationStatus !== 'valid') {
-                validatedCapabilities = validationResult.capabilities;
-                // ✅ UPDATE DATABASE: Persist validated capabilities for future requests.
-                // Fire-and-forget — `validatedCapabilities` is already applied to THIS
-                // request below; the DB write only benefits FUTURE requests, so it must
-                // not block the per-model scoring Promise.all.
-                void capabilityValidator
-                  .updateModelCapabilities(model.id, validatedCapabilities)
-                  .catch(() => {
-                    /* non-critical */
-                  });
-
-                log.warn(
-                  {
-                    modelId: model.id,
-                    provider: model.provider,
-                    originalCapabilities: model.capabilities,
-                    validatedCapabilities,
-                    issues: validationResult.issues,
-                    totalModelsValidated: modelsToUse.length,
-                  },
-                  '✅ Model capabilities validated and updated'
-                );
-              }
+              // V3-0010: probe in the BACKGROUND — never block the selection hot
+              // path on real provider round-trips (up to 5 probes × ~25 candidates).
+              // This request uses declared capabilities; the verified result
+              // (24h cache + catalog correction on definitive invalid) benefits
+              // future requests. Dedup + timeout + persist policy live in the
+              // validator's requestValidation.
+              capabilityValidator.requestValidation(model, modelResult.adapter);
             }
           } catch (error) {
             log.warn(
@@ -2624,7 +2682,7 @@ export class DynamicModelSelector {
       );
     }
 
-    // ── Lote 5 S2: Selection telemetry ──────────────────────────────────
+    // ── phase 5 S2: Selection telemetry ──────────────────────────────────
     //
     // Counts candidates returned (post-filter) and — when a native provider
     // would have been chosen over a hub equivalent — records the preference
@@ -2975,9 +3033,12 @@ export class DynamicModelSelector {
       score += realTimeMetrics.successRate * this.config.scoringWeights.realTime.successRate;
       score += realTimeMetrics.avgQualityScore * this.config.scoringWeights.realTime.qualityScore;
       score += realTimeMetrics.reliability * this.config.scoringWeights.realTime.reliability;
+      // OP045-F02: bounded to (0, 1]; `1 / avgCost` saturated every paid model.
       score +=
-        (realTimeMetrics.avgCost > 0 ? 1 / realTimeMetrics.avgCost : 1) *
-        this.config.scoringWeights.realTime.costEfficiency;
+        boundedCostEfficiency(
+          realTimeMetrics.avgCost,
+          getSelectionCalibration().selector.costReferenceUsd
+        ) * this.config.scoringWeights.realTime.costEfficiency;
     } else {
       // proven-first + popularity prior (2026-06-29): with no runtime samples,
       // anchor the prior on the model's measured quality if any, else on the
@@ -3129,7 +3190,7 @@ export class DynamicModelSelector {
       }
     }
 
-    // ── Lote 5 S1: Provider-kind bias correction ────────────────────────
+    // ── phase 5 S1: Provider-kind bias correction ────────────────────────
     //
     // Context: the local-run-4 benchmark exposed that the selector was
     // routing `openai/*` tasks through `nanogpt` (a hub with exhausted
@@ -3164,7 +3225,9 @@ export class DynamicModelSelector {
       score -= 0.15;
     }
 
-    return Math.max(0, Math.min(1, score));
+    // OP045-F02: compress above the knee instead of clamping at 1, so strong
+    // candidates keep their order rather than tying at the ceiling.
+    return softSaturateScore(score, getSelectionCalibration().selector.scoreKnee);
   }
 
   /**
@@ -3298,8 +3361,13 @@ export class DynamicModelSelector {
     const avgCost = history.avgCost;
     const avgLatency = history.avgLatency;
 
-    // Cost efficiency: quality per dollar
-    const costEfficiency = avgCost > 0 ? avgQuality / avgCost : 0;
+    // Cost efficiency: quality per unit of normalized cost, bounded to [0, 1]
+    // (OP045-F02: `avgQuality / avgCost` was unbounded).
+    const costEfficiency = boundedQualityPerCost(
+      avgQuality,
+      avgCost,
+      getSelectionCalibration().selector.costReferenceUsd
+    );
 
     // Speed score: Normalize latency to 0-1 (lower is better)
     const fastMs = this.config.latencyReference?.fastMs ?? 500;
@@ -3476,7 +3544,9 @@ export class DynamicModelSelector {
     if (model.performance?.quality) {
       score += model.performance.quality * 0.4;
     } else {
-      score += this.config.qualityDefaults?.fallbackScore ?? 0.5 * 0.4;
+      // Operator precedence fix (CI2 §6.4): the fallback is weighted like a
+      // measured quality, not added at full value.
+      score += (this.config.qualityDefaults?.fallbackScore ?? 0.5) * 0.4;
     }
 
     // Reliability (20% weight)
@@ -3638,23 +3708,15 @@ export class DynamicModelSelector {
     const estimatedOutputTokens = this.config.costEstimation?.defaultOutputTokens ?? 1000;
 
     const estimatedCost =
-      (estimatedInputTokens / 1000) * model.inputCostPer1k +
+      cacheAwareInputCostUsd(model, estimatedInputTokens) +
       (estimatedOutputTokens / 1000) * model.outputCostPer1k;
 
-    if (estimatedCost > criteria.maxCost) {
-      return 0; // Too expensive
-    }
-
-    // Prefer models that use budget efficiently
-    const budgetUtilization = estimatedCost / criteria.maxCost;
-
-    if (budgetUtilization > 0.5 && budgetUtilization < 0.9) {
-      return 1.0; // Optimal range
-    } else if (budgetUtilization <= 0.5) {
-      return 0.7; // Under-utilizing budget
-    } else {
-      return 0.5; // Close to limit
-    }
+    // CI2 §6.5: monotonic — the cheapest eligible model never scores lower.
+    return monotonicCostFit(
+      estimatedCost,
+      criteria.maxCost,
+      getSelectionCalibration().selector.costFitFloor
+    );
   }
 
   /**
@@ -3985,11 +4047,16 @@ export class DynamicModelSelector {
         ? criteria.preferredProviders
         : context.preferredProviders
     );
-    const excludeProviders = toLowerUnique(
-      criteria.excludeProviders && criteria.excludeProviders.length > 0
-        ? criteria.excludeProviders
-        : context.excludedProviders
-    );
+    // R0-23: a caller's own exclusions (a retry excluding the providers that
+    // just failed) ADD to the request's; they never replace them.
+    const excludeProviders = toLowerUnique([
+      ...(criteria.excludeProviders ?? []),
+      ...(context.excludedProviders ?? []),
+      ...(currentRequestRestrictions()?.excludedProviders ?? []),
+    ]);
+    // Price ceilings only ever tighten: the stricter of the caller's and the request's.
+    const ceiling = (own: number | undefined, requested: number | undefined): number | undefined =>
+      own === undefined ? requested : requested === undefined ? own : Math.min(own, requested);
 
     const merged: SelectionCriteria = {
       ...criteria,
@@ -4001,9 +4068,9 @@ export class DynamicModelSelector {
       excludeProviders,
       maxCost: criteria.maxCost ?? context.maxCost,
       qualityTarget: criteria.qualityTarget ?? context.qualityTarget,
-      maxInputCostPer1k: criteria.maxInputCostPer1k ?? context.maxInputCostPer1k,
-      maxOutputCostPer1k: criteria.maxOutputCostPer1k ?? context.maxOutputCostPer1k,
-      maxAverageCostPer1k: criteria.maxAverageCostPer1k ?? context.maxAverageCostPer1k,
+      maxInputCostPer1k: ceiling(criteria.maxInputCostPer1k, context.maxInputCostPer1k),
+      maxOutputCostPer1k: ceiling(criteria.maxOutputCostPer1k, context.maxOutputCostPer1k),
+      maxAverageCostPer1k: ceiling(criteria.maxAverageCostPer1k, context.maxAverageCostPer1k),
       // Caminho-C: forward the semantic query from context so the
       // selector's RRF rerank can run when callers populated it on
       // OrchestrationContext (HTTP path) instead of SelectionCriteria.
@@ -4091,24 +4158,8 @@ export class DynamicModelSelector {
    * Supports both formats for backward compatibility
    */
   private normalizeTaskType(taskType: TaskType | string): TaskType {
-    // Map CLI snake_case to API kebab-case
-    const taskTypeMap: Record<string, TaskType> = {
-      code_generation: 'code-generation',
-      'code-generation': 'code-generation',
-      code_review: 'code-review',
-      'code-review': 'code-review',
-      git_operation: 'general', // Map git_operation to general
-      chat: 'general',
-      general: 'general',
-      debugging: 'debugging',
-      refactoring: 'refactoring',
-      documentation: 'documentation',
-      testing: 'testing',
-      analysis: 'analysis',
-      qa: 'qa',
-    };
-
-    return taskTypeMap[taskType] ?? 'general';
+    // CI2 §6.3: derived from TASK_TYPES — every type keeps its own key.
+    return normalizeSelectionTaskType(taskType);
   }
 
   /**
@@ -4134,6 +4185,14 @@ export class DynamicModelSelector {
       'factual-qa': ['text_generation', 'reasoning', 'chat'],
       adversarial: ['reasoning', 'text_generation', 'chat'],
       'document-understanding': ['reasoning', 'analysis', 'text_generation'],
+      cybersecurity: ['reasoning', 'analysis', 'text_generation'],
+      'agentic-tool-use': ['function_calling', 'reasoning', 'text_generation'],
+      translation: ['translation', 'text_generation'],
+      math: ['reasoning', 'thinking_mode', 'text_generation'],
+      'realtime-voice': ['realtime_audio'],
+      'media-image': ['image_generation'],
+      'media-audio': ['audio_generation'],
+      'media-video': ['video_generation'],
     };
 
     return capabilityMap[normalizedTaskType] || ['text_generation'];

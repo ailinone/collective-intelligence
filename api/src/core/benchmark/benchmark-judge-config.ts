@@ -8,9 +8,9 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Benchmark judge configuration (Lote 5 — J1).
+ * Benchmark judge configuration (phase 5 — J1).
  *
- * The Lote 4 real run (`local-run-4`) produced 5/10 samples with
+ * The phase 4 real run (`local-run-4`) produced 5/10 samples with
  * `"judge failed to score"`. Root cause: the CLI used `model: 'auto'` for
  * the judge, and the selector's native-vs-hub bias ended up routing the
  * judge through a hub proxy that did not respect `response_format:
@@ -27,7 +27,7 @@
  *   - `EXPERIMENT_JUDGE_PROVIDER` — optional provider pin (e.g. `openai`)
  *
  * When neither is set, the helper defaults to `'auto'` — same as the pre-
- * Lote-5 behavior — but logs a warning so operators running benchmarks
+ * phase-5 behavior — but logs a warning so operators running benchmarks
  * know their judge is unconstrained.
  */
 

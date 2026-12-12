@@ -261,17 +261,51 @@ refuses all of them before starting a container.
    `BACKUP START ... keepalives=60/10/6 tcp_user_timeout=120000ms`, then
    `Archive verified` and `BACKUP SUCCESS`.
 
-**Enabling off-host (do this in the deploy env)** — the service runs even
-without it, but then backups are **local-only** (logged as an RPO risk). Set:
+**Enabling off-host (S0-13)** — the service runs even without it, but then backups
+are **local-only** (logged as an RPO risk, and the `DbBackupOffsiteNotConfigured`
+alert fires). The deploy (`flexible-cicd.yml`) now carries the destination:
 
-```bash
-BACKUP_S3_BUCKET=<your-backup-bucket>        # -> S3_BUCKET for the backup script
-AWS_ACCESS_KEY_ID=...                         # S3 credentials
-AWS_SECRET_ACCESS_KEY=...
-AWS_DEFAULT_REGION=<region>
-# Optional: BACKUP_S3_SSE=aws:kms BACKUP_S3_SSE_KMS_KEY_ID=<key-arn>
-# Optional: BACKUP_INTERVAL_SECONDS=21600 (every 6h) BACKUP_RETENTION_DAYS=30
-```
+1. Create a bucket with **versioning and object lock** enabled, and an IAM user
+   that can only `s3:PutObject` under the backup prefix (no delete, no list of
+   other prefixes). Put the lifecycle (retention) policy on the bucket.
+2. GitHub, repository **variable** `BACKUP_S3_BUCKET=<bucket name>` and repository
+   **secret** `BACKUP_AWS_CREDENTIALS`, the content of an AWS shared-credentials
+   file for that user:
+
+   ```ini
+   [default]
+   aws_access_key_id = ...
+   aws_secret_access_key = ...
+   ```
+
+   The deploy stores it as the Swarm secret `ci_backup_aws_credentials_<rev>`
+   (`<rev>` = first 12 hex of its SHA-256; a new credential is a new secret) and
+   the service reads it through `AWS_SHARED_CREDENTIALS_FILE`. It is never an
+   environment variable, so `docker service inspect` does not show it. A deploy
+   with the bucket set and no credential stops before changing anything.
+3. The other settings keep the compose defaults (`AES256`, prefix `backups`,
+   `STANDARD_IA`, region `us-east-1`, every 24 h, 7 days). The compose reads
+   `BACKUP_S3_PREFIX`, `BACKUP_S3_SSE`, `BACKUP_S3_SSE_KMS_KEY_ID`,
+   `BACKUP_INTERVAL_SECONDS`, `BACKUP_RETENTION_DAYS` and `AWS_DEFAULT_REGION` from
+   the deploy environment, but the Deploy step does not preserve them yet: changing
+   one means adding it to `DEPLOY_PRESERVE_ENV` (see
+   `docs/runbooks/deploy-fast-vs-full-path.md`, "Adding a variable to the deploy").
+4. When the first off-host cycle has succeeded (`BACKUP SUCCESS ... offsite=yes`
+   and the object in the bucket), set the repository variable
+   `BACKUP_REQUIRE_OFFSITE=true`: from then on a deploy without a bucket is
+   refused, and the script stops **before dumping** (`BACKUP FAILED
+   reason=offsite_required`) instead of taking a backup that never leaves the node.
+
+A failed upload ends the cycle with `BACKUP FAILED reason=upload`, leaves the
+dump on the node and records it in `BACKUP_DIR/.pending-upload`; the next retry
+uploads **that** dump instead of dumping again (for up to
+`BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS`, default 22 h), so a wrong bucket or
+credential cannot fill the disk with one dump per retry. Local rotation runs
+whether or not the upload worked.
+
+The script change reaches the service only through the manual in-place copy
+described above ("Updating the backup script on the ci node"); the compose change
+(secret, environment, metrics endpoint) reaches it with the deploy.
 
 **How to verify a backup actually ran:**
 - **S3 object** — a fresh key appears under `s3://$S3_BUCKET/$S3_PREFIX/` named
@@ -284,18 +318,30 @@ AWS_DEFAULT_REGION=<region>
   `Running`/healthy (the healthcheck confirms the scheduler loop is alive; it is
   **not** a staleness check — see below).
 
+**Alerts (in the repo, `api/monitoring/infra-alerts.yml`, S0-13):** the service
+serves its own metrics on `db-backup:9101/metrics.txt` (scrape job `db_backup`)
+and Prometheus raises
+
+| Alert | When |
+| --- | --- |
+| `DbBackupStale` | no cycle ended OK for 26 h (the marker moves only after a verified dump and, with a bucket, a successful upload) |
+| `DbBackupOffsiteNotConfigured` | no bucket: dumps live on the database node (1 h) |
+| `DbBackupUploadPending` | a dump is waiting for a failed upload (2 h) |
+| `DbBackupMetricsDown`, `DbBackupJobMissing` | the endpoint above is not answering / not a target |
+| `DbNodeDiskLow`, `DbNodeDiskCritical` | under 15% / 5% free on the disk under the backup volume (the database node disk) |
+| `RedisDown` and `RedisProbe*` | the queue or cache Redis does not answer `PING` (blackbox `tcp_redis_ping`, job `blackbox_redis`) |
+
+Unit tests: `api/monitoring/infra-alerts.test.yml` (`promtool test rules`, run by
+hand; `scripts/ci/test_infra_alerts_wiring.py` checks the wiring in CI).
+
 **Still recommended (infra-side, outside this repo):**
-- **Alert on staleness** — the healthcheck only proves the loop is running, not
-  that a recent backup *succeeded*. Alert when no new S3 object / no
-  `BACKUP SUCCESS` log line has appeared in > N hours; a silently failing backup
-  is indistinguishable from none.
 - **Alert on `ERROR: backup cycle FAILED`** in the service logs. The script's
   own line just before it says why: `BACKUP FAILED reason=timeout`,
   `pg_dump_error`, `gzip_error`, `verify_failed`, `signal`, `locked`,
-  `name_collision`, `unexpected_exit`, `upload`, `config` (bad settings or no
-  password, found before anything runs) or `error`. A script that is KILLed
-  (container stop, OOM) logs nothing, so anchor alerts on the loop's line,
-  not on `reason=`.
+  `name_collision`, `unexpected_exit`, `upload`, `offsite_required`, `config`
+  (bad settings or no password, found before anything runs) or `error`. A script
+  that is KILLed (container stop, OOM) logs nothing, so anchor alerts on the
+  loop's line, not on `reason=`.
 - Add an **S3 lifecycle policy** for off-host retention/expiry.
 - Run this **drill on a schedule** against the newest off-host backup and alert
   on a `FAIL`.
@@ -381,8 +427,9 @@ reasoning, and the expected failover behavior.
   **no** point-in-time recovery. Continuous WAL archiving (`archive_mode=on` +
   an `archive_command` shipping WAL off-host, or a managed DB that does it) is a
   separate follow-up not covered by the backup service.
-- Backup **staleness/failure alerting** and an **S3 lifecycle policy** for
-  off-host retention (see §5.1) — operational glue outside the compose file.
+- An **S3 lifecycle policy** for off-host retention (see §5.1) — operational
+  glue outside the compose file. Backup staleness alerting is in the repo now
+  (`DbBackupStale`, §5.1).
 
 Do not read the presence of this document as evidence that HA/PITR exist. They
 do not yet; the drill proves the backstop works while that infrastructure is

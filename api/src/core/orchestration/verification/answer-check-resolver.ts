@@ -26,9 +26,9 @@
  * answer (see best-of-n-verifier.extractFinalAnswer) against the spec.
  */
 
-import vm from 'node:vm';
-
 import { parseLocaleNumber } from './locale-number';
+import { compileLinearRegex } from './linear-regex';
+import { parseExecutionTestsSpec, type ExecutionTestsSpec } from './execution-check';
 
 /** Serializable objective check for a task with a verifiable answer. */
 export type AnswerCheckSpec =
@@ -51,7 +51,12 @@ export type AnswerCheckSpec =
       readonly caseSensitive?: boolean;
     }
   /** Full-answer regex (anchored by the pattern itself). `flags` forwarded to RegExp. */
-  | { readonly kind: 'regex'; readonly pattern: string; readonly flags?: string };
+  | { readonly kind: 'regex'; readonly pattern: string; readonly flags?: string }
+  /** Run the candidate's code against these tests in an isolated sandbox
+   *  (execution-check.ts). Not a text predicate: `resolveAnswerChecker`
+   *  returns null for it and the engine resolves it with
+   *  `resolveExecutionCheck` for the `verified-code` strategy. */
+  | ExecutionTestsSpec;
 
 const norm = (s: string, caseSensitive?: boolean): string => {
   const t = s.trim();
@@ -79,6 +84,16 @@ const stripTrailingPunct = (s: string): string => {
 
 const normEq = (s: string, caseSensitive?: boolean): string =>
   stripTrailingPunct(norm(s, caseSensitive));
+
+/**
+ * Canonical form used for exact-match specs — exposed so producers of answers
+ * (e.g. the D-15 internal-oracle distiller, which must group spelling variants
+ * of the same answer BEFORE counting a mode) normalize with the SAME rules the
+ * compiled checker applies when comparing. `caseSensitive` mirrors the spec flag.
+ */
+export function normalizeAnswer(s: string, caseSensitive?: boolean): string {
+  return normEq(s, caseSensitive);
+}
 
 /** Parse a candidate answer to a finite number, tolerating surrounding punctuation
  *  and BOTH separator locales ("1,234.56" and "1.234,56" — see locale-number.ts).
@@ -133,36 +148,41 @@ export function resolveAnswerChecker(
     }
     case 'regex': {
       if (typeof spec.pattern !== 'string') return null;
-      let re: RegExp;
-      try {
-        re = new RegExp(spec.pattern, spec.flags);
-      } catch {
-        return null; // invalid pattern → unverifiable, not a crash
-      }
+      // spec.pattern/flags are caller-supplied (any external HTTP caller, per the
+      // module doc above) and are the whole point of this check kind, so they
+      // cannot be escaped or refused wholesale. They are matched by a linear-time
+      // engine instead (linear-regex.ts): no input can make it backtrack, so a
+      // pattern like `(a+)+$` costs microseconds, not the seconds of event loop
+      // the JS engine spends on it (the previous `vm` timeout only interrupted
+      // the stall after it had happened). An invalid pattern, one too long or
+      // too large once expanded, or one that needs backreferences or lookaround
+      // is unverifiable (`null`), never a crash and never a pass.
+      const compiled = compileLinearRegex(spec.pattern, spec.flags);
+      if (!compiled) return null;
       return (a) => {
         try {
-          // spec.pattern/flags are caller-supplied (any external HTTP caller,
-          // per the module doc above) and are the whole point of this check
-          // kind, so they can't be escaped/rejected without defeating the
-          // feature. Instead, run the match in a throwaway VM context with a
-          // hard wall-clock timeout: a catastrophic-backtracking ("evil")
-          // pattern can then only ever time out into `false`, never hang the
-          // event loop for other requests. 750ms (not the original 100ms):
-          // a legitimate match is effectively instant regardless of load,
-          // while a genuinely catastrophic-backtracking pattern blows past
-          // this by orders of magnitude — 100ms measurably false-timed-out
-          // under ordinary CPU contention (e.g. the full parallel test
-          // suite), which would silently mis-score a correct answer as
-          // wrong in production too.
-          return Boolean(
-            vm.runInNewContext('re.test(input)', { re, input: a.trim() }, { timeout: 750 })
-          );
+          return compiled.test(a.trim());
         } catch {
           return false;
         }
       };
     }
+    case 'execution_tests':
+      // Asynchronous, sandboxed check: never a synchronous predicate. A
+      // strategy without execution support treats the task as unverified.
+      return null;
     default:
       return null;
   }
+}
+
+/**
+ * The execution check carried by a request's `answer_check`, validated, or
+ * null when the spec is another kind or invalid.
+ */
+export function resolveExecutionCheck(
+  spec: AnswerCheckSpec | undefined | null
+): ExecutionTestsSpec | null {
+  if (!spec || typeof spec !== 'object' || spec.kind !== 'execution_tests') return null;
+  return parseExecutionTestsSpec(spec);
 }

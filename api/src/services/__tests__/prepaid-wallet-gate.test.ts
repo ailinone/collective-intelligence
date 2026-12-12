@@ -36,7 +36,10 @@ const FLAG = 'PREPAID_WALLET_GATE_ENABLED';
 const ORG = 'org-under-test';
 
 /** Holder the mocked Prisma store hands back — swapped per test. */
-const hoisted = vi.hoisted(() => ({ store: null as BalanceStore | null }));
+const hoisted = vi.hoisted(() => ({
+  store: null as BalanceStore | null,
+  noteFailOpen: vi.fn(),
+}));
 
 vi.mock('@/services/prepaid-wallet-prisma-store', () => ({
   // A constructor that returns our in-memory store instead of touching Postgres.
@@ -45,6 +48,13 @@ vi.mock('@/services/prepaid-wallet-prisma-store', () => ({
       return hoisted.store as never;
     }
   },
+}));
+
+// The fail-open counter is an operational signal — asserted directly so the
+// closed-mode behavior (P2 review 2026-10-23: closed rejections must NOT
+// count as fail-open) stays pinned.
+vi.mock('@/utils/metrics', () => ({
+  noteFailOpen: (...args: unknown[]) => hoisted.noteFailOpen(...args),
 }));
 
 // The wallet-debit mirror's outbound leg, mocked the same resetModules-safe
@@ -376,7 +386,10 @@ describe('prepaid-wallet-gate', () => {
         releaseHold: async () => undefined,
         recordFailedDebit: async () => undefined,
       } satisfies BalanceStore;
+      hoisted.noteFailOpen.mockClear();
       expect(await gate.gateChatRequest(ORG, composite())).toEqual({ allowed: true });
+      // Fail-OPEN mode: the degradation IS the operational signal.
+      expect(hoisted.noteFailOpen).toHaveBeenCalledWith('prepaid_wallet_reserve', { organizationId: ORG });
     });
 
     // The operator-selectable counterpart (PREPAID_WALLET_GATE_RESERVE_FAIL_MODE=closed):
@@ -387,6 +400,7 @@ describe('prepaid-wallet-gate', () => {
       const previous = process.env.PREPAID_WALLET_GATE_RESERVE_FAIL_MODE;
       process.env.PREPAID_WALLET_GATE_RESERVE_FAIL_MODE = 'closed';
       try {
+        hoisted.noteFailOpen.mockClear();
         hoisted.store = {
           getBalanceUsd: async () => {
             throw new Error('relation "organization_balance" does not exist');
@@ -420,6 +434,9 @@ describe('prepaid-wallet-gate', () => {
             },
           },
         });
+        // Closed-mode rejection is NOT a fail-open event — counting it there
+        // poisoned the signal (P2 review 2026-10-23). It surfaces via log.error.
+        expect(hoisted.noteFailOpen).not.toHaveBeenCalled();
       } finally {
         if (previous === undefined) {
           delete process.env.PREPAID_WALLET_GATE_RESERVE_FAIL_MODE;
@@ -510,13 +527,82 @@ describe('prepaid-wallet-gate', () => {
       expect(resolveAilinVirtualModelAlias('auto')).toBeNull();
     });
 
-    it('a shadow-wired cell does not resolve at all (never routed, never sold)', () => {
-      expect(resolveAilinVirtualModelAlias('war-room:large')).toBeNull();
+    // SOTA wave 3 (2026-10-22): 'war-room:large' USED to be this assertion's
+    // fixture — a shadow-wired cell outside STRATEGY_POLICY. It is sold now
+    // (executionReady:true; exposure policed by the per-family runtime gate),
+    // so the resolver resolves it and the never-resolve invariant is pinned
+    // with a genuinely unknown composite instead.
+    it('an unknown composite does not resolve at all (never routed, never sold)', () => {
+      expect(resolveAilinVirtualModelAlias('war-room:large')).not.toBeNull();
+      expect(resolveAilinVirtualModelAlias('no_viable_strategy:base')).toBeNull();
     });
   });
 });
 
 // ── mirrorWalletDebitToBilling: wallet debit -> billing Credit ledger ──
+
+describe('max_cost bounds the chat hold and the chat charge', () => {
+  let gate: Gate;
+  let store: InMemoryBalanceStore;
+
+  beforeEach(async () => {
+    gate = await loadGate(true);
+    store = new InMemoryBalanceStore({ [ORG]: 100 });
+    hoisted.store = store;
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('holds min(worst case, max_cost) for a tier cell', async () => {
+    // worst case: 100k prompt tokens + 100k output at $4/$20 = $2.40
+    const request = composite();
+    request.messages = [{ role: 'user', content: 'x'.repeat(400_000) }];
+    request.max_tokens = 100_000;
+    request.max_cost = 1;
+
+    const gated = await gate.gateChatRequest(ORG, request);
+
+    expect(gated.allowed).toBe(true);
+    expect(await store.getAvailableUsd(ORG)).toBeCloseTo(99, 6);
+  });
+
+  it('refuses with 422 max_cost_exceeded, before reserving, when the prompt alone exceeds max_cost', async () => {
+    // 100k prompt tokens at $4/1M = $0.40 committed > $0.10
+    const request = composite();
+    request.messages = [{ role: 'user', content: 'x'.repeat(400_000) }];
+    request.max_cost = 0.1;
+
+    const gated = await gate.gateChatRequest(ORG, request);
+
+    expect(gated).toMatchObject({
+      allowed: false,
+      status: 422,
+      body: { error: { code: 'max_cost_exceeded' } },
+    });
+    expect(await store.getAvailableUsd(ORG)).toBe(100);
+  });
+
+  it('never debits more than max_cost', async () => {
+    const request = composite();
+    request.max_cost = 0.5;
+    const gated = await gate.gateChatRequest(ORG, request);
+
+    // $2.40 at the tier rate, capped at the client's $0.50
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request,
+      promptTokens: 100_000,
+      completionTokens: 100_000,
+      requestId: 'req-capped',
+      holdId: gated.holdId,
+    });
+
+    expect(await store.getBalanceUsd(ORG)).toBeCloseTo(99.5, 6);
+    expect(await store.getAvailableUsd(ORG)).toBeCloseTo(99.5, 6);
+  });
+});
 
 describe('wallet debit mirror to billing (BILLING_WALLET_CONSUMPTION_REPORT_ENABLED)', () => {
   let gate: Gate;
@@ -534,7 +620,7 @@ describe('wallet debit mirror to billing (BILLING_WALLET_CONSUMPTION_REPORT_ENAB
     vi.useRealTimers();
   });
 
-  it('mirrors a settled debit as integer micro-USD under the requestId idempotency key', async () => {
+  it('mirrors a settled debit as integer micro-USD under the namespaced wallet_debit idempotency key (with the end-user id)', async () => {
     vi.stubEnv('BILLING_WALLET_CONSUMPTION_REPORT_ENABLED', 'true');
     await gate.debitChatRequest({
       organizationId: ORG,
@@ -542,14 +628,38 @@ describe('wallet debit mirror to billing (BILLING_WALLET_CONSUMPTION_REPORT_ENAB
       promptTokens: 100_000,
       completionTokens: 100_000,
       requestId: 'req-mirror',
+      // The END USER id feeds billing's tenant-namespace resolution —
+      // without it a cold resolver maps the org UUID to itself and billing
+      // auto-provisions a phantom sandbox tenant (P2 review 2026-10-23).
+      userId: 'user-1',
     });
     // $2.40 charge (100k in @ $4/1M + 100k out @ $20/1M) -> 2,400,000 micros.
     // The mirror is fire-and-forget (invoked with `void`), so poll for it.
+    // The key is NAMESPACED (':wallet_debit'): billing's idempotency wall is
+    // globally unique and the plan counters report the SAME request under
+    // the bare requestId — a bare-key mirror would 409-conflict with the
+    // counter batch and one of the two would be dropped silently.
     await vi.waitFor(() =>
-      expect(hoisted.reportUsage).toHaveBeenCalledWith(ORG, 'req-mirror', [
-        { resourceType: 'wallet_debit_usd_micros', amount: 2_400_000 },
-      ])
+      expect(hoisted.reportUsage).toHaveBeenCalledWith(
+        ORG,
+        'req-mirror:wallet_debit',
+        [{ resourceType: 'wallet_debit_usd_micros', amount: 2_400_000 }],
+        'user-1'
+      )
     );
+  });
+
+  it('counts (but never mirrors) a debit below the 1-micro-USD wire floor', async () => {
+    vi.stubEnv('BILLING_WALLET_CONSUMPTION_REPORT_ENABLED', 'true');
+    await expect(
+      gate.mirrorWalletDebitToBilling({
+        organizationId: ORG,
+        requestId: 'req-submicro',
+        chargeUsd: 0.0000004, // rounds to 0 micros — billing rejects fractional micros
+        userId: 'user-1',
+      })
+    ).resolves.toBe(false);
+    expect(hoisted.reportUsage).not.toHaveBeenCalled();
   });
 
   it('is a no-op when the flag is off (the debit itself still applies)', async () => {
@@ -618,5 +728,135 @@ describe('wallet debit mirror to billing (BILLING_WALLET_CONSUMPTION_REPORT_ENAB
     expect(
       await gate.mirrorWalletDebitToBilling({ organizationId: ORG, requestId: 'r4', chargeUsd: 1 })
     ).toBe(true);
+  });
+});
+
+// ── total-only debit (BILLING_WALLET_TOTAL_ONLY_DEBIT, P1-3 of the wallet
+// review 2026-10-23 — issue #878): surfaces that report usage WITHOUT a
+// prompt/completion split used to reach the gate as a guaranteed $0 no-op.
+// With the policy on, a no-carrier request may forward a provenance cost
+// override, which the gate debits directly; carrier requests are priced by
+// the tracker's synthetic 3:1 split at the quoted tier rate, so the override
+// must never ride along (retail pricing wins over cost). OFF keeps the
+// historical strict no-op exactly. ──
+
+describe('wallet total-only debit (BILLING_WALLET_TOTAL_ONLY_DEBIT)', () => {
+  let store: InMemoryBalanceStore;
+
+  beforeEach(() => {
+    store = new InMemoryBalanceStore({ [ORG]: 100 });
+    hoisted.store = store;
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('OFF: a no-carrier request with a cost override still debits nothing', async () => {
+    const gate = await loadGate(false);
+    vi.stubEnv('BILLING_WALLET_TOTAL_ONLY_DEBIT', '');
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request: legacyAlias('ailin-best'),
+      promptTokens: 0,
+      completionTokens: 0,
+      chargeOverrideUsd: 1.23,
+      requestId: 'req-total-off',
+    });
+    expect(await store.getBalanceUsd(ORG)).toBe(100);
+    expect(store.failedDebits).toHaveLength(0);
+  });
+
+  it('ON: debits the provenance cost override directly on a no-carrier request', async () => {
+    const gate = await loadGate(true);
+    vi.stubEnv('BILLING_WALLET_TOTAL_ONLY_DEBIT', 'true');
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request: legacyAlias('ailin-best'),
+      promptTokens: 0,
+      completionTokens: 0,
+      chargeOverrideUsd: 1.23,
+      requestId: 'req-total-on',
+    });
+    expect(await store.getBalanceUsd(ORG)).toBeCloseTo(98.77, 6);
+    expect(store.failedDebits).toHaveLength(0);
+  });
+
+  it('ON: without an override (or with a non-positive one) a no-carrier request stays a $0 no-op', async () => {
+    const gate = await loadGate(true);
+    vi.stubEnv('BILLING_WALLET_TOTAL_ONLY_DEBIT', 'true');
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request: legacyAlias('ailin-best'),
+      promptTokens: 0,
+      completionTokens: 0,
+      requestId: 'req-total-no-override',
+    });
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request: legacyAlias('ailin-best'),
+      promptTokens: 0,
+      completionTokens: 0,
+      chargeOverrideUsd: 0,
+      requestId: 'req-total-zero-override',
+    });
+    expect(await store.getBalanceUsd(ORG)).toBe(100);
+  });
+
+  it('ON: NEVER_BILLED shapes without an override remain unbilled (carrier-only pricing)', async () => {
+    const gate = await loadGate(true);
+    vi.stubEnv('BILLING_WALLET_TOTAL_ONLY_DEBIT', 'true');
+    for (const [, request] of NEVER_BILLED) {
+      await gate.debitChatRequest({
+        organizationId: ORG,
+        request,
+        promptTokens: 1_000_000,
+        completionTokens: 1_000_000,
+        requestId: 'req-total-shapes',
+      });
+    }
+    expect(await store.getBalanceUsd(ORG)).toBe(100);
+    expect(await store.getAvailableUsd(ORG)).toBe(100);
+  });
+
+  it('ON: a carrier request in synthetic-prorate mode bills the prorated split at the quoted tier rate', async () => {
+    const gate = await loadGate(true);
+    vi.stubEnv('BILLING_WALLET_TOTAL_ONLY_DEBIT', 'true');
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request: composite(),
+      // The tracker's 0.75/0.25 proration of a 250k total.
+      promptTokens: 187_500,
+      completionTokens: 62_500,
+      pricingMode: 'synthetic-prorate',
+      requestId: 'req-total-prorate',
+    });
+    // 187.5k in @ $4/1M = $0.75 + 62.5k out @ $20/1M = $1.25 → $2.00
+    expect(await store.getBalanceUsd(ORG)).toBeCloseTo(98, 6);
+  });
+
+  it('ON: the cost-override debit mirrors to billing under the namespaced wallet_debit key', async () => {
+    const gate = await loadGate(true);
+    vi.stubEnv('BILLING_WALLET_TOTAL_ONLY_DEBIT', 'true');
+    vi.stubEnv('BILLING_WALLET_CONSUMPTION_REPORT_ENABLED', 'true');
+    hoisted.reportUsage = vi.fn(async () => true);
+    await gate.debitChatRequest({
+      organizationId: ORG,
+      request: legacyAlias('ailin-best'),
+      promptTokens: 0,
+      completionTokens: 0,
+      chargeOverrideUsd: 1.23,
+      requestId: 'req-total-mirror',
+      userId: 'user-1',
+    });
+    // $1.23 → 1,230,000 micros; same namespacing rules as the tiered debit.
+    await vi.waitFor(() =>
+      expect(hoisted.reportUsage).toHaveBeenCalledWith(
+        ORG,
+        'req-total-mirror:wallet_debit',
+        [{ resourceType: 'wallet_debit_usd_micros', amount: 1_230_000 }],
+        'user-1'
+      )
+    );
   });
 });

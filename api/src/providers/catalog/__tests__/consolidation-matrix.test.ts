@@ -25,7 +25,7 @@
  *   I4  — NON_CANONICAL_PROVIDERS lists are disjoint from canonical
  *   I5  — historical claims do not bleed into any bucket's providerId list
  *   I6  — the matrix total equals |catalog ∪ switch|
- *         (= 103 at HEAD post LOTE M 2026-04-23; the number is not pinned,
+ *         (= 103 at HEAD 2026-04-23 post-consolidation; the number is not pinned,
  *          the structural identity is)
  *
  * If any invariant fails:
@@ -188,7 +188,7 @@ describe('consolidation-matrix: single authoritative classification', () => {
   it('I6: matrix total equals |catalog ∪ switch|', () => {
     const total = totalCanonicalInMatrix();
 
-    // At HEAD 2026-04-23 post LOTE M: catalog=81, switch=22, canonical=103.
+    // At HEAD 2026-04-23 post-consolidation: catalog=81, switch=22, canonical=103.
     // This test does NOT pin to any number — the catalog grows. It pins
     // the structural identity: every canonical id is classified exactly
     // once, which implies the matrix total equals the canonical set size.

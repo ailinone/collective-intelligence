@@ -77,6 +77,7 @@ function main() {
 
   if (violations.length > 0) {
     const payload = {
+      generatedAt: new Date().toISOString(),
       ok: false,
       message: 'Anti-mock gate failed',
       violations,
@@ -88,6 +89,7 @@ function main() {
   }
 
   const payload = {
+    generatedAt: new Date().toISOString(),
     ok: true,
     checkedFiles: files.length,
     message: 'Anti-mock gate passed',

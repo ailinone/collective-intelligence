@@ -19,6 +19,9 @@ import { getErrorMessage } from '@/utils/type-guards';
 // A3 startup assertion (validateConfig): import-light (pricing-tiers only —
 // no config/logger dependency chain), so no circular-import risk.
 import { assertTargetPolicyBootConfiguration } from '@/services/strategy-family';
+import { collectFederationSymmetricBootErrors } from '@/config/federation-boot-guard';
+// Stripe usage-invoice x prepaid-wallet double-billing interlock: dependency-free.
+import { stripeUsageInvoicingWalletInterlockViolation } from '@/config/stripe-usage-invoicing-interlock';
 import type {
   AppConfig,
   AuthMode,
@@ -571,7 +574,13 @@ const defaultServiceIdentifier =
 const defaultJwtIssuer = process.env.JWT_ISSUER || defaultServiceIdentifier;
 const defaultJwtAudience = process.env.JWT_AUDIENCE || defaultServiceIdentifier;
 const defaultJwtAlgorithms = getEnvArray('JWT_ALLOWED_ALGORITHMS', ['HS256']);
-const defaultFederationAlgorithms = getEnvArray('AUTH_FEDERATION_ALLOWED_ALGORITHMS', ['HS256']);
+// Federation accepts tokens from multiple issuers: HS256 for ci-minted
+// exchanged tokens (shared-secret) and RS256 for dev-portal RP tokens
+// (signed key pair, kid-resolved via the issuer's JWKS endpoint).
+const defaultFederationAlgorithms = getEnvArray('AUTH_FEDERATION_ALLOWED_ALGORITHMS', [
+  'RS256',
+  'HS256',
+]);
 
 function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== 'object') {
@@ -1103,6 +1112,13 @@ export const config: AppConfig = deepFreeze({
     // observed repeatedly in prod). Cost impact is negligible: the triage
     // model is hard-capped cheap (maxAverageCostPer1k in applyTriageStrategy).
     triageMaxTokens: getEnvNumber('ORCHESTRATION_TRIAGE_MAX_TOKENS', 1024),
+    // DI-TR-01 (CFM v3, 2026-10): replay determinism. When true,
+    // BaseStrategy.executeModel derives a stable seed from
+    // runId|strategyId|role|attempt (see core/orchestration/replay-determinism.ts)
+    // and forwards it as `seed` on OpenAI-compatible payloads. Default OFF —
+    // seed-pinned sampling changes generation behavior, so it is opt-in for
+    // replay/eval runs; providers that ignore `seed` simply no-op.
+    replayDeterminism: getEnvBoolean('CFM_REPLAY_DETERMINISM', false),
   },
 
   cache: {
@@ -1127,7 +1143,7 @@ export const config: AppConfig = deepFreeze({
     retentionDays: getEnvNumber('AUTO_LEARNING_RETENTION_DAYS', 365),
   },
 
-  // LOTE AT (Part 2) — MediaPlannerStrategy. `enabled` defaults false: the
+  // MediaPlannerStrategy. `enabled` defaults false: the
   // entire pathway is unreachable until this is explicitly turned on (see
   // `resolveMediaPlanRouting` in
   // core/orchestration/strategies/media-planner-gate.ts, the single choke
@@ -1159,6 +1175,29 @@ export const config: AppConfig = deepFreeze({
     // since it is a distinct text-only rubric domain (see
     // document-judge-evaluator.types.ts's module doc).
     documentJudgeRubricVersion: getEnv('MEDIA_PLANNER_DOCUMENT_JUDGE_RUBRIC_VERSION', 'document-judge-v1'),
+    // Universal planner (2026-10-19, owner decision breaking the 2026-09-23
+    // spec freeze): when true, MediaPlannerStrategy additionally offers
+    // audio_generation / music_generation / file_generation as `generate`
+    // tools and MediaConsensusStrategy gains their executors. Default false:
+    // with the flag off the planner is byte-identical to the pre-universal
+    // behavior (a generate action naming a new capability fails closed as an
+    // unmet constraint).
+    universalGeneration: getEnvBoolean('MEDIA_PLANNER_UNIVERSAL_GENERATION', false),
+    // F2 (2026-10-19): when true, a heuristic-gate `ambiguous` result goes
+    // to the LLM media-routing classifier (`TriagingService.
+    // classifyMediaRouting`, own 2500ms deadline, fail-closed null →
+    // heuristic result). Default false: the gate's decision is purely
+    // heuristic, byte-identical to pre-F2.
+    llmRouting: getEnvBoolean('MEDIA_TRIAGE_LLM_ROUTING', false),
+    // F3 (2026-10-19): offer the `media_plan` tool server-side to individual
+    // (single-strategy) models when the request is media-shaped. Default
+    // false: without it, media_plan stays quorum-only (collective voters).
+    individualTool: getEnvBoolean('MEDIA_PLAN_INDIVIDUAL_TOOL', false),
+    // F4 (2026-10-20): analytics-only metering for the REST
+    // `media-plan/execute` route (today: zero metering). Never `full` —
+    // recordQuotaUsage/debitChatRequest would make the historically-free
+    // route start rejecting; `full` upgrade is deferred to rollout (F6).
+    metering: getEnvBoolean('MEDIA_PLAN_METERING', false),
   },
 
   security: {
@@ -1175,10 +1214,37 @@ export const config: AppConfig = deepFreeze({
       jwksUri: process.env.AUTH_FEDERATION_JWKS_URI,
       jwksCacheTtlSeconds: getEnvNumber('AUTH_FEDERATION_JWKS_CACHE_TTL_SECONDS', 300),
       allowSharedSecretFallback: getEnvBoolean('AUTH_FEDERATION_ALLOW_HS256_FALLBACK', true),
+      // Shutdown switch for the shared-secret (HS256) path: when true the verifier never
+      // consults AILIN_SHARED_JWT_SECRET and production refuses to boot with the fallback on.
+      symmetricDisabled: getEnvBoolean('AUTH_FEDERATION_SYMMETRIC_DISABLED', false),
+      // Rollback for the identity-only restriction on shared-secret tokens. Default (false): such
+      // tokens authenticate only a user that already exists, with roles read from the database.
+      // true restores the legacy behaviour (auto-provisioning and token-asserted roles).
+      sharedSecretLegacyProvisioning: getEnvBoolean(
+        'AUTH_FEDERATION_HS256_LEGACY_PROVISIONING',
+        false
+      ),
       issuer: getEnv('AUTH_FEDERATION_ISSUER', 'https://ailin.id'),
       audience: getEnv('AUTH_FEDERATION_AUDIENCE', defaultJwtAudience),
+      // Comma-separated multi-value variants. The dev portal RP tokens carry
+      // iss=https://ailin.id / aud=ailin-dev-portal while ci-minted exchanged
+      // tokens carry iss=ailin-accounts / aud=ci-api; both must verify.
+      issuers: getEnvArray('AUTH_FEDERATION_ISSUERS', [
+        getEnv('AUTH_FEDERATION_ISSUER', 'https://ailin.id'),
+      ]),
+      audiences: getEnvArray('AUTH_FEDERATION_AUDIENCES', [
+        getEnv('AUTH_FEDERATION_AUDIENCE', defaultJwtAudience),
+      ]),
       algorithms: defaultFederationAlgorithms,
       clockToleranceSeconds: getEnvNumber('AUTH_FEDERATION_CLOCK_TOLERANCE_SECONDS', 30),
+      // IdP client whose `resource_access[<client>].roles` are this API's roles. Roles granted in
+      // other clients, at realm level or in a top-level `roles` claim are ignored.
+      roleClientId: getEnv('AUTH_FEDERATION_ROLE_CLIENT_ID', 'ci-api'),
+      // Rollback only: true restores the union of top-level, realm and every client's roles.
+      legacyRoleClaims: getEnvBoolean('AUTH_FEDERATION_LEGACY_ROLE_CLAIMS', false),
+      // A JWKS-verified token must declare itself an access token (token_type, token_use or typ).
+      // false restores the old presumption that an untyped token is an access token.
+      requireExplicitTokenType: getEnvBoolean('AUTH_FEDERATION_REQUIRE_EXPLICIT_TOKEN_TYPE', true),
       autoProvisionUsers: getEnvBoolean('AUTH_FEDERATION_AUTO_PROVISION_USERS', true),
       autoProvisionOrganizations: getEnvBoolean('AUTH_FEDERATION_AUTO_PROVISION_ORGS', true),
     },
@@ -1290,6 +1356,38 @@ export const config: AppConfig = deepFreeze({
     },
   },
 
+  billing: {
+    // F4 (2026-10-20): replaces the streaming path's `totalCostOverride: 0` /
+    // `costUsd: 0` with `estimateStreamCostUsd` — both zeros in the SAME PR
+    // (see `routes/chat/catalog-cost-estimate.ts` header) so quota and
+    // governance budget don't desync.
+    // A13/I2 (2026-10-22, CFM audit remediation): default flipped to TRUE.
+    // Accounting-only change — streaming traffic stops being recorded as
+    // $0 (the two known false zeros); no external calls, no pricing change.
+    // Deploy artifact declares it explicitly (docker-compose.production.yml).
+    streamCostAttribution: getEnvBoolean('STREAM_COST_ATTRIBUTION', true),
+  },
+
+  moderation: {
+    // ADR-029 (finding CI-CHAT-0015, R0-22): windowed output moderation of
+    // streamed responses, single-model and collective. On by default: a stream
+    // is windowed only when a tenant policy or the platform floor covers the
+    // output surface (services/moderation-config.ts). `false` is the rollback.
+    // See api/docs/adr/ADR-029-streaming-output-moderation.md.
+    streamOutputVeto: getEnvBoolean('CHAT_STREAM_OUTPUT_MODERATION', true),
+  },
+
+  toolExecutionReceipts: {
+    // DF-T2/OS-T4 (2026-10-23) — ToolExecutionReceipt v1. Default OFF: zero
+    // overhead and behavior identical to pre-receipt code. The emission path
+    // re-reads the same env var per call (see
+    // core/execution/tool-execution-receipt.ts, mirroring sandbox-policy.ts's
+    // own flag convention); this declaration is the observability-parity
+    // source. Fail-closed: ON without TOOL_RECEIPT_SECRET suppresses receipts
+    // (counted + warned once) — never an unsigned receipt.
+    enabled: getEnvBoolean('TOOL_EXECUTION_RECEIPTS', false),
+  },
+
   secrets: {
     cacheTTL: getEnvNumber('SECRETS_CACHE_TTL_SECONDS', 300),
     autoRefresh: getEnvBoolean('SECRETS_AUTO_REFRESH', true),
@@ -1390,6 +1488,14 @@ export function validateConfig(): void {
     errors.push('AUTH_FEDERATION_ALLOWED_ALGORITHMS must include at least one algorithm');
   }
 
+  errors.push(
+    ...collectFederationSymmetricBootErrors({
+      environment: config.env,
+      symmetricDisabled: config.security.federation.symmetricDisabled,
+      allowSharedSecretFallback: config.security.federation.allowSharedSecretFallback,
+    })
+  );
+
   if (config.env === 'production' && config.featureFlags.strictSecretsProd) {
     const requiredSecretKeys = ['JWT_SECRET'];
     if (
@@ -1410,6 +1516,17 @@ export function validateConfig(): void {
         errors.push(`${key} contains a non-production placeholder value`);
       }
     }
+  }
+
+  if (
+    config.env === 'production' &&
+    config.security.federation.allowSharedSecretFallback &&
+    config.security.federation.sharedSecretLegacyProvisioning
+  ) {
+    console.warn(
+      'WARNING: AUTH_FEDERATION_HS256_LEGACY_PROVISIONING=true lets tokens signed with the shared ' +
+        'secret provision users and assert roles. Use only as a temporary rollback.'
+    );
   }
 
   if (
@@ -1624,6 +1741,19 @@ export function validateConfig(): void {
         'both debit the same prepaid wallet for the same tiered requests, so enabling both ' +
         'double-charges every request. Enable exactly one.'
     );
+  }
+
+  // Stripe usage-invoice x prepaid-wallet double-billing interlock (audit
+  // 2026-11-27). The block above only keeps the two WALLET mechanisms from each
+  // other; billing-usage-reconciliation-job.ts (scheduled when STRIPE_ENABLED)
+  // invoices every org's chat.completion UsageEvent daily — INCLUDING usage the
+  // wallet already debited (no wallet-debited marker on UsageEvent). Refuse to
+  // boot that overlap unless the operator opts in explicitly. Inert while
+  // STRIPE_ENABLED is unset (the production posture at the time of writing).
+  // The job also re-checks at run time (defence in depth, same module).
+  const usageInvoicingWalletViolation = stripeUsageInvoicingWalletInterlockViolation();
+  if (usageInvoicingWalletViolation) {
+    errors.push(usageInvoicingWalletViolation);
   }
 
   // A3 target-policy startup assertion (ENT-001 Phase 1,

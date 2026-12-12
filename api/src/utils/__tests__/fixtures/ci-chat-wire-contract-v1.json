@@ -1,0 +1,162 @@
+{
+  "version": "ci-chat-wire-v1",
+  "pinned": "2026-10-28",
+  "note": "Canonical ailin_metadata frames ci emits and chat's middleware converts to status events. Both repos carry a byte-identical copy; ci/src/utils/__tests__/ci-chat-wire-contract.test.ts and chat backend/ailin_chat/test/test_ci_chat_wire_contract.py fail on any drift. Bump `version` in BOTH repos when evolving the contract (additive fields = new optional version entry is fine; renames/removals = major bump).",
+  "frames": {
+    "progress_media": {
+      "type": "progress",
+      "message": "Generating image",
+      "step": 30,
+      "total": 0,
+      "key": "Generating {{modality}}",
+      "params": { "modality": "image" },
+      "models": ["ailin-auto"]
+    },
+    "progress_heartbeat": {
+      "type": "progress",
+      "message": "Selecting an alternate model…",
+      "step": 1,
+      "total": 2
+    },
+    "tool_call": {
+      "type": "tool_call",
+      "tool_name": "web_search",
+      "tool_call_id": "call_abc123",
+      "duration_ms": 1234,
+      "success": true
+    },
+    "observer": {
+      "type": "observer",
+      "event": "strategy_start",
+      "narration": "Debate iniciado com 3 analistas.",
+      "reasoning": "Round 1 of a 2-round debate strategy.",
+      "observer_duration_ms": 1234,
+      "partial": false,
+      "narration_id": "n-abc123"
+    },
+    "observer_inline": {
+      "type": "observer_inline",
+      "event": "strategy_start",
+      "narration": "Debate iniciado com 3 analistas."
+    },
+    "observer_branch_response": {
+      "type": "observer",
+      "event": "model_response",
+      "narration": "Participante 2 de 3 está respondendo.",
+      "observer_duration_ms": 87,
+      "narration_id": "n-branch-1",
+      "strategy": "sensitivity-consensus",
+      "round": 2,
+      "role": "coordinator",
+      "participant_index": 1,
+      "branch_id": "2-1",
+      "provider": "openai",
+      "model_id": "gpt-4o"
+    },
+    "observer_branch_succeeded": {
+      "type": "observer",
+      "event": "model_succeeded",
+      "narration": "Participante 2 de 3 concluiu com sucesso.",
+      "observer_duration_ms": 92,
+      "narration_id": "n-branch-2",
+      "strategy": "sensitivity-consensus",
+      "round": 2,
+      "total_rounds": 3,
+      "role": "coordinator",
+      "participant_index": 1,
+      "branch_id": "2-1",
+      "provider": "openai",
+      "model_id": "gpt-4o"
+    },
+    "observer_model_failed": {
+      "type": "observer",
+      "event": "model_failed",
+      "narration": "A participant failed: upstream timeout after 60s.",
+      "observer_duration_ms": 64,
+      "narration_id": "n-branch-3",
+      "strategy": "sensitivity-consensus",
+      "role": "coordinator",
+      "participant_index": 2,
+      "provider": "anthropic",
+      "model_id": "claude-sonnet",
+      "error_code": "timeout",
+      "attempt": 2
+    },
+    "observer_branch_parents": {
+      "type": "observer",
+      "event": "model_response",
+      "narration": "Participante 3 de 3 está respondendo.",
+      "observer_duration_ms": 95,
+      "narration_id": "n-branch-4",
+      "strategy": "sensitivity-consensus",
+      "round": 2,
+      "role": "coordinator",
+      "participant_index": 2,
+      "branch_id": "2-2",
+      "provider": "anthropic",
+      "model_id": "claude-sonnet",
+      "parents": [
+        { "round": 1, "agentId": "agent-gpt-4o" },
+        { "round": 1, "agentId": "agent-claude-sonnet" }
+      ]
+    },
+    "observer_branch": {
+      "type": "observer",
+      "event": "model_response",
+      "narration": "Participant 1 of 3 is responding.",
+      "observer_duration_ms": 120,
+      "strategy": "sensitivity_consensus",
+      "round": 0,
+      "role": "voter",
+      "participant_index": 0,
+      "branch_id": "0-0",
+      "model_id": "model-a",
+      "models": ["model-a", "model-b", "model-c"]
+    },
+    "observer_branch_done": {
+      "type": "observer",
+      "event": "model_succeeded",
+      "narration": "Participant 1 of 3 finished its response.",
+      "observer_duration_ms": 90,
+      "strategy": "sensitivity_consensus",
+      "round": 0,
+      "role": "voter",
+      "participant_index": 0,
+      "branch_id": "0-0",
+      "model_id": "model-a"
+    },
+    "clarification": {
+      "type": "clarification",
+      "ambiguity_score": 0.72,
+      "questions": "Você quer o relatório semanal ou mensal?"
+    },
+    "error": {
+      "type": "error",
+      "code": "context_exceeded"
+    },
+    "completion": {
+      "strategy_used": "debate",
+      "models_used": ["model-a", "model-b"],
+      "model_count": 2,
+      "execution_time_ms": 4321,
+      "cost_usd": 0.0123,
+      "cache_hit": false,
+      "resolved_strategy": "debate",
+      "resolved_model": "model-a",
+      "final_decider_model_id": "model-a",
+      "fallback_chain": ["model-a", "model-b"],
+      "degraded": false,
+      "model_substituted": false,
+      "stream_recovery": false,
+      "aggregation_method": "synthesis",
+      "verification": {
+        "decision": "pass",
+        "method": "llm_judge",
+        "confidence": 0.91,
+        "verified_count": 1,
+        "total_count": 2,
+        "verified_model_id": "model-a"
+      }
+    }
+  }
+}

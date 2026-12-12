@@ -33,10 +33,13 @@
 import { logger } from '@/utils/logger';
 import { narrowAs, serializeError } from '@/utils/type-guards';
 import { CircuitBreaker, CircuitBreakerOpenError } from '@/utils/circuit-breaker';
+import { isCoordinatorTeacherRequest } from './coordinator-teacher-guard';
 import {
   isAggregatedEnsembleDecision,
+  resolveEnsembleConfidenceKind,
   type AggregatedEnsembleDecision,
   type EnsembleClientConfig,
+  type EnsembleConfidenceKind,
   type EnsembleDecisionRequest,
   type EnsembleDecisionResponse,
 } from './ensemble-coordinator-types';
@@ -46,9 +49,9 @@ const log = logger.child({ component: 'ensemble-coordinator-client' });
 /**
  * Read configuration from environment variables.
  *
- * The ensemble is OFF by default in production until the 24-stable
- * has been trained and shadow-validated. Operators flip
- * CI_ENSEMBLE_COORDINATOR_ENABLED=true to activate.
+ * The ensemble is OFF by default, including in the production stack file, until the coordinator
+ * task is redefined (R0-32: the teacher label is the opinion of an LLM over metadata, with no
+ * relation to the outcome). Operators flip CI_ENSEMBLE_COORDINATOR_ENABLED=true to activate.
  */
 export function loadEnsembleClientConfig(
   env: NodeJS.ProcessEnv = process.env
@@ -88,6 +91,10 @@ export async function callEnsembleCoordinator(
   config: EnsembleClientConfig = loadEnsembleClientConfig()
 ): Promise<EnsembleDecisionResult> {
   if (!config.enabled) {
+    return { kind: 'disabled' };
+  }
+  // A request that IS the coordinator's own teacher call never opens another coordinator call.
+  if (isCoordinatorTeacherRequest()) {
     return { kind: 'disabled' };
   }
 
@@ -234,7 +241,7 @@ export async function callEnsembleCoordinatorBreakered(
   request: EnsembleDecisionRequest,
   config: EnsembleClientConfig = loadEnsembleClientConfig()
 ): Promise<EnsembleDecisionResult> {
-  if (!config.enabled) {
+  if (!config.enabled || isCoordinatorTeacherRequest()) {
     return { kind: 'disabled' };
   }
 
@@ -279,8 +286,9 @@ export async function callEnsembleCoordinatorBreakered(
 /**
  * Helper: construct the strategy-side audit shape from an ensemble
  * decision. Lifts the four required fields (role, scheduler, reason,
- * confidence) into the existing RoleDecision-style return shape, and
- * keeps the full ensemble metadata for persistence.
+ * confidence) plus what that confidence is (`confidenceKind`) into the
+ * existing RoleDecision-style return shape, and keeps the full ensemble
+ * metadata for persistence.
  *
  * The full `AggregatedEnsembleDecision` is preserved verbatim in the
  * `ensembleMetadata` field so the F4.1 substrate's JSONB column
@@ -291,6 +299,7 @@ export function liftEnsembleDecisionToAuditShape(decision: AggregatedEnsembleDec
   scheduler: string;
   reason: string;
   confidence: number;
+  confidenceKind: EnsembleConfidenceKind;
   ensembleMetadata: AggregatedEnsembleDecision;
 } {
   return {
@@ -298,6 +307,7 @@ export function liftEnsembleDecisionToAuditShape(decision: AggregatedEnsembleDec
     scheduler: decision.scheduler,
     reason: decision.reason,
     confidence: decision.confidence,
+    confidenceKind: resolveEnsembleConfidenceKind(decision.confidenceKind),
     // Carry the full ensemble decision for downstream persistence.
     // narrowAs is unnecessary here — `decision` is already typed.
     ensembleMetadata: decision,

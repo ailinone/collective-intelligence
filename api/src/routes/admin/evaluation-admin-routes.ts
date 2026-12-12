@@ -28,6 +28,7 @@ import { detectDrift, getOpenDriftEvents } from '@/core/evaluation/drift-detecti
 import { validateAllStrategies } from '@/core/evaluation/learning-validation';
 import { getRecentOutcomes } from '@/core/evaluation/outcome-measurement';
 import { getShadowEvalStats, getShadowEvalConfig } from '@/core/evaluation/shadow-evaluation';
+import { promoteShadowEvidence } from '@/core/evaluation/shadow-promotion';
 import { getCompetitiveBenchmark } from '@/core/evaluation/performance-snapshots';
 import { getRecentRollbacks } from '@/core/evaluation/rollback-service';
 import { runEvaluationPipeline } from '@/jobs/evaluation-cron-job';
@@ -223,6 +224,41 @@ export async function registerEvaluationAdminRoutes(server: FastifyInstance): Pr
         Promise.resolve(getShadowEvalConfig()),
       ]);
       return reply.send({ stats, config });
+    }
+  );
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // POST /v1/admin/evaluation/shadow/promote — Force a shadow→policy promotion pass
+  //
+  // D-2 remediation (A13/I2, 2026-10-22): the policy consumer for
+  // shadow_evaluations. Validates per-pair evidence (min samples, avg regret,
+  // win rate, same-scorer comparability) and conservatively bumps
+  // strategy_weights for the winning shadow strategy (clamped delta, no
+  // removals, audit-logged to rollback_events as scope 'shadow_promotion').
+  // Respects SHADOW_PROMOTION_ENABLED unless body.force=true — an explicit,
+  // audited platform-admin action. Validation gates are never skipped.
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  server.post(
+    '/v1/admin/evaluation/shadow/promote',
+    {
+      preHandler: adminPreHandler,
+      schema: {
+        tags: ['Admin', 'Evaluation'],
+        body: {
+          type: 'object',
+          properties: {
+            force: { type: 'boolean' },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const body = (request.body ?? {}) as { force?: boolean };
+      log.info({ force: body.force === true }, 'Admin-triggered shadow promotion pass');
+      const result = await promoteShadowEvidence({ force: body.force === true });
+      return reply.send(result);
     }
   );
 

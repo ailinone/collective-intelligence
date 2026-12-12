@@ -27,6 +27,7 @@ import type {
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import { assembleExecutors, resolvePreferredExecutor } from './preferred-model-helper';
 import { rankByCalibratedQuality } from './quality-ranking';
+import { collectiveSelectionMode, requestVerifiers, selectByVerifier } from './candidate-selection';
 
 /**
  * Type guard for TextContent
@@ -187,7 +188,7 @@ export class HybridStrategy extends BaseStrategy {
       executions.push(...parallelExecutions);
 
       // Select best
-      finalExecution = this.selectBestExecution(parallelExecutions);
+      finalExecution = this.selectBestExecution(parallelExecutions, request, context);
     } else {
       // Default: Use first executor
       this.log.debug('Phase 2: Default - single execution');
@@ -525,9 +526,11 @@ export class HybridStrategy extends BaseStrategy {
   }
 
   /**
-   * Select best execution from multiple
+   * Select best execution from multiple. With COLLECTIVE_SELECTION_MODE=verifier
+   * (R2-05): the one an objective verifier passes, else the primary executor's
+   * (the strongest model); otherwise the legacy content score.
    */
-  private selectBestExecution(executions: ModelExecution[]): ModelExecution {
+  private selectBestExecution(executions: ModelExecution[], request: ChatRequest, context: OrchestrationContext): ModelExecution {
     const successful = executions.filter((e) => e.success);
 
     if (successful.length === 0) {
@@ -536,6 +539,11 @@ export class HybridStrategy extends BaseStrategy {
 
     if (successful.length === 1) {
       return successful[0];
+    }
+
+    if (collectiveSelectionMode() === 'verifier') {
+      const candidates = successful.map((item, rank) => ({ item, rank, text: safeResponseContent(item.response) }));
+      return selectByVerifier(candidates, requestVerifiers(request, context)).chosen.item;
     }
 
     // Score and select best

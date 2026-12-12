@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Route-level tests for `executeAgenticSandboxMode` (ADR-024, LOTE AV):
+ * Route-level tests for `executeAgenticSandboxMode` (ADR-024):
  * `computer_use` / `agents` / `mcp` dispatched through
  * `POST /v1/capabilities/:capability/execute`.
  *
@@ -31,6 +31,17 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// R0-22: these suites exercise routing and billing, not moderation. With no
+// tenant policy and the platform floor classifying nothing, the gate allows.
+vi.mock('@/services/inline-moderation-service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/inline-moderation-service')>()),
+  inlineModerationService: {
+    resolvePolicy: async () => null,
+    evaluate: async () => ({ allowed: true, flaggedCategories: [] }),
+    screen: async () => ({ allowed: true, flaggedCategories: [] }),
+  },
+}));
+
 // Bypass auth: stamp a fixed OrchestrationContext so `getUserContext()` in
 // capabilities-routes.ts picks it up directly (see its
 // `extendedRequest.userContext || createOrchestrationContext(request)`).
@@ -42,6 +53,17 @@ vi.mock('@/middleware/auth-middleware', () => ({
       requestId: 'req-adr024-test',
     };
   }),
+}));
+vi.mock('@/services/paid-route-admission', () => ({
+  // These tests pin the dispatch/fallthrough logic of the capability route. Paid-route
+  // admission and settlement have their own suites (paid-route-admission.test.ts,
+  // paid-routes-billing.test.ts), so the guard is a pass-through here.
+  paidRouteGuard: () => ({
+    preHandler: async () => undefined,
+    onResponse: async () => undefined,
+    admit: async () => true,
+  }),
+  settlePaidRequest: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/services/anonymous-quota-gate', () => ({
   rejectAnonymousGuestKeyPreHandler: vi.fn().mockResolvedValue(undefined),
@@ -80,7 +102,7 @@ function clearAgenticFlags(): void {
   for (const key of AGENTIC_ENV_KEYS) delete process.env[key];
 }
 
-describe('agentic sandbox dispatch (ADR-024, LOTE AV)', () => {
+describe('agentic sandbox dispatch (ADR-024)', () => {
   // One server for the whole file: `registerCapabilitiesRoutes` constructs
   // several orchestration services with real (redis/circuit-breaker) module
   // side effects that are expensive to redo per test and irrelevant to what
@@ -183,8 +205,7 @@ describe('agentic sandbox dispatch (ADR-024, LOTE AV)', () => {
     beforeEach(async () => {
       process.env.AGENTIC_COMPUTER_USE_ENABLED = 'true';
       // `registerCapabilitiesRoutes` never calls this — only `index.ts`'s
-      // boot sequence does (see the LOTE AV commit wiring it in). Do here,
-      // explicitly, what boot does implicitly.
+      // boot sequence does. Do here, explicitly, what boot does implicitly.
       const { registerComputerUseTools } = await import('@/core/sandbox/computer-use-tools');
       registerComputerUseTools();
       const { resetDockerProbeForTesting, isDockerAvailable } = await import(

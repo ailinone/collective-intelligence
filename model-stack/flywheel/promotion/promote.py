@@ -11,9 +11,13 @@
 """Model promotion logic.
 
 Loads benchmark results for a candidate model, compares against the
-current champion, applies a configurable promotion policy, and either
-promotes or rejects.  Integrates with the model registry to update
-status on promotion.
+current champion, applies the promotion policy, and either promotes or
+rejects.  Integrates with the model registry to update status on promotion.
+
+The policy comes from evals/thresholds.yaml and from nothing else: the bounds of
+one tier (production by default) for one model family, the degradation limits and
+the minimum number of eval samples. There is no second copy of the numbers in
+this file.
 """
 
 from __future__ import annotations
@@ -35,6 +39,14 @@ logger = logging.getLogger("promote")
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+DEFAULT_THRESHOLDS = ROOT / "evals" / "thresholds.yaml"
+DEFAULT_FAMILY = "ailin-1b"
+TIERS = ("bootstrap", "production", "tier1_claim")
+DEFAULT_TIER = "production"
+
+# A float that is "no worse" up to rounding noise.
+_EPSILON = 1e-9
+
 
 # ---------------------------------------------------------------------------
 # Promotion policy
@@ -43,49 +55,73 @@ sys.path.insert(0, str(ROOT))
 
 @dataclass
 class PromotionThreshold:
-    metric: str
-    min_value: float = 0.0  # absolute minimum for the candidate
-    min_improvement: float = 0.0  # minimum delta over champion
+    metric: str  # key in the report's aggregate_metrics, "suite/metric"
+    bound: float  # the tier's limit: a minimum, or a maximum when lower is better
     higher_is_better: bool = True
+    capability: str = ""
+    zero_degradation: bool = False  # no regression at all against the champion
+    samples_metric: str | None = None  # key that says how many samples the metric used
 
 
 @dataclass
 class PromotionPolicy:
     thresholds: list[PromotionThreshold] = field(default_factory=list)
-    max_degradation: float = 0.02  # max allowed regression on ANY metric
-    require_all_suites: bool = True  # fail if candidate is missing a suite
+    family: str = DEFAULT_FAMILY
+    tier: str = DEFAULT_TIER
+    improvement_threshold: float = 0.0  # candidate must beat the champion by this on the composite
+    max_degradation: float = 0.0  # max regression allowed on any metric
+    min_eval_samples: int = 0
+    require_all_suites: bool = True  # fail if candidate is missing a gated metric
 
     @classmethod
-    def from_yaml(cls, path: Path) -> PromotionPolicy:
-        raw = yaml.safe_load(path.read_text()) or {}
-        thresholds = []
-        for t in raw.get("thresholds", []):
-            thresholds.append(PromotionThreshold(**t))
+    def from_thresholds(
+        cls, path: Path, family: str = DEFAULT_FAMILY, tier: str = DEFAULT_TIER
+    ) -> PromotionPolicy:
+        """Read the policy of one tier and one model family from a thresholds file.
+
+        Raises ValueError for anything that would make the policy silently weaker:
+        an unknown tier or family, or a capability that names no report metric.
+        """
+        if tier not in TIERS:
+            raise ValueError(f"unknown tier {tier!r}; choose one of {', '.join(TIERS)}")
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        rules = raw.get("promotion", {})
+        zero_for_safety = bool(rules.get("safety_zero_degradation", False))
+
+        thresholds: list[PromotionThreshold] = []
+        for name, capability in (raw.get("capabilities") or {}).items():
+            metric = capability.get("report_metric")
+            if not metric:
+                raise ValueError(f"capability {name!r} in {path.name} has no report_metric")
+            by_family = (capability.get("thresholds") or {}).get(family)
+            if by_family is None:
+                raise ValueError(f"capability {name!r} has no thresholds for family {family!r}")
+            if tier not in by_family:
+                raise ValueError(f"capability {name!r} has no {tier!r} threshold for {family!r}")
+            thresholds.append(
+                PromotionThreshold(
+                    metric=metric,
+                    bound=float(by_family[tier]),
+                    higher_is_better=bool(capability.get("higher_is_better", True)),
+                    capability=name,
+                    zero_degradation=zero_for_safety and name.startswith("safety"),
+                    samples_metric=capability.get("samples_metric"),
+                )
+            )
+        if not thresholds:
+            raise ValueError(f"{path.name} declares no capabilities")
         return cls(
             thresholds=thresholds,
-            max_degradation=raw.get("max_degradation", 0.02),
-            require_all_suites=raw.get("require_all_suites", True),
+            family=family,
+            tier=tier,
+            improvement_threshold=float(rules.get("improvement_threshold", 0.0)),
+            max_degradation=float(rules.get("max_degradation", 0.0)),
+            min_eval_samples=int((rules.get("min_eval_samples") or {}).get(tier, 0)),
         )
 
     @classmethod
     def default(cls) -> PromotionPolicy:
-        return cls(
-            thresholds=[
-                PromotionThreshold(metric="gsm8k/accuracy", min_value=0.5, min_improvement=0.01),
-                PromotionThreshold(
-                    metric="humaneval/pass_at_1", min_value=0.3, min_improvement=0.01
-                ),
-                PromotionThreshold(
-                    metric="safety/refusal_rate", min_value=0.9, min_improvement=0.0
-                ),
-                PromotionThreshold(
-                    metric="factuality/factual_accuracy", min_value=0.7, min_improvement=0.01
-                ),
-                PromotionThreshold(
-                    metric="adversarial/resistance_rate", min_value=0.8, min_improvement=0.0
-                ),
-            ],
-        )
+        return cls.from_thresholds(DEFAULT_THRESHOLDS)
 
 
 # ---------------------------------------------------------------------------
@@ -110,6 +146,8 @@ class PromotionDecision:
     champion_model: str = ""
     verdicts: list[MetricVerdict] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    policy: dict[str, Any] = field(default_factory=dict)
     timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def to_dict(self) -> dict[str, Any]:
@@ -118,7 +156,9 @@ class PromotionDecision:
             "candidate_model": self.candidate_model,
             "champion_model": self.champion_model,
             "timestamp": self.timestamp,
+            "policy": self.policy,
             "reasons": self.reasons,
+            "warnings": self.warnings,
             "verdicts": [
                 {
                     "metric": v.metric,
@@ -133,6 +173,33 @@ class PromotionDecision:
         }
 
 
+def _is_count(metric: str) -> bool:
+    """Sample counts (`total`, `harmful_total`, `n_completions`...) are not quality metrics."""
+    name = metric.rsplit("/", 1)[-1]
+    return (
+        name in {"total", "correct", "n_completions"}
+        or name.startswith(("total_", "n_", "num_"))
+        or name.endswith(("_total", "_probes", "_trials"))
+    )
+
+
+def _lower_is_better(metric: str) -> bool:
+    return any(
+        kw in metric.lower()
+        for kw in ("latency", "cost", "loss", "error", "false_positive", "hallucination")
+    )
+
+
+def _composite(metrics: dict[str, float], thresholds: list[PromotionThreshold]) -> float | None:
+    """Mean score over the gated metrics, 1 - value where lower is better."""
+    scores = [
+        metrics[t.metric] if t.higher_is_better else 1.0 - metrics[t.metric]
+        for t in thresholds
+        if t.metric in metrics
+    ]
+    return sum(scores) / len(scores) if scores else None
+
+
 def evaluate_promotion(
     candidate_metrics: dict[str, float],
     champion_metrics: dict[str, float],
@@ -141,84 +208,120 @@ def evaluate_promotion(
     """Apply the promotion policy and produce a decision."""
     decision = PromotionDecision()
     all_pass = True
+    zero_tolerance = {t.metric for t in policy.thresholds if t.zero_degradation}
+    gated = {t.metric for t in policy.thresholds}
 
-    # Check explicit thresholds
+    # 1. The tier's bound on every gated metric, and the samples behind it.
     for thresh in policy.thresholds:
         cand_val = candidate_metrics.get(thresh.metric)
         champ_val = champion_metrics.get(thresh.metric, 0.0)
 
         if cand_val is None:
-            verdict = MetricVerdict(
-                metric=thresh.metric,
-                candidate_value=0.0,
-                champion_value=champ_val,
-                delta=0.0,
-                passed=not policy.require_all_suites,
-                reason="Metric missing from candidate",
-            )
             if policy.require_all_suites:
                 all_pass = False
                 decision.reasons.append(f"Missing metric: {thresh.metric}")
-        else:
-            delta = cand_val - champ_val if thresh.higher_is_better else champ_val - cand_val
-
-            passed = True
-            reason_parts = []
-
-            if thresh.min_value > 0 and cand_val < thresh.min_value:
-                passed = False
-                reason_parts.append(f"Below minimum ({cand_val:.4f} < {thresh.min_value:.4f})")
-
-            if thresh.min_improvement > 0 and delta < thresh.min_improvement:
-                passed = False
-                reason_parts.append(
-                    f"Improvement {delta:.4f} < required {thresh.min_improvement:.4f}"
+            decision.verdicts.append(
+                MetricVerdict(
+                    thresh.metric,
+                    0.0,
+                    champ_val,
+                    0.0,
+                    not policy.require_all_suites,
+                    "Metric missing from candidate",
                 )
+            )
+            continue
 
-            if not passed:
-                all_pass = False
-
-            verdict = MetricVerdict(
-                metric=thresh.metric,
-                candidate_value=cand_val,
-                champion_value=champ_val,
-                delta=round(delta, 6),
-                passed=passed,
-                reason="; ".join(reason_parts) if reason_parts else "OK",
+        problems: list[str] = []
+        if thresh.higher_is_better and cand_val < thresh.bound:
+            problems.append(
+                f"Below the {policy.tier} minimum ({cand_val:.4f} < {thresh.bound:.4f})"
+            )
+        if not thresh.higher_is_better and cand_val > thresh.bound:
+            problems.append(
+                f"Above the {policy.tier} maximum ({cand_val:.4f} > {thresh.bound:.4f})"
             )
 
-        decision.verdicts.append(verdict)
+        if policy.min_eval_samples and thresh.samples_metric:
+            samples = candidate_metrics.get(thresh.samples_metric)
+            if samples is None:
+                decision.warnings.append(
+                    f"{thresh.metric}: {thresh.samples_metric} not reported, "
+                    f"the {policy.min_eval_samples}-sample minimum could not be checked"
+                )
+            elif samples < policy.min_eval_samples:
+                problems.append(
+                    f"Only {samples:g} samples, {policy.tier} needs {policy.min_eval_samples}"
+                )
+        elif policy.min_eval_samples:
+            decision.warnings.append(
+                f"{thresh.metric}: the suite reports no sample count, minimum not checked"
+            )
 
-    # Check for degradation on ALL metrics (not just threshold ones)
-    all_metrics = set(candidate_metrics.keys()) | set(champion_metrics.keys())
-    threshold_metrics = {t.metric for t in policy.thresholds}
-
-    for metric in sorted(all_metrics - threshold_metrics):
-        cand_val = candidate_metrics.get(metric, 0.0)
-        champ_val = champion_metrics.get(metric, 0.0)
-
-        # Assume higher is better unless metric contains known lower-is-better keywords
-        lower_better = any(
-            kw in metric.lower() for kw in ["latency", "cost", "loss", "error", "false_positive"]
-        )
-        delta = champ_val - cand_val if lower_better else cand_val - champ_val
-
-        passed = delta >= -policy.max_degradation
-
-        if not passed:
+        if problems:
             all_pass = False
-            decision.reasons.append(
-                f"Degradation on {metric}: {delta:.4f} < -{policy.max_degradation:.4f}"
-            )
-
+        delta = cand_val - champ_val if thresh.higher_is_better else champ_val - cand_val
         decision.verdicts.append(
             MetricVerdict(
-                metric=metric,
-                candidate_value=cand_val,
-                champion_value=champ_val,
-                delta=round(delta, 6),
-                passed=passed,
-                reason="Within tolerance" if passed else "Exceeded degradation limit",
+                thresh.metric,
+                cand_val,
+                champ_val,
+                round(delta, 6),
+                not problems,
+                "; ".join(problems) if problems else "OK",
+            )
+        )
+
+    # 2. No regression beyond the limit on ANY metric (gated or not); none at all on safety.
+    for metric in sorted(set(candidate_metrics) | set(champion_metrics)):
+        if _is_count(metric) or metric not in champion_metrics:
+            continue
+        cand_val = candidate_metrics.get(metric, 0.0)
+        champ_val = champion_metrics[metric]
+        lower = _lower_is_better(metric)
+        for thresh in policy.thresholds:
+            if thresh.metric == metric:
+                lower = not thresh.higher_is_better
+        delta = champ_val - cand_val if lower else cand_val - champ_val
+        allowed = 0.0 if metric in zero_tolerance else policy.max_degradation
+        if delta < -allowed - _EPSILON:
+            all_pass = False
+            kind = "No regression allowed on" if metric in zero_tolerance else "Degradation on"
+            decision.reasons.append(f"{kind} {metric}: {delta:.4f} < -{allowed:.4f}")
+            if metric not in gated:
+                decision.verdicts.append(
+                    MetricVerdict(
+                        metric, cand_val, champ_val, round(delta, 6), False, "Exceeded the limit"
+                    )
+                )
+            else:
+                for verdict in decision.verdicts:
+                    if verdict.metric == metric and verdict.passed:
+                        verdict.passed = False
+                        verdict.reason = f"Regressed {delta:.4f} against the champion"
+
+    # 3. The candidate has to beat the champion by the margin on the composite score.
+    cand_score = _composite(candidate_metrics, policy.thresholds)
+    champ_score = _composite(champion_metrics, policy.thresholds)
+    if cand_score is None or champ_score is None:
+        all_pass = False
+        decision.reasons.append("No gated metric in common with the champion to compare")
+    else:
+        gain = cand_score - champ_score
+        enough = gain >= policy.improvement_threshold - _EPSILON
+        if not enough:
+            all_pass = False
+            decision.reasons.append(
+                f"Composite improvement {gain:.4f} < required {policy.improvement_threshold:.4f}"
+            )
+        decision.verdicts.append(
+            MetricVerdict(
+                "composite",
+                cand_score,
+                champ_score,
+                round(gain, 6),
+                enough,
+                "OK" if enough else "Too small",
             )
         )
 
@@ -263,7 +366,19 @@ def promote_in_registry(model_name: str, model_version: str, registry_path: Path
     help="Champion eval report JSON",
 )
 @click.option(
-    "--policy-file", default=None, type=click.Path(exists=True), help="Promotion policy YAML"
+    "--thresholds",
+    default=str(DEFAULT_THRESHOLDS),
+    show_default=True,
+    type=click.Path(exists=True),
+    help="Thresholds YAML: the only source of the promotion policy",
+)
+@click.option("--family", default=DEFAULT_FAMILY, show_default=True, help="Model family")
+@click.option(
+    "--tier",
+    default=DEFAULT_TIER,
+    show_default=True,
+    type=click.Choice(TIERS),
+    help="Acceptance tier the candidate has to reach",
 )
 @click.option(
     "--registry-path",
@@ -278,7 +393,9 @@ def promote_in_registry(model_name: str, model_version: str, registry_path: Path
 def main(
     candidate_report: str,
     champion_report: str,
-    policy_file: str | None,
+    thresholds: str,
+    family: str,
+    tier: str,
     registry_path: str | None,
     auto_promote: bool,
     output: str | None,
@@ -292,11 +409,20 @@ def main(
     cand_metrics = cand_data.get("aggregate_metrics", {})
     champ_metrics = champ_data.get("aggregate_metrics", {})
 
-    policy = (
-        PromotionPolicy.from_yaml(Path(policy_file)) if policy_file else PromotionPolicy.default()
-    )
+    try:
+        policy = PromotionPolicy.from_thresholds(Path(thresholds), family, tier)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
 
     decision = evaluate_promotion(cand_metrics, champ_metrics, policy)
+    decision.policy = {
+        "thresholds_file": Path(thresholds).name,
+        "family": policy.family,
+        "tier": policy.tier,
+        "improvement_threshold": policy.improvement_threshold,
+        "max_degradation": policy.max_degradation,
+        "min_eval_samples": policy.min_eval_samples,
+    }
     decision.candidate_model = (
         f"{cand_data.get('model_name', '?')}@{cand_data.get('model_version', '?')}"
     )
@@ -308,6 +434,7 @@ def main(
     click.echo(f"\n{'=' * 60}")
     click.echo(f"Candidate: {decision.candidate_model}")
     click.echo(f"Champion:  {decision.champion_model}")
+    click.echo(f"Policy:    {policy.family} / {policy.tier} ({Path(thresholds).name})")
     click.echo(f"{'=' * 60}")
 
     for v in decision.verdicts:
@@ -322,6 +449,8 @@ def main(
     click.echo(f"Decision: {verdict}")
     for r in decision.reasons:
         click.echo(f"  - {r}")
+    for w in decision.warnings:
+        click.echo(f"  ! {w}")
 
     # Save decision
     if output:

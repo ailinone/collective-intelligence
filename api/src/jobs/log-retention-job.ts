@@ -24,6 +24,9 @@
  *
  * Retention Policy:
  * - RequestLog: 90 days (configurable via env)
+ * - AnonymousChatLog: same TTL as RequestLog by default (raw visitor IP +
+ *   full messages — the heaviest PII surface, previously unretained; see
+ *   A09-012). Override via ANONYMOUS_CHAT_LOG_RETENTION_DAYS.
  * - LearningData: 365 days (annual aggregations)
  * - ModelPerformanceMetric: 180 days (6 months)
  * - SecurityAuditLog: 2 years (compliance requirement)
@@ -31,6 +34,8 @@
 
 import cron, { type ScheduledTask } from 'node-cron';
 import { prisma } from '@/database/client';
+import { dropExpiredRequestLogPartitions, requestLogRetentionMode } from '@/database/request-log-partitions';
+import { withSystemContext } from '@/database/tenant-context';
 import { logger } from '@/utils/logger';
 import promClient from 'prom-client';
 
@@ -100,10 +105,29 @@ async function deleteOldRequestLogs(): Promise<number> {
     'Starting RequestLog retention cleanup'
   );
 
+  // R1-48: whole months past the cutoff go as one DETACH + DROP; the batched DELETE below then
+  // only touches the month that straddles the cutoff. A failure here (lock timeout on a busy
+  // table) falls through to the DELETE, which removes the same rows the old way.
+  if (requestLogRetentionMode() === 'partition') {
+    try {
+      const dropped = await dropExpiredRequestLogPartitions(cutoffDate);
+      if (dropped.length > 0) {
+        logger.info({ partitions: dropped }, 'Dropped request_logs partitions past retention');
+        logRetentionRowsDeleted.inc({ table_name: 'request_logs_partitions' }, dropped.length);
+      }
+    } catch (error) {
+      logger.warn({ error }, 'request_logs partition drop failed; falling back to batched DELETE');
+    }
+  }
+
   while (batchCount < CONFIG.maxBatchesPerRun) {
     try {
       // Delete in batches (prevent transaction timeout on large tables)
-      const result = await prisma.$executeRaw`
+      // Cross-tenant by design: with row-level security bound (DB_TENANT_CONTEXT=on and the
+      // application on ci_app) this DELETE would otherwise see no rows.
+      const result = await withSystemContext(
+        prisma,
+        (tx) => tx.$executeRaw`
         DELETE FROM request_logs
         WHERE id IN (
           SELECT id
@@ -112,7 +136,8 @@ async function deleteOldRequestLogs(): Promise<number> {
           ORDER BY created_at ASC
           LIMIT ${CONFIG.batchSize}
         )
-      `;
+      `
+      );
 
       const deletedCount = Number(result);
       totalDeleted += deletedCount;
@@ -157,6 +182,62 @@ async function deleteOldRequestLogs(): Promise<number> {
   );
 
   return totalDeleted;
+}
+
+/**
+ * Resolve the anonymous-chat-log retention window (days).
+ *
+ * Priority: explicit ANONYMOUS_CHAT_LOG_RETENTION_DAYS, then the chat-log
+ * (RequestLog) policy so the two stay in lockstep by default, then the
+ * historical 90-day chat-log default. Read at CALL time (unlike the CONFIG
+ * const) so specs and ops tooling can steer it via env without a module
+ * reload. Pure; exported for tests.
+ */
+export function resolveAnonymousChatLogRetentionDays(
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const explicit = parseInt(env.ANONYMOUS_CHAT_LOG_RETENTION_DAYS ?? '', 10);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const chatLogsPolicy = parseInt(env.REQUEST_LOG_RETENTION_DAYS ?? '', 10);
+  if (Number.isFinite(chatLogsPolicy) && chatLogsPolicy > 0) return chatLogsPolicy;
+  return 90;
+}
+
+/**
+ * Delete old anonymous chat logs. These rows carry the raw visitor IP plus
+ * the full conversation (A09-012: heaviest PII surface, previously outside
+ * every retention policy) — same TTL policy as chat request logs unless
+ * overridden. Exported for testability (hermetic specs drive it with a
+ * mocked Prisma client and a faked system clock).
+ */
+export async function deleteOldAnonymousChatLogs(): Promise<number> {
+  const retentionDays = resolveAnonymousChatLogRetentionDays();
+  const cutoffDate = new Date();
+  cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
+
+  try {
+    const result = await prisma.anonymousChatLog.deleteMany({
+      where: {
+        createdAt: {
+          lt: cutoffDate,
+        },
+      },
+    });
+
+    logger.info(
+      {
+        deleted: result.count,
+        cutoffDate: cutoffDate.toISOString(),
+        retentionDays,
+      },
+      'AnonymousChatLog retention cleanup completed'
+    );
+
+    return result.count;
+  } catch (error) {
+    logger.error({ error }, 'Error deleting old AnonymousChatLog rows');
+    return 0;
+  }
 }
 
 /**
@@ -271,6 +352,7 @@ async function runLogRetentionCleanup(): Promise<void> {
         learningDataDays: CONFIG.learningDataRetentionDays,
         performanceMetricDays: CONFIG.performanceMetricRetentionDays,
         auditLogDays: CONFIG.auditLogRetentionDays,
+        anonymousChatLogDays: resolveAnonymousChatLogRetentionDays(),
       },
     },
     '🗑️  Starting log retention cleanup job'
@@ -278,17 +360,27 @@ async function runLogRetentionCleanup(): Promise<void> {
 
   try {
     // Run deletions in parallel (independent tables)
-    const [requestLogsDeleted, learningDataDeleted, performanceMetricsDeleted, auditLogsDeleted] =
-      await Promise.all([
-        deleteOldRequestLogs(),
-        deleteOldLearningData(),
-        deleteOldPerformanceMetrics(),
-        deleteOldSecurityAuditLogs(),
-      ]);
+    const [
+      requestLogsDeleted,
+      learningDataDeleted,
+      performanceMetricsDeleted,
+      auditLogsDeleted,
+      anonymousChatLogsDeleted,
+    ] = await Promise.all([
+      deleteOldRequestLogs(),
+      deleteOldLearningData(),
+      deleteOldPerformanceMetrics(),
+      deleteOldSecurityAuditLogs(),
+      deleteOldAnonymousChatLogs(),
+    ]);
 
     const duration = Date.now() - startTime;
     const totalDeleted =
-      requestLogsDeleted + learningDataDeleted + performanceMetricsDeleted + auditLogsDeleted;
+      requestLogsDeleted +
+      learningDataDeleted +
+      performanceMetricsDeleted +
+      auditLogsDeleted +
+      anonymousChatLogsDeleted;
 
     logger.info(
       {
@@ -298,6 +390,7 @@ async function runLogRetentionCleanup(): Promise<void> {
           learningData: learningDataDeleted,
           performanceMetrics: performanceMetricsDeleted,
           auditLogs: auditLogsDeleted,
+          anonymousChatLogs: anonymousChatLogsDeleted,
           total: totalDeleted,
         },
       },
@@ -309,6 +402,7 @@ async function runLogRetentionCleanup(): Promise<void> {
     logRetentionRowsDeleted.inc({ table_name: 'learning_data' }, learningDataDeleted);
     logRetentionRowsDeleted.inc({ table_name: 'performance_metrics' }, performanceMetricsDeleted);
     logRetentionRowsDeleted.inc({ table_name: 'audit_logs' }, auditLogsDeleted);
+    logRetentionRowsDeleted.inc({ table_name: 'anonymous_chat_logs' }, anonymousChatLogsDeleted);
     logRetentionDuration.observe(duration / 1000); // Convert to seconds
   } catch (error) {
     const duration = Date.now() - startTime;
@@ -356,6 +450,7 @@ export function startLogRetentionJob(): void {
         learningDataDays: CONFIG.learningDataRetentionDays,
         performanceMetricDays: CONFIG.performanceMetricRetentionDays,
         auditLogDays: CONFIG.auditLogRetentionDays,
+        anonymousChatLogDays: resolveAnonymousChatLogRetentionDays(),
         batchSize: CONFIG.batchSize,
       },
     },

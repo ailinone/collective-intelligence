@@ -19,6 +19,7 @@ import type {
   EmbeddingResponse,
   Model,
   Provider,
+  Usage,
 } from '@/types';
 import type {
   AudioTTSRequest,
@@ -51,6 +52,8 @@ import {
 import { distributedCircuitBreakerManager } from '@/core/resilience/distributed-circuit-breaker';
 import { tokenBucketManager } from '@/core/resilience/token-bucket-limiter';
 import { providerTpmRejectedTotal } from '@/observability/ci-metrics';
+import { priceUsageByClass } from './token-class-cost';
+import { maskCredentials } from './error-redaction';
 
 /**
  * Health check result
@@ -166,9 +169,11 @@ export abstract class ProviderAdapter {
   }
 
   /**
-   * Get API key (for adapters that need to expose it, e.g., realtime clients)
+   * Get API key for external client construction (realtime sessions, fine-tuning
+   * clients). Never log or serialize the result; access is trace-logged.
    */
   getApiKey(): string {
+    logger.trace({ provider: this.name }, 'credential accessed via getApiKey');
     return this.config.apiKey;
   }
 
@@ -367,6 +372,40 @@ export abstract class ProviderAdapter {
   }
 
   /**
+   * Reconcile a TPM reservation with actual usage (see TokenBucket.refund).
+   * The up-front estimate reserves prompt + full max_tokens; after the call
+   * returns, the unused surplus (estimate − actual) goes back to the bucket.
+   * Without this, a 128k-output model reserves ~129k per call while using a
+   * few thousand, collapsing the provider's sustainable call rate to
+   * capacity/max_tokens per minute — observed in prod as the anthropic tier
+   * exhausting within one experiment burst (2026-11-02, A07 singles).
+   *
+   * Refunds only when the actual usage is known (> 0): an unknown-usage
+   * response keeps its full reservation (conservative by design).
+   */
+  protected async refundTpmSurplus(
+    estimatedTokens: number | undefined,
+    actualTokens: number | undefined
+  ): Promise<void> {
+    if (
+      typeof estimatedTokens !== 'number' ||
+      estimatedTokens <= 0 ||
+      typeof actualTokens !== 'number' ||
+      actualTokens <= 0
+    ) {
+      return;
+    }
+    const surplus = Math.floor(estimatedTokens - actualTokens);
+    if (surplus <= 0) return;
+    const { capacity, refillRatePerSecond } = this.getTpmConfig();
+    const bucket = tokenBucketManager.getBucket('provider-tpm', this.name, {
+      capacity,
+      refillRate: refillRatePerSecond,
+    });
+    await bucket.refund(surplus);
+  }
+
+  /**
    * Get provider name
    */
   getName(): string {
@@ -500,6 +539,11 @@ export abstract class ProviderAdapter {
    */
   abstract calculateCost(model: Model, inputTokens: number, outputTokens: number): number;
 
+  /** Cost of a whole usage, cache classes at their own rates (token-class-cost.ts). */
+  calculateUsageCost(model: Model, usage: Partial<Usage> | undefined | null): number {
+    return priceUsageByClass(model, this.name, usage, (m, i, o) => this.calculateCost(m, i, o)).costUsd;
+  }
+
   /**
    * Normalize model name (convert provider-specific to standard)
    * Can be async for adapters that need to fetch model info
@@ -575,6 +619,17 @@ export abstract class ProviderAdapter {
   }
 
   /**
+   * Whether this adapter translates a `video_url` content part into the
+   * provider's own video input, so the model sees the whole clip. Default:
+   * no. An adapter that does not know the part drops it, which is why the
+   * native video path (`video-native-understanding.ts`) only sends the request
+   * to adapters that declare it.
+   */
+  supportsNativeVideoInput(): boolean {
+    return false;
+  }
+
+  /**
    * Image Generation
    * Generates images from text prompts
    *
@@ -623,7 +678,7 @@ export abstract class ProviderAdapter {
   }
 
   /**
-   * Music Generation (LOTE AX, 2026-09-06)
+   * Music Generation (2026-09-06)
    * Generates a musical composition from a text prompt or structured
    * composition plan. Distinct from `textToSpeech` — no spoken text input,
    * minutes-long output, provider-shaped composition plans.
@@ -919,10 +974,6 @@ export abstract class ProviderAdapter {
    * Sanitize error message (remove sensitive data)
    */
   protected sanitizeError(error: unknown): string {
-    if (error instanceof Error) {
-      // Remove API keys from error messages
-      return error.message.replace(/sk-[a-zA-Z0-9-_]+/g, 'sk-***');
-    }
-    return String(error);
+    return maskCredentials(error instanceof Error ? error.message : String(error));
   }
 }

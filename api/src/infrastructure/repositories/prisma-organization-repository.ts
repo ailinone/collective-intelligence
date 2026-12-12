@@ -18,7 +18,10 @@
  */
 
 import { injectable } from 'tsyringe';
-import { IOrganizationRepository } from '@/domain/repositories/iorganization-repository';
+import {
+  IOrganizationRepository,
+  type RemoveMemberOutcome,
+} from '@/domain/repositories/iorganization-repository';
 import { OrganizationEntity, OrganizationStatus } from '@/domain/entities/organization.entity';
 import { OrganizationAggregate } from '@/domain/aggregates/organization.aggregate';
 import { UserEntity } from '@/domain/entities/user.entity';
@@ -239,22 +242,10 @@ export class PrismaOrganizationRepository implements IOrganizationRepository {
           },
         });
 
-        // Save members (users)
-        const memberIds = members.map((member) => member.id);
-
-        if (memberIds.length === 0) {
-          await tx.user.deleteMany({
-            where: { organizationId: organization.id },
-          });
-        } else {
-          await tx.user.deleteMany({
-            where: {
-              organizationId: organization.id,
-              id: { notIn: memberIds },
-            },
-          });
-        }
-
+        // Members are never reconciled from the snapshot: deleting every user missing from it
+        // removed users created in parallel, and rewriting the rest reverted concurrent password
+        // and status changes. A member added in this unit of work is inserted; an existing one is
+        // left untouched. Removal is `removeMember`, a point operation.
         for (const member of members) {
           if (!member.passwordHash) {
             throw new Error(`Missing password hash for member ${member.id}`);
@@ -273,13 +264,7 @@ export class PrismaOrganizationRepository implements IOrganizationRepository {
               updatedAt: member.updatedAt,
               passwordHash: member.passwordHash,
             } satisfies Prisma.UserCreateInput,
-            update: {
-              name: member.name,
-              role: member.role,
-              status: member.status,
-              updatedAt: member.updatedAt,
-              passwordHash: member.passwordHash,
-            },
+            update: {},
           });
         }
       });
@@ -293,6 +278,51 @@ export class PrismaOrganizationRepository implements IOrganizationRepository {
       this.log.error({ error: errorMessage }, 'Failed to save organization aggregate');
       throw error instanceof Error ? error : new Error(String(error));
     }
+  }
+
+  /**
+   * Remove one member, as a point operation.
+   *
+   * The organization row is locked for the duration so concurrent removals are serialized and the
+   * "last owner / last admin" rules are evaluated on committed data, not on a snapshot two callers
+   * read at the same time. The delete is conditional on the member's `updatedAt` still being the
+   * one the caller saw (optimistic locking): a member changed in between is reported as a
+   * conflict, not removed. Nothing but the target row is written.
+   */
+  async removeMember(input: {
+    organizationId: string;
+    memberId: string;
+    expectedUpdatedAt?: Date;
+  }): Promise<RemoveMemberOutcome> {
+    const { organizationId, memberId, expectedUpdatedAt } = input;
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM organizations WHERE id = ${organizationId}::uuid FOR UPDATE`;
+
+      const target = await tx.user.findFirst({
+        where: { id: memberId, organizationId },
+        select: { id: true, role: true, updatedAt: true },
+      });
+      if (!target) {
+        return 'not_found';
+      }
+      if (expectedUpdatedAt && target.updatedAt.getTime() !== expectedUpdatedAt.getTime()) {
+        return 'conflict';
+      }
+
+      if (target.role === 'owner') {
+        const owners = await tx.user.count({ where: { organizationId, role: 'owner' } });
+        if (owners <= 1) return 'last_owner';
+      }
+      if (target.role === 'admin') {
+        const admins = await tx.user.count({ where: { organizationId, role: 'admin' } });
+        if (admins <= 1) return 'last_admin';
+      }
+
+      const deleted = await tx.user.deleteMany({
+        where: { id: memberId, organizationId, updatedAt: target.updatedAt },
+      });
+      return deleted.count === 1 ? 'removed' : 'conflict';
+    });
   }
 
   /**

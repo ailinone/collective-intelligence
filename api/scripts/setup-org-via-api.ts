@@ -18,6 +18,18 @@
  * Uso:
  *   pnpm tsx scripts/setup-org-via-api.ts ./scripts/setup-organizations.json
  *
+ * PRE-REQUISITOS DE SEGURANCA (abuse controls):
+ * - Passo 1 usa POST /v1/auth/register, que fica FECHADO por padrao
+ *   (AUTH_SELF_REGISTRATION_ENABLED, default off -> 403 `self_registration_disabled`).
+ *   So funciona contra uma API com a flag explicitamente `true` (stack dev/test
+ *   sem o servico de identidade https://ailin.id). Com a flag desligada o script
+ *   cai no login e so funciona para um dono que JA exista.
+ * - Passo 2 usa PUT /v1/organizations/:id com `tier`. Alterar o tier exige um
+ *   administrador da PLATAFORMA (admin/owner da organizacao em
+ *   PLATFORM_ORGANIZATION_ID); um admin de tenant recebe 403
+ *   `tier_change_requires_platform_admin`. Na pratica o tier de organizacoes de
+ *   clientes deve ser definido por operador (ver scripts/setup-enterprise-organizations.ts).
+ *
  * O arquivo JSON deve seguir o formato:
  * {
  *   "apiUrl": "https://api.ailin.one",
@@ -104,7 +116,16 @@ async function registerOrLogin(config: OrganizationConfig): Promise<AuthContext>
     }
 
     const error = await safeJson(response);
-    const message = error?.message || error?.error || response.statusText;
+    const message =
+      error?.message ||
+      (typeof error?.error === 'string' ? error.error : error?.error?.message) ||
+      response.statusText;
+    if (error?.error?.code === 'self_registration_disabled') {
+      console.warn(
+        '[AVISO] Auto-registro desabilitado nesta API (AUTH_SELF_REGISTRATION_ENABLED). ' +
+          'Crie a conta em https://ailin.id ou habilite a flag em um ambiente dev/test.'
+      );
+    }
     console.warn(`[AVISO] Registro nÃ£o concluÃ­do (${message}). Tentando login...`);
   } catch (error) {
     console.warn('[AVISO] Falha ao registrar usuÃ¡rio. Tentando login direto.', error);

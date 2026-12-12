@@ -40,7 +40,7 @@ const CONFIG = {
     (process.env.BOOTSTRAP_API_BASE ?? process.env.EVAL_API_BASE_URL)
       ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
       : 'http://localhost:3000/v1/chat/completions',
-  bearerToken: process.env.BOOTSTRAP_BEARER_TOKEN ?? process.env.EVAL_BEARER_TOKEN ?? '',
+  bearerToken: process.env.EVAL_BEARER_TOKEN ?? process.env.BOOTSTRAP_BEARER_TOKEN ?? '',
   sampleSize: parseInt(process.env.CI_BENCHMARK_SAMPLE_SIZE || '4', 10),
   delayBetweenCallsMs: parseInt(process.env.CI_BENCHMARK_DELAY_MS || '2000', 10),
   /** Number of strategies to sample per benchmark run (from the full strategy roster). */

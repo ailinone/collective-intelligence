@@ -11,16 +11,20 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const routesSource = readFileSync(
-  join(__dirname, '..', '..', '..', 'routes', 'chat', 'chat-routes.ts'),
-  'utf8'
-);
+// The route's streaming half answers identity questions; the single-model
+// stream it dispatches to plans afterwards.
+const routesSource = [
+  join(__dirname, '..', '..', '..', 'routes', 'chat', 'chat-streaming-handler.ts'),
+  join(__dirname, '..', 'streaming', 'single-model-stream.ts'),
+]
+  .map((file) => readFileSync(file, 'utf8'))
+  .join('\n');
 const engineSource = readFileSync(join(__dirname, '..', 'orchestration-engine.ts'), 'utf8');
 
 describe('streaming identity policy wiring', () => {
   it('short-circuits the direct-adapter fast path before streaming planning', () => {
     const identityGate = routesSource.indexOf('if (isAilinIdentityQuestion(lastUserTurn)) {');
-    const streamingPlan = routesSource.indexOf('orchestrationEngine.createStreamingPlan(');
+    const streamingPlan = routesSource.indexOf('planner.createStreamingPlan(');
 
     expect(identityGate).toBeGreaterThan(-1);
     expect(streamingPlan).toBeGreaterThan(-1);

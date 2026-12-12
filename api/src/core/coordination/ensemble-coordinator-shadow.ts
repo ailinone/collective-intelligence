@@ -31,12 +31,15 @@ import {
   loadEnsembleClientConfig,
   type EnsembleDecisionResult,
 } from './ensemble-coordinator-client';
-import type {
-  AggregatedEnsembleDecision,
-  EnsembleClientConfig,
-  EnsembleDecisionRequest,
+import {
+  resolveEnsembleConfidenceKind,
+  type AggregatedEnsembleDecision,
+  type EnsembleClientConfig,
+  type EnsembleConfidenceKind,
+  type EnsembleDecisionRequest,
 } from './ensemble-coordinator-types';
 import { recordShadowMetrics } from './ensemble-shadow-metrics';
+import { isCoordinatorTeacherRequest } from './coordinator-teacher-guard';
 
 const log = logger.child({ component: 'ensemble-coordinator-shadow' });
 
@@ -66,6 +69,11 @@ export async function runEnsembleInShadow(
     return null;
   }
 
+  // The coordinator's own teacher call must not start another coordinator call (R0-32).
+  if (isCoordinatorTeacherRequest()) {
+    return null;
+  }
+
   if (!config.shadowMode) {
     // The caller invoked shadow path even though shadow mode is off.
     // We still run the call, but log a warning so misconfiguration
@@ -91,6 +99,7 @@ export async function runEnsembleInShadow(
             scheduler: result.decision.scheduler,
             reason: result.decision.reason,
             confidence: result.decision.confidence,
+            confidenceKind: resolveEnsembleConfidenceKind(result.decision.confidenceKind),
             tiersActivated: result.decision.tiersActivated,
             shortCircuited: result.decision.shortCircuited,
           },
@@ -206,6 +215,12 @@ export interface ShadowEnsembleSnapshot {
   reason?: string;
   /** 0.0..1.0 winner-share confidence (winner_score / total_weight). */
   confidence?: number;
+  /**
+   * What `confidence` is (only meaningful when kind === 'success'). Teacher-proxy
+   * decisions are `self_reported_llm` or `heuristic`, never calibrated; older
+   * snapshots persisted before this field have none, read as `'unknown'`.
+   */
+  confidenceKind?: EnsembleConfidenceKind;
   /** "weighted_bayesian_majority" | "mock_deterministic" | etc. */
   aggregationMethod?: string;
   /** Total votes counted across all activated tiers. */
@@ -240,6 +255,7 @@ export function liftToSnapshot(
       scheduler: result.decision.scheduler,
       reason: result.decision.reason,
       confidence: result.decision.confidence,
+      confidenceKind: resolveEnsembleConfidenceKind(result.decision.confidenceKind),
       aggregationMethod: result.decision.aggregationMethod,
       totalVotes: result.decision.totalVotes,
       tiersActivated: result.decision.tiersActivated,

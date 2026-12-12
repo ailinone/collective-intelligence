@@ -33,13 +33,55 @@ export const DEFAULT_PERMISSIONS: Array<{ name: string; description: string; cat
       description: 'Trigger operational jobs (rotation, sync)',
       category: 'operations',
     },
+    {
+      name: 'decisions:read',
+      description: 'Read decision records and routing decisions',
+      category: 'decisions',
+    },
+    {
+      name: 'decisions:write',
+      description: 'Create and update decision records',
+      category: 'decisions',
+    },
+    {
+      name: 'agents:read',
+      description: 'Read agent definitions and runs',
+      category: 'agents',
+    },
+    {
+      name: 'agents:write',
+      description: 'Create, update and delete agent definitions',
+      category: 'agents',
+    },
+    {
+      name: 'agents:run',
+      description: 'Start and cancel agent runs',
+      category: 'agents',
+    },
+    {
+      name: 'routing_decisions:read',
+      description: 'Read the routing decision audit trail',
+      category: 'decisions',
+    },
+    {
+      name: 'logs:read',
+      description: 'Read request logs and per-request traces',
+      category: 'logs',
+    },
   ];
 
 export const DEFAULT_ROLES: RoleSeed[] = [
   {
     name: 'viewer',
     description: 'Read-only access to organization workspace data',
-    permissions: ['org:read', 'users:read'],
+    permissions: [
+      'org:read',
+      'users:read',
+      'decisions:read',
+      'agents:read',
+      'routing_decisions:read',
+      'logs:read',
+    ],
   },
   {
     name: 'owner',
@@ -67,16 +109,36 @@ export const DEFAULT_ROLES: RoleSeed[] = [
   {
     name: 'developer',
     description: 'Build and operate workflows',
-    permissions: ['org:read', 'users:read', 'models:manage'],
+    permissions: [
+      'org:read',
+      'users:read',
+      'models:manage',
+      'decisions:read',
+      'decisions:write',
+      'agents:read',
+      'agents:write',
+      'agents:run',
+      'routing_decisions:read',
+      'logs:read',
+    ],
   },
   {
     name: 'member',
     description: 'Standard access for daily tasks',
-    permissions: ['org:read', 'users:read'],
+    permissions: ['org:read', 'users:read', 'decisions:read', 'agents:read', 'routing_decisions:read', 'logs:read'],
   },
   {
     name: 'auditor',
     description: 'Read-only access to security and billing data',
-    permissions: ['org:read', 'users:read', 'billing:read', 'audit:read'],
+    permissions: [
+      'org:read',
+      'users:read',
+      'billing:read',
+      'audit:read',
+      'decisions:read',
+      'agents:read',
+      'routing_decisions:read',
+      'logs:read',
+    ],
   },
 ];

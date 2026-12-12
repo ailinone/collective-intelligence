@@ -32,7 +32,7 @@
  * `__tests__/reasoning-effort-activation.test.ts` and
  * `responses/__tests__/responses-streaming.test.ts`.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
 import type { OrchestrationResult } from '@/types';
 
@@ -109,12 +109,18 @@ vi.mock('@/services/billing-usage-tracker', () => ({
   trackChatUsage: vi.fn().mockResolvedValue(undefined),
 }));
 
+// The global vitest config sets mockReset: true, which wipes implementations
+// created inside vi.mock factories before EVERY test — these two mocks must
+// be re-armed in the beforeEach below (the route reads `.allowed` off both
+// results, so a reset mock returning undefined crashes the handler).
+const evaluateOrchestrationGateMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/orchestration-gate', () => ({
-  evaluateOrchestrationGate: vi.fn().mockResolvedValue({ allowed: true }),
+  evaluateOrchestrationGate: evaluateOrchestrationGateMock,
 }));
 
+const gateChatRequestMock = vi.hoisted(() => vi.fn());
 vi.mock('@/services/prepaid-wallet-gate', () => ({
-  gateChatRequest: vi.fn().mockResolvedValue({ allowed: true }),
+  gateChatRequest: gateChatRequestMock,
 }));
 
 vi.mock('@/services/ailin-virtual-model-service', () => ({
@@ -193,6 +199,15 @@ async function buildApp() {
   await registerExtendedThinkingRoutes(app);
   return app;
 }
+
+beforeEach(() => {
+  // Re-arm the admission gates (see the vi.hoisted note above): mockReset
+  // wipes the factory-created implementations before every test.
+  evaluateOrchestrationGateMock.mockReset();
+  evaluateOrchestrationGateMock.mockResolvedValue({ allowed: true });
+  gateChatRequestMock.mockReset();
+  gateChatRequestMock.mockResolvedValue({ allowed: true });
+});
 
 afterEach(() => {
   executeMock.mockReset();

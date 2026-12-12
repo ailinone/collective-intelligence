@@ -40,7 +40,7 @@ import {
 } from '../legacy-capability-uri';
 import { ONTOLOGY_SEED } from '../ontology/seed';
 
-// LOTE AO (2026-09-05): this used to be a HAND-MAINTAINED mirror of the
+// 2026-09-05: this used to be a HAND-MAINTAINED mirror of the
 // `ModelCapability` union, and it had silently drifted — `image_upscale` and
 // `image_denoise` were added to the union on 2026-06-11 and never added
 // here, so the "ontology agreement" guard below could not see that they were

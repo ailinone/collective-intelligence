@@ -9,6 +9,7 @@
 
 import { prisma } from '@/database/client';
 import type { CostMetrics, CostEvent } from '@/types';
+import { CLIENT_EVENT_SOURCE } from '@/services/client-usage-event-policy';
 
 export interface UsageAggregationParams {
   organizationId: string;
@@ -60,7 +61,12 @@ export async function aggregateUsageCosts({
 
   for (const event of events) {
     const metadata = toRecord(event.metadata);
-    const eventCost = toNumber(metadata.total_cost_usd ?? metadata.cost);
+    // Billing reads only server-written events: a client analytics event can
+    // never feed an invoice, whatever type it claims.
+    if (metadata.source === CLIENT_EVENT_SOURCE) {
+      continue;
+    }
+    const eventCost = toCost(metadata.total_cost_usd ?? metadata.cost);
     const eventTokens = normalizeTokens(metadata.total_tokens ?? metadata.tokens);
 
     if (event.userId) {
@@ -91,7 +97,7 @@ export async function aggregateUsageCosts({
       );
       const modelName = String(modelRecord.modelName ?? modelRecord.model ?? modelId);
       const provider = deriveProvider(modelId);
-      const modelCost = toNumber(
+      const modelCost = toCost(
         modelRecord.costUsd ?? modelRecord.cost ?? eventCost / Math.max(models.length, 1)
       );
       const modelTokens = normalizeTokens(
@@ -171,6 +177,12 @@ function toNumber(value: unknown): number {
     }
   }
   return 0;
+}
+
+/** A cost can only add to an invoice: negative or non-finite values count as zero. */
+function toCost(value: unknown): number {
+  const parsed = toNumber(value);
+  return parsed > 0 ? parsed : 0;
 }
 
 function normalizeTokens(value: unknown): number {

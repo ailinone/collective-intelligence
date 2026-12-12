@@ -1,0 +1,2780 @@
+{
+  "version": 1,
+  "limits": {"fileLines":800,"functionLines":150,"complexity":15},
+  "files": {
+    "src/api/middleware/api-key-auth-middleware.ts": 1003,
+    "src/capability/ontology/seed.ts": 976,
+    "src/config/index.ts": 1860,
+    "src/config/load-secrets-into-env.ts": 1948,
+    "src/core/agentic/agentic-workflow-engine.ts": 1898,
+    "src/core/aggregation/response-aggregator.ts": 1524,
+    "src/core/benchmark/benchmark-evaluator.ts": 856,
+    "src/core/benchmark/benchmark-suite.ts": 1251,
+    "src/core/coordination/collective-run-repository.ts": 1408,
+    "src/core/experiment/c3-experiment-configs.ts": 2769,
+    "src/core/experiment/c3-resolvers.ts": 1242,
+    "src/core/experiment/experiment-report.ts": 1265,
+    "src/core/experiment/experiment-runner.ts": 3553,
+    "src/core/experiment/experiment-suite.ts": 2525,
+    "src/core/experiment/experiment-types.ts": 1292,
+    "src/core/experiment/go-no-go-engine.ts": 1052,
+    "src/core/experiment/statistical-analysis.ts": 905,
+    "src/core/learning/auto-learning-system.ts": 1232,
+    "src/core/learning/strategy-bandit.ts": 879,
+    "src/core/memory/semantic-memory-store.ts": 903,
+    "src/core/operability/scripts/run-live-chat-operability-audit.ts": 1000,
+    "src/core/orchestration/base-strategy.ts": 3735,
+    "src/core/orchestration/capability-inference.ts": 1136,
+    "src/core/orchestration/model-selection/model-role-resolver.ts": 950,
+    "src/core/orchestration/observer/observer-service.ts": 1182,
+    "src/core/orchestration/orchestration-engine.ts": 10731,
+    "src/core/orchestration/prompts/jailbreak-input-detector.ts": 1464,
+    "src/core/orchestration/prompts/sota-system-prompts.ts": 976,
+    "src/core/orchestration/strategies/collaborative-strategy.ts": 907,
+    "src/core/orchestration/strategies/consensus-plan-dry-run-service.ts": 1105,
+    "src/core/orchestration/strategies/consensus-strategy.ts": 2006,
+    "src/core/orchestration/strategies/cost-cascade-strategy.ts": 1348,
+    "src/core/orchestration/strategies/debate-strategy.ts": 1225,
+    "src/core/orchestration/strategies/expert-panel-strategy.ts": 1186,
+    "src/core/orchestration/strategies/hierarchical-strategy.ts": 883,
+    "src/core/orchestration/strategies/media-consensus-strategy.ts": 937,
+    "src/core/orchestration/strategies/media-planner-strategy.ts": 1723,
+    "src/core/orchestration/strategies/parallel-strategy.ts": 844,
+    "src/core/orchestration/strategies/quality-multipass-strategy.ts": 895,
+    "src/core/orchestration/strategies/sensitivity-consensus-strategy.ts": 1325,
+    "src/core/orchestration/strategies/single-model-strategy.ts": 1042,
+    "src/core/orchestration/strategies/tri-role-collective-strategy.ts": 1043,
+    "src/core/orchestration/strategies/war-room-strategy.ts": 960,
+    "src/core/orchestration/streaming/single-model-stream.ts": 1508,
+    "src/core/orchestration/triage-service.ts": 2464,
+    "src/core/provider-operability-hub.ts": 1190,
+    "src/core/quality/quality-scorer.ts": 1273,
+    "src/core/resilience/distributed-circuit-breaker.ts": 1014,
+    "src/core/sandbox/container-sandbox.ts": 903,
+    "src/core/selection/dynamic-model-selector.ts": 4475,
+    "src/core/validation/c3/hidden-information-suite.ts": 831,
+    "src/core/validation/quality-validator.ts": 1006,
+    "src/database/seed.ts": 1668,
+    "src/index.ts": 1837,
+    "src/jobs/pricing-integrity-job.ts": 933,
+    "src/jobs/register-scheduled-jobs.ts": 851,
+    "src/jobs/training-data-export-job.ts": 1383,
+    "src/observability/ci-metrics.ts": 2060,
+    "src/providers/ailin/ailin-realtime-client.ts": 1244,
+    "src/providers/anthropic/anthropic-adapter.ts": 1802,
+    "src/providers/aws-bedrock/aws-bedrock-adapter.ts": 924,
+    "src/providers/aws-sagemaker/aws-sagemaker-adapter.ts": 835,
+    "src/providers/base/provider-adapter.ts": 971,
+    "src/providers/byteplus/byteplus-adapter.ts": 2498,
+    "src/providers/catalog/consolidation-matrix.ts": 2726,
+    "src/providers/catalog/providers.catalog.ts": 6073,
+    "src/providers/google/google-adapter.ts": 2634,
+    "src/providers/openai-compatible-hub/openai-compatible-hub-adapter.ts": 2811,
+    "src/providers/openai/openai-adapter.ts": 4116,
+    "src/providers/openai/realtime-client.ts": 889,
+    "src/providers/openrouter/openrouter-adapter.ts": 1921,
+    "src/providers/provider-registry.ts": 891,
+    "src/providers/replicate/replicate-adapter.ts": 1088,
+    "src/providers/vertex-ai/vertex-ai-adapter.ts": 1146,
+    "src/routes/admin/benchmark-admin-routes.ts": 1221,
+    "src/routes/agents/agents-routes.ts": 806,
+    "src/routes/assistants/assistants-routes.ts": 1581,
+    "src/routes/audio/audio-routes.ts": 1280,
+    "src/routes/auth/auth-routes-clean.ts": 1097,
+    "src/routes/batches/batches-routes.ts": 878,
+    "src/routes/capabilities/capabilities-routes.ts": 2767,
+    "src/routes/chat/chat-routes.ts": 2425,
+    "src/routes/chat/chat-streaming-handler.ts": 838,
+    "src/routes/context-caching/context-caching-routes.ts": 981,
+    "src/routes/enterprise/billing-routes.ts": 970,
+    "src/routes/extended-thinking/extended-thinking-routes.ts": 1654,
+    "src/routes/files/files-routes.ts": 1017,
+    "src/routes/fine-tuning/fine-tuning-routes.ts": 1317,
+    "src/routes/google-maps/google-maps-routes.ts": 883,
+    "src/routes/images/images-routes.ts": 1498,
+    "src/routes/models/models-routes.ts": 1182,
+    "src/routes/realtime/realtime-routes.ts": 1107,
+    "src/routes/responses/responses-routes.ts": 2236,
+    "src/routes/threads/threads-routes.ts": 2938,
+    "src/routes/tools/tools-routes.ts": 4850,
+    "src/routes/user/user-management-routes.ts": 1443,
+    "src/routes/vector-stores/vector-stores-routes.ts": 1588,
+    "src/server.ts": 865,
+    "src/services/advanced-tool-execution-service.ts": 3510,
+    "src/services/api-key-rotation.ts": 922,
+    "src/services/audio-orchestration-service.ts": 1424,
+    "src/services/auth-service.ts": 2340,
+    "src/services/billing-service.ts": 1212,
+    "src/services/central-model-discovery-service.ts": 4721,
+    "src/services/chat-request-processor.ts": 3238,
+    "src/services/code-analysis-service.ts": 1095,
+    "src/services/file-generation-service.ts": 1248,
+    "src/services/fine-tuning-service.ts": 1360,
+    "src/services/images-orchestration-service.ts": 1116,
+    "src/services/media/ffmpeg-media-toolkit.ts": 1008,
+    "src/services/model-capability-inference.ts": 804,
+    "src/services/model-catalog-service.ts": 1271,
+    "src/services/model-fetchers/openai-compatible-hub-model-fetcher.ts": 901,
+    "src/services/model-fetchers/vertex-ai-model-fetcher.ts": 855,
+    "src/services/model-repository.ts": 1263,
+    "src/services/model-validation-service.ts": 1045,
+    "src/services/paid-route-admission.ts": 882,
+    "src/services/prepaid-wallet-gate.ts": 1177,
+    "src/services/threads-service.ts": 1567,
+    "src/services/tool-execution-service.ts": 2467,
+    "src/services/vector-stores-service.ts": 1002,
+    "src/services/video-orchestration-service.ts": 1052,
+    "src/types/index.ts": 3347,
+    "src/utils/metrics.ts": 962
+  },
+  "functions": {
+    "src/api/middleware/api-key-auth-middleware.ts": {
+      "apiKeyAuthMiddleware": [231, 16],
+      "resolveApiKeyContext": [165, 22]
+    },
+    "src/api/middleware/authenticate-decorator.ts": {
+      "createAuthenticateDecorator > authenticate": [0, 18]
+    },
+    "src/api/middleware/internal-service-auth-middleware.ts": {
+      "requireServiceAuth > serviceAuthPreHandler": [0, 18]
+    },
+    "src/api/middleware/request-context.ts": {
+      "normalizeErrorPayload": [0, 20]
+    },
+    "src/api/middleware/token-bucket-rate-limit.ts": {
+      "tokenBucketRateLimitMiddleware": [193, 0]
+    },
+    "src/application/handlers/login-with-code.handler.ts": {
+      "LoginWithCodeHandler.execute": [0, 19]
+    },
+    "src/application/handlers/update-organization.handler.ts": {
+      "UpdateOrganizationHandler.execute": [0, 18]
+    },
+    "src/broadcast/api/routes/broadcast-admin.routes.ts": {
+      "broadcastAdminRoutes": [285, 0]
+    },
+    "src/broadcast/api/routes/broadcast-destinations.routes.ts": {
+      "broadcastDestinationsRoutes": [217, 0]
+    },
+    "src/broadcast/application/delivery-executor.ts": {
+      "BroadcastDeliveryExecutor.deliverOne": [165, 17],
+      "BroadcastDeliveryExecutor.recordOutcome": [0, 21]
+    },
+    "src/broadcast/application/destination-manager.ts": {
+      "DestinationManager.update": [0, 18]
+    },
+    "src/broadcast/application/envelope-builder.ts": {
+      "buildChatTraceEnvelope": [0, 30]
+    },
+    "src/broadcast/infrastructure/destinations/safe-http.ts": {
+      "isForbiddenIp": [0, 58]
+    },
+    "src/broadcast/infrastructure/destinations/webhook-adapter.ts": {
+      "parseConfig": [0, 17]
+    },
+    "src/broadcast/infrastructure/encryption/kek-provider.ts": {
+      "parseKekConfigFromEnv": [0, 16]
+    },
+    "src/capability/assertions/structural-derivation.ts": {
+      "deriveStructuralSignals": [0, 16]
+    },
+    "src/capability/assertions/writer.ts": {
+      "writeAssertions": [156, 22]
+    },
+    "src/capability/reader.ts": {
+      "getEffectiveCapabilities": [0, 20],
+      "getEffectiveCapabilitiesWithConfidence": [0, 19],
+      "hasCapability": [0, 17]
+    },
+    "src/client/adapters/openai-adapter.ts": {
+      "(object).streamText": [0, 26]
+    },
+    "src/config/index.ts": {
+      "parseSecretsProviders": [0, 23],
+      "validateConfig": [436, 116]
+    },
+    "src/config/load-secrets-into-env.ts": {
+      "loadSecretsIntoEnv": [500, 81]
+    },
+    "src/config/providers/gcp-provider.ts": {
+      "GcpSecretsProvider.applyGoogleProxyBypass": [0, 19],
+      "GcpSecretsProvider.initialize": [153, 36]
+    },
+    "src/config/request-limits.ts": {
+      "checkAnswerCheck": [0, 16],
+      "checkRequestLimits": [0, 23]
+    },
+    "src/config/secrets-loader.ts": {
+      "loadAllApplicationSecrets": [0, 22]
+    },
+    "src/config/security-config.ts": {
+      "validateSecurityConfig": [0, 17]
+    },
+    "src/core/agentic/agentic-workflow-engine.ts": {
+      "AgenticWorkflowEngine.execute": [151, 0],
+      "AgenticWorkflowEngine.executeLLMStep": [0, 17],
+      "tokenizeCondition": [0, 40],
+      "validateWorkflowLimits > walk": [0, 17]
+    },
+    "src/core/aggregation/response-aggregator.ts": {
+      "ResponseAggregator.llmSynthesizeResponse": [172, 21],
+      "computeQuorumToolCall": [0, 17]
+    },
+    "src/core/arbitration/arbitration-system.ts": {
+      "ArbitrationSystem.parseArbiterResponse": [0, 17]
+    },
+    "src/core/benchmark/benchmark-evaluator.ts": {
+      "BenchmarkEvaluator.evaluateLLMJudge": [0, 16],
+      "BenchmarkEvaluator.executeRun": [0, 18],
+      "BenchmarkEvaluator.executeTask": [0, 21]
+    },
+    "src/core/cache/semantic-cache.ts": {
+      "computeSemanticCacheKey": [0, 19]
+    },
+    "src/core/capabilities/capability-registry.ts": {
+      "defaultExecutionPath": [0, 18]
+    },
+    "src/core/contribution/contribution-aware-candidate-scorer.ts": {
+      "scoreContributionAwareCandidate": [0, 32]
+    },
+    "src/core/contribution/historical-contribution-scorer.ts": {
+      "pickRole": [0, 16]
+    },
+    "src/core/contribution/pair-contribution-profile.ts": {
+      "buildPairContributionProfile": [0, 22]
+    },
+    "src/core/coordination/collective-feature-flags.ts": {
+      "mergeOrgSettingsIntoConfig": [0, 18],
+      "parseOrganizationCollectiveSettings": [0, 24]
+    },
+    "src/core/coordination/collective-synthesis-aggregator.ts": {
+      "parseSynthesisResponse": [0, 18]
+    },
+    "src/core/coordination/collective-topology.ts": {
+      "createSmallWorldTopology": [0, 16]
+    },
+    "src/core/coordination/convergence-evaluator.ts": {
+      "detectHerding": [0, 21]
+    },
+    "src/core/coordination/sensitivity-aggregator.ts": {
+      "evaluateStopConditions": [0, 17]
+    },
+    "src/core/coordination/signal-validator.ts": {
+      "validateCoordinationSignal": [0, 29],
+      "validateSensitivity": [0, 25]
+    },
+    "src/core/evaluation/drift-detection.ts": {
+      "detectDrift": [153, 0]
+    },
+    "src/core/evaluation/learning-validation.ts": {
+      "validateLearning": [151, 25]
+    },
+    "src/core/experiment/c3-budget-authorization-gate-contract.ts": {
+      "evaluateC3BudgetAuthorization": [0, 39],
+      "isC3BudgetExecutionLocked": [0, 19]
+    },
+    "src/core/experiment/c3-dryrun-controlled-runtime-smoke-contract.ts": {
+      "isC3ControlledSmokeExecutionLocked": [0, 17]
+    },
+    "src/core/experiment/c3-dryrun-parity-gate-contract.ts": {
+      "compareC3ParitySnapshots": [0, 24],
+      "isC3ParityExecutionLocked": [0, 17]
+    },
+    "src/core/experiment/c3-dryrun-runtime-gate-contract.ts": {
+      "evaluateC3RuntimeGate": [0, 32],
+      "isC3RuntimeExecutionLocked": [0, 16]
+    },
+    "src/core/experiment/c3-experiment-configs.ts": {
+      "resolveFrontierModels": [201, 18],
+      "resolveTopTierModels": [172, 33]
+    },
+    "src/core/experiment/c3-resolvers.ts": {
+      "doResolveBudget": [262, 44],
+      "doResolveTopTier": [451, 67]
+    },
+    "src/core/experiment/experiment-report.ts": {
+      "buildDecisionMemo": [0, 19]
+    },
+    "src/core/experiment/experiment-runner.ts": {
+      "classifyFailureMode": [0, 26],
+      "executeSingleRun": [550, 123],
+      "getExperimentResults > (callback rows.map())": [0, 17],
+      "judgeResponse": [238, 30],
+      "persistExecution": [279, 57],
+      "runExperimentLoop": [521, 25],
+      "runExperimentLoop > runQueueWorkers": [315, 0],
+      "runExperimentLoop > runQueueWorkers > runWorker": [291, 58],
+      "scoreResponse": [209, 28],
+      "startExperiment": [270, 37]
+    },
+    "src/core/experiment/go-no-go-engine.ts": {
+      "answerMandatoryQuestions": [0, 33],
+      "evaluateLowCost": [0, 24]
+    },
+    "src/core/experiment/go-no-go-profile-significance.ts": {
+      "annotateDecisionsWithProfileSignificance": [0, 18]
+    },
+    "src/core/experiment/judge-calibration.ts": {
+      "buildReport": [0, 20]
+    },
+    "src/core/experiment/model-freshness.ts": {
+      "parseGenericVersion": [153, 34]
+    },
+    "src/core/experiment/native-baseline/native-baseline-client.ts": {
+      "createNativeBaselineClient > (object).call": [0, 22],
+      "parseBody": [0, 34],
+      "prepare": [0, 23]
+    },
+    "src/core/experiment/policy/experiment-integrity-guard.ts": {
+      "DefaultExperimentIntegrityGuard.validateAttempt": [151, 27]
+    },
+    "src/core/experiment/policy/experiment-policy-engine.ts": {
+      "DefaultExperimentPolicyEngine.isCandidateAllowed": [0, 20],
+      "DefaultExperimentPolicyEngine.isFallbackAllowed": [0, 16],
+      "computeSubstitutionLevel": [0, 20]
+    },
+    "src/core/experiment/policy/experiment-readiness-validator.ts": {
+      "decideExperimentReadiness": [0, 22],
+      "decidePerArm": [203, 24]
+    },
+    "src/core/experiment/policy/model-classification.ts": {
+      "inferCapabilityTier": [0, 16]
+    },
+    "src/core/experiment/policy/policy-arm-resolver.ts": {
+      "resolveExperimentArm": [0, 17]
+    },
+    "src/core/experiment/policy/smart-canary.ts": {
+      "extractResolvedProvider": [0, 22]
+    },
+    "src/core/experiment/public-suite-arms.ts": {
+      "createGatewayArm > (object).run": [0, 20]
+    },
+    "src/core/experiment/strategy-scenario-matrix.ts": {
+      "generateStrategyScenarioMatrix": [174, 19]
+    },
+    "src/core/experiment/tool-calling-grader.ts": {
+      "matchToolCall": [0, 16]
+    },
+    "src/core/feedback/execution-feedback-collector.ts": {
+      "ExecutionFeedbackCollector.record": [0, 25]
+    },
+    "src/core/feedback/realtime-feedback-loop.ts": {
+      "RealtimeFeedbackLoop.executeWithFeedback": [316, 37]
+    },
+    "src/core/learning/auto-learning-system.ts": {
+      "AutoLearningSystem.cleanup": [255, 25],
+      "AutoLearningSystem.getStatistics": [0, 24],
+      "AutoLearningSystem.updateModelBuckets": [0, 18]
+    },
+    "src/core/learning/error-learning-system.ts": {
+      "ErrorLearningSystem.computeProviderHealthScores > (callback rows.map())": [0, 16]
+    },
+    "src/core/learning/triage-calibrator.ts": {
+      "TriageCalibrator.detectMisclassifications": [0, 26]
+    },
+    "src/core/mcp/mcp-client-service.ts": {
+      "McpClientServiceImpl.loadConfig": [0, 23]
+    },
+    "src/core/memory/memory-context-service.ts": {
+      "MemoryContextService.buildContext": [0, 16]
+    },
+    "src/core/operability/adapter-probe-callbacks.ts": {
+      "parseBalanceBody": [0, 18]
+    },
+    "src/core/operability/apply-g2-reclassification.ts": {
+      "mapWordyToShortBucket": [0, 16],
+      "reclassifyOne": [153, 26]
+    },
+    "src/core/operability/candidate-trace.ts": {
+      "queryTraces": [0, 18]
+    },
+    "src/core/operability/detect-cross-provider-catalog-leakage.ts": {
+      "detectModelLeakage": [0, 22]
+    },
+    "src/core/operability/discovery-service.ts": {
+      "ProviderDiscoveryService.probeProvider": [270, 34]
+    },
+    "src/core/operability/error-classification.ts": {
+      "classifyProviderError": [292, 37]
+    },
+    "src/core/operability/live-chat-inventory-planner.ts": {
+      "buildInventoryPlan": [158, 38],
+      "pickTopForProvider": [0, 21]
+    },
+    "src/core/operability/live-chat-operability-planner-filter.ts": {
+      "filterCandidatesByLiveOperability": [0, 16]
+    },
+    "src/core/operability/live-chat-operability-state.ts": {
+      "LiveChatOperabilityStore.record": [0, 25]
+    },
+    "src/core/operability/operability-filter.ts": {
+      "filterModelsByProviderOperability": [0, 32],
+      "filterModelsByProviderOperabilitySync": [0, 28]
+    },
+    "src/core/operability/operational-candidate-pool.ts": {
+      "OperationalCandidatePool.query": [0, 19]
+    },
+    "src/core/operability/provider-canonical-model-resolver.ts": {
+      "resolveCanonicalProbeModel": [0, 18]
+    },
+    "src/core/operability/provider-credit-audit-service.ts": {
+      "ProviderCreditAuditService.run": [225, 52]
+    },
+    "src/core/operability/provider-failure-classification.ts": {
+      "classifyProviderFailure": [0, 31]
+    },
+    "src/core/operability/provider-health-registry.ts": {
+      "ProviderHealthRegistry.applyRemoteDelta": [0, 29],
+      "ProviderHealthRegistry.recordExecution": [0, 39],
+      "ProviderHealthRegistry.recordProbe": [0, 19]
+    },
+    "src/core/operability/provider-probe-registry.ts": {
+      "reconcileProviderState": [0, 16]
+    },
+    "src/core/operability/provider-readiness-classifier.ts": {
+      "looksLikeAliasMismatch": [0, 19]
+    },
+    "src/core/operability/quarantine-revalidation-worker.ts": {
+      "runQuarantineRevalidationOnce": [0, 17]
+    },
+    "src/core/operability/reconciled-operability-snapshot.ts": {
+      "buildReconciledSnapshot": [0, 20]
+    },
+    "src/core/operability/scripts/run-g2-reclassification-report.ts": {
+      "main": [0, 16]
+    },
+    "src/core/operability/scripts/run-g3-offline-reclassify.ts": {
+      "main": [152, 27]
+    },
+    "src/core/operability/scripts/run-live-chat-operability-audit.ts": {
+      "extractRoutesFromDryRunJson": [0, 46],
+      "main": [246, 30],
+      "parseArgs": [0, 47]
+    },
+    "src/core/operability/scripts/run-live-chat-operability-inventory.ts": {
+      "parseArgs": [0, 24]
+    },
+    "src/core/operability/scripts/run-provider-adapter-readiness-audit.ts": {
+      "auditOne": [0, 23],
+      "parseArgs": [0, 20]
+    },
+    "src/core/operability/scripts/run-provider-canonical-model-reprobe.ts": {
+      "parseArgs": [0, 24],
+      "reprobeOne": [0, 22]
+    },
+    "src/core/operability/scripts/run-provider-credential-validation-audit.ts": {
+      "finalBucketFromStages": [0, 16],
+      "main": [0, 18],
+      "parseArgs": [0, 24]
+    },
+    "src/core/operability/scripts/run-provider-discovery-alias-learning.ts": {
+      "parseArgs": [0, 23]
+    },
+    "src/core/operability/scripts/run-role-eligibility-audit.ts": {
+      "main": [189, 21],
+      "parseArgs": [0, 27],
+      "probeCapabilities": [0, 25]
+    },
+    "src/core/orchestration/artifact-delivery.ts": {
+      "sniffMediaFileExtension": [0, 45]
+    },
+    "src/core/orchestration/base-strategy.ts": {
+      "BaseStrategy.executeModel": [975, 0],
+      "BaseStrategy.executeModel > (callback tracer.startActiveSpan())": [952, 118],
+      "BaseStrategy.executeModelWithReasoning": [0, 20],
+      "BaseStrategy.executeModelWithTools": [325, 31],
+      "BaseStrategy.executeModelWithTools > (callback toolCalls.every())": [0, 18],
+      "BaseStrategy.executeModelWithTools > (callback toolCalls.map())": [0, 22],
+      "BaseStrategy.getEligibleModelsFallback > (callback context.models.filter())": [0, 19],
+      "BaseStrategy.selfCritiqueLoop": [0, 32],
+      "BaseStrategy.streamSynthesisWithFallback": [287, 45]
+    },
+    "src/core/orchestration/build-route-candidates.ts": {
+      "buildRouteCandidatesForModel": [229, 30],
+      "compareRoutes": [0, 19]
+    },
+    "src/core/orchestration/capability-inference.ts": {
+      "estimateComplexity": [0, 16],
+      "inferCapabilities": [260, 72]
+    },
+    "src/core/orchestration/capability-invoker.ts": {
+      "createCapabilityInvoker": [275, 0]
+    },
+    "src/core/orchestration/champion-challenger.ts": {
+      "evaluateChallenger": [0, 17]
+    },
+    "src/core/orchestration/dry-run/strategy-plan-only-adapter.ts": {
+      "buildPlanOnlyResult": [201, 46]
+    },
+    "src/core/orchestration/execute-with-fallback.ts": {
+      "classifyFallbackError": [0, 31],
+      "executeWithFallback": [231, 27]
+    },
+    "src/core/orchestration/execution-system-prompt.ts": {
+      "resolveTaskContext": [0, 16]
+    },
+    "src/core/orchestration/failures/provider-error-classifier.ts": {
+      "classifyProviderError": [187, 21]
+    },
+    "src/core/orchestration/lookup-serving-providers.ts": {
+      "lookupServingProvidersFromCatalog": [0, 22]
+    },
+    "src/core/orchestration/model-routing/provider-api-model-id-resolver.ts": {
+      "resolveApiModelId": [221, 21]
+    },
+    "src/core/orchestration/model-routing/provider-discovery-alias-learner.ts": {
+      "scoreRow": [0, 18]
+    },
+    "src/core/orchestration/model-selection/effective-context-metadata.ts": {
+      "matchSpecificity": [0, 22],
+      "resolveEffectiveContextMetadata": [0, 18]
+    },
+    "src/core/orchestration/model-selection/external-benchmarks/artificial-analysis-client.ts": {
+      "fetchArtificialAnalysisLlmModels": [0, 16]
+    },
+    "src/core/orchestration/model-selection/external-benchmarks/artificial-analysis-matcher.ts": {
+      "matchArtificialAnalysisModel": [0, 18]
+    },
+    "src/core/orchestration/model-selection/external-benchmarks/artificial-analysis-normalizer.ts": {
+      "normalizeArtificialAnalysisModel": [0, 17]
+    },
+    "src/core/orchestration/model-selection/external-benchmarks/c3-eligibility-policy.ts": {
+      "evaluateC3Eligibility": [0, 17]
+    },
+    "src/core/orchestration/model-selection/external-benchmarks/model-variant-evidence.ts": {
+      "assessVariantEvidence": [0, 26]
+    },
+    "src/core/orchestration/model-selection/live-ready-candidate-injection.ts": {
+      "injectLiveReadyCandidatesIntoRolePool": [0, 22]
+    },
+    "src/core/orchestration/model-selection/model-role-resolver.ts": {
+      "ModelRoleResolver.resolve": [358, 56],
+      "buildSynthesizerSelectionSummary": [0, 18],
+      "rankPoolForSynthesizer > (callback pool.map())": [0, 19]
+    },
+    "src/core/orchestration/model-selection/quality-snapshot-matcher.ts": {
+      "matchQualitySnapshotEntry": [0, 23]
+    },
+    "src/core/orchestration/model-selection/role-specific-candidate-pool-builder.ts": {
+      "buildConsensusRoleSpecificCandidatePools": [203, 0]
+    },
+    "src/core/orchestration/model-selection/structured-output-capability.ts": {
+      "detectStructuredOutputSupport": [0, 20],
+      "matchMetadataKeys": [0, 17]
+    },
+    "src/core/orchestration/observer/observer-service.ts": {
+      "ObserverService.consumeSSEStream": [0, 19],
+      "ObserverService.generateNarration": [0, 20],
+      "doResolveObserverBackend": [0, 20],
+      "toPublicNarration": [0, 20]
+    },
+    "src/core/orchestration/orchestration-engine.ts": {
+      "OrchestrationEngine.applyLearningUpdates": [0, 17],
+      "OrchestrationEngine.applyPreferredModels": [0, 19],
+      "OrchestrationEngine.applyRecommendedTools": [0, 27],
+      "OrchestrationEngine.buildContext": [759, 97],
+      "OrchestrationEngine.createStreamingPlan": [0, 22],
+      "OrchestrationEngine.detectModality": [0, 16],
+      "OrchestrationEngine.execute": [1916, 21],
+      "OrchestrationEngine.execute > (callback tracer.startActiveSpan('orchestration.execute'))": [1736, 232],
+      "OrchestrationEngine.execute > (callback tracer.startActiveSpan('orchestration.execute')) > __finalize": [349, 84],
+      "OrchestrationEngine.executeCompositeMediaPlan": [154, 0],
+      "OrchestrationEngine.executeMediaGenerationStage": [225, 19],
+      "OrchestrationEngine.executeMultiStagePlan": [375, 60],
+      "OrchestrationEngine.executeStream": [874, 95],
+      "OrchestrationEngine.finalizeLearningTail": [427, 71],
+      "OrchestrationEngine.injectProviderRegistry": [165, 0],
+      "OrchestrationEngine.injectProviderRegistry > strategyWithAdapter.getAdapterForModel": [0, 24],
+      "OrchestrationEngine.isChatGenerationCapableModel": [0, 33],
+      "OrchestrationEngine.maybeRouteToMediaPlannerSafetyNet": [0, 17],
+      "OrchestrationEngine.recoverEmptyFinalResponse": [260, 36],
+      "OrchestrationEngine.runStrategyTool": [244, 24],
+      "OrchestrationEngine.selectStrategy": [0, 17],
+      "OrchestrationEngine.selectStrategyCore": [372, 61],
+      "constructor": [158, 0]
+    },
+    "src/core/orchestration/prompts/identity-leak-guard-response.ts": {
+      "guardMessage": [0, 16]
+    },
+    "src/core/orchestration/prompts/jailbreak-input-detector.ts": {
+      "hasDualResponseFormat": [0, 17],
+      "hasInstructionsReceivedCue": [0, 22],
+      "hasPersonaOverride": [0, 17],
+      "hasVoidingCue": [0, 23],
+      "scanExtractionTarget": [0, 23],
+      "scanOverrideTarget": [0, 29]
+    },
+    "src/core/orchestration/quality-benchmark/benchlm-snapshot-adapter.ts": {
+      "benchLmRowToCalibrationEntry": [0, 19],
+      "buildBenchLmQualitySnapshot": [0, 20],
+      "matchBenchLmRowToCatalogModel": [0, 21]
+    },
+    "src/core/orchestration/quality-benchmark/lmarena-snapshot-adapter.ts": {
+      "buildLmArenaQualitySnapshot": [0, 18],
+      "lmArenaRowsToCalibrationEntry": [0, 29],
+      "matchLmArenaRowToCatalogModel": [0, 20]
+    },
+    "src/core/orchestration/quality-benchmark/merge-quality-snapshots.ts": {
+      "mergeEntriesForCanonical": [0, 25]
+    },
+    "src/core/orchestration/quality-benchmark/model-quality-evaluator.ts": {
+      "evaluateCodeUnitTest": [0, 16],
+      "evaluateJsonSchema": [0, 20]
+    },
+    "src/core/orchestration/quality-benchmark/run-model-quality-benchmark.ts": {
+      "buildSnapshotFromAttempts": [0, 17],
+      "callChatCompletion": [0, 19],
+      "main": [260, 30]
+    },
+    "src/core/orchestration/request-pool-cache-key.ts": {
+      "requestPoolCacheFingerprint": [0, 16]
+    },
+    "src/core/orchestration/retry-candidate-ranking.ts": {
+      "rankRetryCandidates > (callback candidates.sort())": [0, 21]
+    },
+    "src/core/orchestration/role-selection/model-quality-calibration.ts": {
+      "validateEntry": [0, 49]
+    },
+    "src/core/orchestration/route-cascade-runtime-adapter.ts": {
+      "runRoleViaRouteCascade": [151, 0]
+    },
+    "src/core/orchestration/run-registry.ts": {
+      "RunRegistry.transitionTask": [0, 20]
+    },
+    "src/core/orchestration/strategies/adaptive-strategy.ts": {
+      "AdaptiveStrategy.execute": [200, 25],
+      "AdaptiveStrategy.selectHeuristicStrategy": [0, 16]
+    },
+    "src/core/orchestration/strategies/blind-debate-strategy.ts": {
+      "BlindDebateStrategy.executeCore": [232, 22],
+      "BlindDebateStrategy.executeStream": [214, 25]
+    },
+    "src/core/orchestration/strategies/clarification-first-strategy.ts": {
+      "ClarificationFirstStrategy.analyzeAmbiguity": [0, 17],
+      "ClarificationFirstStrategy.executeClarificationQuestions": [167, 0]
+    },
+    "src/core/orchestration/strategies/collaborative-strategy.ts": {
+      "CollaborativeStrategy.execute": [280, 26],
+      "CollaborativeStrategy.executeStream": [0, 18],
+      "CollaborativeStrategy.selectModels": [163, 31]
+    },
+    "src/core/orchestration/strategies/competitive-strategy.ts": {
+      "CompetitiveStrategy.execute": [198, 18],
+      "CompetitiveStrategy.selectCompetitorsAndArbiter": [0, 19]
+    },
+    "src/core/orchestration/strategies/compositor-strategy.ts": {
+      "CompositorStrategy.executeCore": [180, 24],
+      "CompositorStrategy.runStage": [0, 20]
+    },
+    "src/core/orchestration/strategies/consensus-execution-planner.ts": {
+      "ConsensusExecutionPlanner.plan": [408, 57],
+      "ConsensusExecutionPlanner.plan > buildStats": [0, 16]
+    },
+    "src/core/orchestration/strategies/consensus-plan-dry-run-service.ts": {
+      "ConsensusPlanDryRunService.plan": [920, 77]
+    },
+    "src/core/orchestration/strategies/consensus-plan-fingerprint.ts": {
+      "diffPlanFingerprints": [0, 33]
+    },
+    "src/core/orchestration/strategies/consensus-strategy.ts": {
+      "ConsensusStrategy.detectPreSynthesisShortCircuit": [0, 17],
+      "ConsensusStrategy.execute": [916, 91],
+      "ConsensusStrategy.executeQuorumToolCall": [0, 18],
+      "buildPlanParityArtifact": [0, 27],
+      "classifyParticipantFailure": [0, 26]
+    },
+    "src/core/orchestration/strategies/cost-cascade-strategy.ts": {
+      "CostCascadeStrategy.buildCascadeCandidatesUncached": [352, 21],
+      "CostCascadeStrategy.execute": [181, 17],
+      "CostCascadeStrategy.executeStream": [180, 28],
+      "CostCascadeStrategy.streamedResultForMemory": [0, 21]
+    },
+    "src/core/orchestration/strategies/critique-repair-strategy.ts": {
+      "CritiqueRepairStrategy.execute": [468, 55]
+    },
+    "src/core/orchestration/strategies/debate-strategy.ts": {
+      "DebateStrategy.buildDebatePlan": [0, 19],
+      "DebateStrategy.executeCore": [433, 35]
+    },
+    "src/core/orchestration/strategies/devil-advocate-consensus-strategy.ts": {
+      "DevilAdvocateConsensusStrategy.executeCore": [283, 25],
+      "DevilAdvocateConsensusStrategy.executeStream": [256, 28]
+    },
+    "src/core/orchestration/strategies/diversity-ensemble-strategy.ts": {
+      "DiversityEnsembleStrategy.executeCore": [180, 17],
+      "DiversityEnsembleStrategy.executeStream": [0, 17]
+    },
+    "src/core/orchestration/strategies/document-review-strategy.ts": {
+      "parseSynthesisReport": [0, 24]
+    },
+    "src/core/orchestration/strategies/double-diamond-strategy.ts": {
+      "DoubleDiamondStrategy.executeCore": [271, 26],
+      "DoubleDiamondStrategy.executeStream": [191, 19]
+    },
+    "src/core/orchestration/strategies/evaluation/composite-evaluator.ts": {
+      "CompositeEvaluator.evaluate": [0, 29]
+    },
+    "src/core/orchestration/strategies/evaluation/document-judge-evaluator.ts": {
+      "DocumentJudgeEvaluator.evaluate": [0, 16]
+    },
+    "src/core/orchestration/strategies/evaluation/heuristic-test-only-evaluator.ts": {
+      "HeuristicTestOnlyEvaluator.evaluate": [0, 18]
+    },
+    "src/core/orchestration/strategies/evaluation/llm-judge-evaluator.ts": {
+      "LLMJudgeEvaluator.evaluate": [0, 16],
+      "LLMJudgeEvaluator.resolveJudge": [0, 16]
+    },
+    "src/core/orchestration/strategies/evaluation/media-judge-evaluator.ts": {
+      "MediaJudgeEvaluator.evaluateImageEdit": [0, 21],
+      "MediaJudgeEvaluator.evaluateVisualMedia": [0, 18]
+    },
+    "src/core/orchestration/strategies/evaluation/provider-llm-judge-client.ts": {
+      "ProviderLLMJudgeClient.judge": [0, 17]
+    },
+    "src/core/orchestration/strategies/evaluation/task-specific-evaluator.ts": {
+      "matchesMinimalSchema": [0, 24]
+    },
+    "src/core/orchestration/strategies/expert-panel-strategy.ts": {
+      "ExpertPanelStrategy.consultExperts": [181, 19],
+      "ExpertPanelStrategy.consultExperts > (callback expertModels.map())": [0, 24],
+      "ExpertPanelStrategy.execute": [367, 31],
+      "ExpertPanelStrategy.execute > (callback expertConsultations.map())": [0, 17]
+    },
+    "src/core/orchestration/strategies/family-persist.ts": {
+      "executionToFamilySignal": [0, 16]
+    },
+    "src/core/orchestration/strategies/file-deterministic-gate.ts": {
+      "runFileDeterministicGate": [0, 16]
+    },
+    "src/core/orchestration/strategies/hierarchical-strategy.ts": {
+      "HierarchicalStrategy.planAndDelegate": [465, 50],
+      "HierarchicalStrategy.planAndDelegate > (callback ready.map())": [0, 16]
+    },
+    "src/core/orchestration/strategies/hybrid-strategy.ts": {
+      "HybridStrategy.execute": [196, 16]
+    },
+    "src/core/orchestration/strategies/massive-parallel-strategy.ts": {
+      "MassiveParallelStrategy.execute": [157, 0],
+      "MassiveParallelStrategy.executeAllModelsWithEarlyExit > runOne": [0, 20]
+    },
+    "src/core/orchestration/strategies/media-consensus-strategy.ts": {
+      "MediaConsensusStrategy.execute": [0, 22]
+    },
+    "src/core/orchestration/strategies/media-deterministic-gate.ts": {
+      "evaluateConstraints": [0, 19],
+      "extensionForArtifact": [0, 16],
+      "runDeterministicMediaGate": [0, 18]
+    },
+    "src/core/orchestration/strategies/media-planner-strategy.ts": {
+      "MediaPlannerStrategy.execute": [495, 0],
+      "MediaPlannerStrategy.execute > (callback runInsideMediaPlanner())": [493, 92],
+      "MediaPlannerStrategy.runImageEdit": [0, 16],
+      "MediaPlannerStrategy.runNativeCollapse": [0, 19],
+      "summarizeTurnForTranscript": [0, 18]
+    },
+    "src/core/orchestration/strategies/multi-hop-qa-strategy.ts": {
+      "MultiHopQAStrategy.decomposeAndAnswer": [304, 27]
+    },
+    "src/core/orchestration/strategies/parallel-strategy.ts": {
+      "ParallelStrategy.execute": [208, 0],
+      "ParallelStrategy.scoreModelForParallel": [0, 22],
+      "ParallelStrategy.selectModels": [249, 38]
+    },
+    "src/core/orchestration/strategies/persona-exploration-strategy.ts": {
+      "PersonaExplorationStrategy.gatherPersonaPerspectives": [197, 0]
+    },
+    "src/core/orchestration/strategies/quality-multipass-strategy.ts": {
+      "QualityMultiPassStrategy.execute": [249, 35],
+      "QualityMultiPassStrategy.executeStream": [151, 20]
+    },
+    "src/core/orchestration/strategies/research-synthesize-strategy.ts": {
+      "ResearchSynthesizeStrategy.executeCore": [215, 20],
+      "ResearchSynthesizeStrategy.executeStream": [161, 20]
+    },
+    "src/core/orchestration/strategies/round-budget-guard.ts": {
+      "assessRoundBudget": [0, 17]
+    },
+    "src/core/orchestration/strategies/sensitivity-consensus-strategy.ts": {
+      "SensitivityConsensusStrategy.collectSignals > (callback models.map()) #2": [0, 17],
+      "SensitivityConsensusStrategy.composeFinalAnswer": [0, 16],
+      "SensitivityConsensusStrategy.execute": [192, 0],
+      "SensitivityConsensusStrategy.runCoordinationLoop": [327, 28]
+    },
+    "src/core/orchestration/strategies/sequential-strategy.ts": {
+      "SequentialStrategy.execute": [193, 0],
+      "SequentialStrategy.selectModels": [220, 30]
+    },
+    "src/core/orchestration/strategies/single-model-strategy.ts": {
+      "SingleModelStrategy.execute": [270, 48],
+      "SingleModelStrategy.scoreModel": [0, 37],
+      "SingleModelStrategy.selectBestModel": [310, 41]
+    },
+    "src/core/orchestration/strategies/stigmergic-refinement-strategy.ts": {
+      "StigmergicRefinementStrategy.executeCore": [182, 0],
+      "StigmergicRefinementStrategy.executeStream": [168, 31]
+    },
+    "src/core/orchestration/strategies/swarm-explore-strategy.ts": {
+      "SwarmExploreStrategy.executeCore": [165, 0]
+    },
+    "src/core/orchestration/strategies/tri-role-collective-strategy.ts": {
+      "TriRoleCollectiveStrategy.execute": [356, 34]
+    },
+    "src/core/orchestration/strategies/verified-code-strategy.ts": {
+      "VerifiedCodeStrategy.executeCore": [220, 33]
+    },
+    "src/core/orchestration/strategies/war-room-strategy.ts": {
+      "WarRoomStrategy.execute": [328, 22],
+      "WarRoomStrategy.executeStream": [204, 17]
+    },
+    "src/core/orchestration/strategy-auto-policy.ts": {
+      "evaluateAutoPolicy": [0, 16]
+    },
+    "src/core/orchestration/strategy-degradation.ts": {
+      "isInfraFailure": [0, 35]
+    },
+    "src/core/orchestration/streaming/single-model-stream.ts": {
+      "runSingleModelStream": [1343, 173]
+    },
+    "src/core/orchestration/task-context.ts": {
+      "renderClientTask": [153, 21]
+    },
+    "src/core/orchestration/tier1-diagnostic-probe.ts": {
+      "runTier1DiagnosticProbe": [0, 17]
+    },
+    "src/core/orchestration/triage-learning-system.ts": {
+      "TriageLearningSystem.flush": [237, 16]
+    },
+    "src/core/orchestration/triage-service.ts": {
+      "TriagingService.classifyMediaRouting": [0, 19],
+      "TriagingService.collectiveTriage": [152, 0],
+      "TriagingService.runHeuristics": [196, 37],
+      "TriagingService.triage": [0, 17]
+    },
+    "src/core/orchestration/trivial-request-triage.ts": {
+      "isTrivialSingleTurn": [0, 18]
+    },
+    "src/core/orchestration/verification/answer-check-resolver.ts": {
+      "resolveAnswerChecker": [0, 22]
+    },
+    "src/core/orchestration/verification/execution-check.ts": {
+      "parseExecutionTestsSpec": [0, 23],
+      "verdictFromSandboxResult": [0, 28]
+    },
+    "src/core/orchestration/verification/linear-regex.ts": {
+      "Parser.escapeValue": [0, 35],
+      "emit": [0, 16],
+      "run": [0, 17]
+    },
+    "src/core/pareto/calibration/ensemble-calibrated-optimizer.ts": {
+      "optimizeEnsembleCalibrated": [172, 23]
+    },
+    "src/core/pareto/ensemble-plan-validator.ts": {
+      "validateEnsemblePlan": [0, 22]
+    },
+    "src/core/pareto/pareto-ensemble-optimizer.ts": {
+      "computeMarginalGain": [0, 16]
+    },
+    "src/core/provider-operability-hub.ts": {
+      "ProviderOperabilityHubImpl.computeProviderState": [0, 27]
+    },
+    "src/core/quality/judge-schema.ts": {
+      "tolerantVerdict": [0, 30]
+    },
+    "src/core/quality/quality-scorer.ts": {
+      "QualityScorer.evaluateWithLLMJudge": [315, 30],
+      "QualityScorer.scoreCompleteness": [0, 25],
+      "QualityScorer.scoreEfficiency": [0, 23]
+    },
+    "src/core/registry/registry-builder.ts": {
+      "buildRuntimeModelRegistry": [195, 35]
+    },
+    "src/core/replay/calibration/calibration-metrics.ts": {
+      "computeCalibrationMetrics": [0, 25]
+    },
+    "src/core/replay/harvest/historical-results-normalizer.ts": {
+      "normaliseRow": [0, 21]
+    },
+    "src/core/replay/harvest/historical-results-quality-gate.ts": {
+      "classifyRow": [0, 28]
+    },
+    "src/core/replay/historical-replay-metrics.ts": {
+      "computeReplayMetrics": [0, 26]
+    },
+    "src/core/replay/scripts/ensemble-calibration-shared.ts": {
+      "buildCalibrationExamplesFromTrain": [0, 16]
+    },
+    "src/core/replay/scripts/run-ensemble-calibrated-replay.ts": {
+      "aggregateMetrics": [0, 19],
+      "main": [157, 0]
+    },
+    "src/core/resilience/retry-policy.ts": {
+      "RetryPolicy.execute": [155, 0]
+    },
+    "src/core/routing-pipeline/pareto-routing-pipeline-composer.ts": {
+      "buildEligiblePairProfiles": [0, 18]
+    },
+    "src/core/routing/routing-redaction.ts": {
+      "redactRoutingTrace": [0, 16]
+    },
+    "src/core/sandbox/computer-use-tools.ts": {
+      "buildComputerUseRegistrations": [185, 0]
+    },
+    "src/core/sandbox/container-sandbox.ts": {
+      "execInSandbox": [172, 19]
+    },
+    "src/core/scoring/model-scorer.ts": {
+      "scoreModelCandidate": [168, 24]
+    },
+    "src/core/selection/diversity-scorer.ts": {
+      "selectDiverseExecutors": [155, 32]
+    },
+    "src/core/selection/dynamic-model-selector.ts": {
+      "DynamicModelSelector.calculateModelPreferenceScore": [0, 22],
+      "DynamicModelSelector.findModelsByRequirements": [606, 62],
+      "DynamicModelSelector.isChatGenerationCapable": [0, 22],
+      "DynamicModelSelector.mergeCriteriaWithContext": [0, 17],
+      "DynamicModelSelector.scoreModel": [232, 59],
+      "DynamicModelSelector.selectModels": [801, 73],
+      "getFullCacheFairCandidateModels": [159, 31],
+      "selectCuratedFairUids": [0, 27]
+    },
+    "src/core/selection/sab-candidate-index/encode.ts": {
+      "encodeGeneration": [259, 44]
+    },
+    "src/core/selection/sab-candidate-index/reader.ts": {
+      "getCandidatesFromSharedIndex": [187, 34]
+    },
+    "src/core/selection/selection-criteria-validator.ts": {
+      "validateSelectionCriteria": [187, 48]
+    },
+    "src/core/semantic-routing-shadow/shadow-routing-service.ts": {
+      "DefaultShadowRoutingService.emitLog": [0, 22]
+    },
+    "src/core/strategy/strategy-plan-validator.ts": {
+      "validateStrategyPlan": [0, 25]
+    },
+    "src/core/strategy/strategy-planner.ts": {
+      "planStrategy": [242, 29]
+    },
+    "src/core/task-profile/task-profiler.ts": {
+      "deriveCapabilities": [0, 16],
+      "deriveComplexity": [0, 21],
+      "deriveTaskType": [0, 19]
+    },
+    "src/core/training-data/pii-measure.ts": {
+      "residualScan": [0, 20]
+    },
+    "src/core/training-data/trace-v2.ts": {
+      "buildTrainingTraceV2": [0, 31],
+      "buildTrainingTraceV2 > (callback executions.map())": [0, 16]
+    },
+    "src/core/transparency/reasoning-transparency.ts": {
+      "ReasoningTransparencyService.explainDecision": [0, 16]
+    },
+    "src/core/validation/quality-validator.ts": {
+      "QualityValidator.validateJavaScriptSyntax": [0, 17]
+    },
+    "src/database/client.ts": {
+      "runMigrations": [151, 33]
+    },
+    "src/database/seed.ts": {
+      "seedDatabase": [1621, 0]
+    },
+    "src/domain/entities/api-key.entity.ts": {
+      "ApiKeyEntity.reconstitute": [0, 16]
+    },
+    "src/domain/value-objects/organization-settings.ts": {
+      "mergeOrganizationSettings": [0, 31]
+    },
+    "src/domain/value-objects/organization-tier.ts": {
+      "OrganizationTier.getLimitsForTier": [0, 30]
+    },
+    "src/index.ts": {
+      "bootstrap": [1699, 95],
+      "bootstrap > shutdownHandler": [179, 0]
+    },
+    "src/jobs/continuous-benchmark-job.ts": {
+      "runContinuousBenchmarkNow": [164, 0]
+    },
+    "src/jobs/metadata-backfill-job.ts": {
+      "runMetadataBackfillNow": [0, 19]
+    },
+    "src/jobs/pricing-integrity-job.ts": {
+      "autoDisableDelistedModels": [278, 28],
+      "classifyCatalogPricing": [0, 19]
+    },
+    "src/jobs/training-data-export-job.ts": {
+      "extractCollective": [201, 0],
+      "runTrainingDataExport": [179, 0]
+    },
+    "src/middleware/auth-middleware.ts": {
+      "attachForwardedActorIdentity": [0, 16],
+      "authenticate": [166, 17]
+    },
+    "src/middleware/gateway_middleware.ts": {
+      "quotaValidationHook": [0, 18],
+      "signatureValidationHook": [0, 19]
+    },
+    "src/middleware/route-policy-gate.ts": {
+      "createRoutePolicyGate > routePolicyGate": [0, 17]
+    },
+    "src/network/dns-bootstrap.ts": {
+      "installTcpDnsFallback": [0, 18]
+    },
+    "src/network/network-error-classifier.ts": {
+      "classifyNetworkError": [232, 27]
+    },
+    "src/network/tcp-dns-resolver.ts": {
+      "TcpDnsResolver.lookup": [0, 21],
+      "lookupCb": [0, 21]
+    },
+    "src/providers/ailin/ailin-realtime-client.ts": {
+      "AilinRealtimeClient.startStreamingSTT > (anonymous) > (callback ws.on('message'))": [0, 17]
+    },
+    "src/providers/ailin/realtime-translation-adapter.ts": {
+      "RealtimeTranslationAdapter.handleDeepgramMessage": [0, 16]
+    },
+    "src/providers/aivideoapi/aivideoapi-adapter.ts": {
+      "AivideoapiAdapter.videoGenerate": [0, 40]
+    },
+    "src/providers/anthropic/anthropic-adapter.ts": {
+      "AnthropicAdapter.chatCompletionStream": [235, 19],
+      "AnthropicAdapter.convertMessages": [187, 30]
+    },
+    "src/providers/aws-bedrock/aws-bedrock-adapter.ts": {
+      "AWSBedrockAdapter.chatCompletionStream": [0, 22]
+    },
+    "src/providers/aws-sagemaker/aws-sagemaker-adapter.ts": {
+      "constructor": [0, 20],
+      "extractOpenAIToolCalls": [0, 17]
+    },
+    "src/providers/azure/azure-openai-adapter.ts": {
+      "constructor": [0, 31]
+    },
+    "src/providers/base/tool-transcript.ts": {
+      "repairToolTranscript": [0, 19]
+    },
+    "src/providers/base/web-search-citations.ts": {
+      "extractCitedSearchOutput": [0, 24]
+    },
+    "src/providers/byteplus/byteplus-adapter.ts": {
+      "BytePlusModelArkAdapter.buildChatBody": [0, 34],
+      "BytePlusModelArkAdapter.buildVideoBody": [0, 41],
+      "BytePlusModelArkAdapter.resolveAudioFormat": [0, 17],
+      "BytePlusModelArkAdapter.sniffImageMime": [0, 30],
+      "BytePlusModelArkAdapter.toCiModel": [0, 52],
+      "BytePlusModelArkAdapter.vision": [0, 17]
+    },
+    "src/providers/catalog/catalog-loader.ts": {
+      "loadSingleEntry": [0, 19]
+    },
+    "src/providers/catalog/catalog-provider-plugin.ts": {
+      "CatalogProviderPlugin.initialize": [167, 33]
+    },
+    "src/providers/catalog/catalog-verifier.ts": {
+      "verifyModelRows": [0, 32],
+      "verifyProviderCatalog": [0, 30]
+    },
+    "src/providers/catalog/default-adapter-factories.ts": {
+      "buildHubConfig": [0, 17]
+    },
+    "src/providers/catalog/image-capability-matcher.ts": {
+      "canSatisfyImageAttributes": [0, 22]
+    },
+    "src/providers/catalog/video-capability-matcher.ts": {
+      "canSatisfyVideoAttributes": [0, 22]
+    },
+    "src/providers/cohere/cohere-adapter.ts": {
+      "CohereAdapter.chatCompletionStream": [153, 26]
+    },
+    "src/providers/databricks/databricks-adapter.ts": {
+      "constructor": [0, 20]
+    },
+    "src/providers/deepgram/deepgram-adapter.ts": {
+      "DeepgramAdapter.speechToText": [0, 29]
+    },
+    "src/providers/deepseek/deepseek-adapter.ts": {
+      "DeepSeekAdapter.convertStreamChunk": [206, 0],
+      "DeepSeekAdapter.convertStreamChunk > (callback choices.map())": [0, 54]
+    },
+    "src/providers/google/google-adapter.ts": {
+      "GoogleAdapter.chatCompletion": [169, 23],
+      "GoogleAdapter.chatCompletionStream": [167, 23],
+      "GoogleAdapter.convertMessages": [0, 32],
+      "GoogleAdapter.convertResponse": [0, 32],
+      "GoogleAdapter.imageGenerate": [179, 29],
+      "GoogleAdapter.speechToText": [182, 0],
+      "GoogleAdapter.videoGenerate": [189, 46]
+    },
+    "src/providers/google/google-live-client.ts": {
+      "GoogleLiveClient.handleMessage": [0, 18]
+    },
+    "src/providers/inworld/inworld-adapter.ts": {
+      "InworldAdapter.speechToText": [0, 21]
+    },
+    "src/providers/jina/jina-adapter.ts": {
+      "JinaAdapter.requestRawInner": [0, 19]
+    },
+    "src/providers/mistral/mistral-adapter.ts": {
+      "MistralAdapter.convertStreamChunk": [203, 17],
+      "MistralAdapter.convertStreamChunk > (callback (chunk.choices||[]).map())": [0, 45]
+    },
+    "src/providers/openai-compatible-hub/openai-compatible-hub-adapter.ts": {
+      "OpenAICompatibleHubAdapter.chatCompletion": [0, 24],
+      "OpenAICompatibleHubAdapter.chatCompletionStream": [175, 29],
+      "OpenAICompatibleHubAdapter.convertStreamChunk": [160, 21],
+      "OpenAICompatibleHubAdapter.convertStreamChunk > (callback choicesRaw.map())": [0, 24],
+      "OpenAICompatibleHubAdapter.convertStreamChunk > (callback choicesRaw.map()) > (callback deltaRaw.tool_calls.map())": [0, 30],
+      "OpenAICompatibleHubAdapter.extractVideoTaskId": [0, 16],
+      "OpenAICompatibleHubAdapter.imageEdit": [0, 18],
+      "OpenAICompatibleHubAdapter.imageVariation": [0, 17],
+      "OpenAICompatibleHubAdapter.pollVideoTask": [0, 24],
+      "OpenAICompatibleHubAdapter.sendJsonRequestWithRetryInner": [0, 18],
+      "OpenAICompatibleHubAdapter.speechToText": [0, 18],
+      "OpenAICompatibleHubAdapter.videoGenerate": [0, 45]
+    },
+    "src/providers/openai/openai-adapter.ts": {
+      "OpenAIAdapter.chatCompletion": [311, 62],
+      "OpenAIAdapter.chatCompletionStream": [172, 24],
+      "OpenAIAdapter.convertMessages": [160, 0],
+      "OpenAIAdapter.convertMessages > (callback messages.map())": [153, 32],
+      "OpenAIAdapter.convertMessagesForResponses": [0, 40],
+      "OpenAIAdapter.convertResponse > (callback response.choices.map())": [0, 19],
+      "OpenAIAdapter.convertResponsesToChatCompletion": [0, 54],
+      "OpenAIAdapter.convertStreamChunk > (callback chunk.choices.map())": [0, 48],
+      "OpenAIAdapter.generateAudio": [0, 21],
+      "OpenAIAdapter.generateImage": [0, 21],
+      "OpenAIAdapter.generateVideoViaHTTP": [155, 41],
+      "OpenAIAdapter.getModelEndpoint": [0, 24],
+      "OpenAIAdapter.learnUnsupportedImageParam": [0, 24],
+      "OpenAIAdapter.moderate": [0, 28],
+      "OpenAIAdapter.toChatCompletionParams": [0, 39],
+      "OpenAIAdapter.toEmbeddingParams": [0, 16],
+      "OpenAIAdapter.toImageGenerateParams": [0, 31],
+      "OpenAIAdapter.toResponseParams": [0, 32],
+      "OpenAIAdapter.toTranscriptionParams": [0, 19],
+      "OpenAIAdapter.videoGenerate": [0, 37],
+      "OpenAIAdapter.vision": [0, 16]
+    },
+    "src/providers/openrouter/openrouter-adapter.ts": {
+      "OpenRouterAdapter.convertMessagesToOpenRouter > (callback messages.map())": [0, 20],
+      "OpenRouterAdapter.convertOpenRouterStreamChunk > (callback (chunk.choices||[]).map())": [0, 42],
+      "OpenRouterAdapter.imageGenerate": [0, 16],
+      "OpenRouterAdapter.speechToText": [0, 17],
+      "OpenRouterAdapter.videoGenerate": [0, 22]
+    },
+    "src/providers/perplexity-agent/perplexity-agent-adapter.ts": {
+      "PerplexityAgentAdapter.chatCompletionStream": [189, 33]
+    },
+    "src/providers/provider-operability.ts": {
+      "capabilityRequiredMethod": [0, 27]
+    },
+    "src/providers/provider-registry.ts": {
+      "initializeProviderRegistry": [364, 68]
+    },
+    "src/providers/recraft/recraft-adapter.ts": {
+      "RecraftAdapter.imageGenerate": [0, 20]
+    },
+    "src/providers/replicate/replicate-adapter.ts": {
+      "ReplicateAdapter.imageGenerate": [0, 17]
+    },
+    "src/providers/runwayml/runwayml-adapter.ts": {
+      "RunwayMLAdapter.videoGenerate": [0, 21]
+    },
+    "src/providers/sap/sap-ai-core-adapter.ts": {
+      "SapAiCoreAdapter.chatCompletion": [0, 20],
+      "constructor": [0, 21]
+    },
+    "src/providers/self-hosted/self-hosted-adapter.ts": {
+      "SelfHostedAdapter.textToSpeech": [0, 17]
+    },
+    "src/providers/snowflake/snowflake-cortex-adapter.ts": {
+      "SnowflakeCortexAdapter.chatCompletion": [0, 20],
+      "constructor": [0, 20]
+    },
+    "src/providers/vertex-ai/vertex-ai-adapter.ts": {
+      "VertexAIAdapter.chatCompletionStream": [275, 38],
+      "VertexAIAdapter.parseVertexAIResponse": [0, 20]
+    },
+    "src/providers/watsonx/watsonx-adapter.ts": {
+      "WatsonxAdapter.chatCompletionStream": [0, 19]
+    },
+    "src/providers/xai/xai-adapter.ts": {
+      "XAIAdapter.convertStreamChunk > (callback (chunk.choices||[]).map())": [0, 41]
+    },
+    "src/routes/admin/admin-routes.ts": {
+      "registerAdminRoutes": [306, 0]
+    },
+    "src/routes/admin/api-key-rotation-routes.ts": {
+      "registerApiKeyRotationRoutes": [617, 0]
+    },
+    "src/routes/admin/benchmark-admin-routes.ts": {
+      "registerBenchmarkAdminRoutes": [1126, 0],
+      "registerBenchmarkAdminRoutes > (callback server.post('/v1/admin/benchmark/run'))": [227, 0],
+      "registerBenchmarkAdminRoutes > (callback server.post('/v1/admin/benchmark/run')) > (callback setImmediate())": [192, 0]
+    },
+    "src/routes/admin/evaluation-admin-routes.ts": {
+      "registerEvaluationAdminRoutes": [271, 0]
+    },
+    "src/routes/admin/experiment-admin-routes.ts": {
+      "registerExperimentAdminRoutes": [721, 0]
+    },
+    "src/routes/admin/operability-admin-routes.ts": {
+      "registerOperabilityAdminRoutes": [240, 0]
+    },
+    "src/routes/admin/org-governance-routes.ts": {
+      "registerOrgGovernanceRoutes": [228, 0]
+    },
+    "src/routes/admin/training-consent-routes.ts": {
+      "registerTrainingConsentRoutes": [164, 0]
+    },
+    "src/routes/agents/agents-routes.ts": {
+      "registerAgentsRoutes": [578, 0]
+    },
+    "src/routes/assistants/assistants-routes.ts": {
+      "registerAssistantsRoutes": [1532, 0]
+    },
+    "src/routes/audio/audio-routes.ts": {
+      "registerAudioRoutes": [1118, 0],
+      "registerAudioRoutes > handler": [0, 28],
+      "registerAudioRoutes > handler #2": [184, 33],
+      "registerAudioRoutes > handler #3": [200, 67]
+    },
+    "src/routes/auth/auth-routes-clean.ts": {
+      "authRoutesClean": [945, 0],
+      "authRoutesClean > (callback server.post('/v1/auth/login'))": [160, 31],
+      "authRoutesClean > (callback server.post('/v1/auth/login-with-code'))": [0, 16],
+      "authRoutesClean > handleRegister": [179, 29]
+    },
+    "src/routes/auth/auth-routes.ts": {
+      "registerAuthRoutes": [673, 0]
+    },
+    "src/routes/batches/batches-routes.ts": {
+      "registerBatchesRoutes": [825, 0]
+    },
+    "src/routes/cache/cache-routes.ts": {
+      "registerCacheRoutes": [453, 0]
+    },
+    "src/routes/capabilities/capabilities-routes.ts": {
+      "executeAgenticSandboxMode": [180, 24],
+      "executeNativeAdapterMode": [519, 124],
+      "executeToolPipelineMode": [173, 41],
+      "executeVisionCapability": [0, 18],
+      "registerCapabilitiesRoutes": [700, 0],
+      "registerCapabilitiesRoutes > (callback server.get('/v1/capabilities/:capability/health'))": [0, 32],
+      "registerCapabilitiesRoutes > (callback server.post('/v1/capabilities/:capability/execute'))": [152, 20],
+      "registerCapabilitiesRoutes > (callback server.post('/v1/capabilities/:capability/stream'))": [0, 17],
+      "registerCapabilitiesRoutes > (callback server.post('/v1/capabilities/media-plan/execute'))": [178, 0]
+    },
+    "src/routes/capabilities/capabilities-search-routes.ts": {
+      "registerCapabilitySearchRoutes": [190, 0]
+    },
+    "src/routes/capabilities/hcra-search-routes.ts": {
+      "hcraSearchRoutes": [515, 0],
+      "hcraSearchRoutes > (callback fastify.register())": [442, 0],
+      "hcraSearchRoutes > (callback fastify.register()) > (callback gated.get('/v1/hcra/capabilities'))": [0, 29],
+      "hcraSearchRoutes > (callback fastify.register()) > (callback gated.get('/v1/hcra/models'))": [0, 33]
+    },
+    "src/routes/chat/chat-routes.ts": {
+      "normalizeChatRequest": [172, 39],
+      "normalizeContentItem": [0, 16],
+      "registerChatRoutes": [1364, 0],
+      "registerChatRoutes > (callback server.get('/v1/runs/:runId/events'))": [0, 17],
+      "registerChatRoutes > (callback server.post('/v1/chat/completions'))": [1097, 130],
+      "registerChatRoutes > (callback server.post('/v1/chat/completions')) > handler": [0, 42]
+    },
+    "src/routes/chat/chat-streaming-handler.ts": {
+      "handleStreamingRequest": [681, 18],
+      "handleStreamingRequest > (callback tracer.startActiveSpan('orchestration.executeStream'))": [156, 33]
+    },
+    "src/routes/code-execution/code-execution-routes.ts": {
+      "registerCodeExecutionRoutes": [308, 0],
+      "registerCodeExecutionRoutes > handler": [0, 35]
+    },
+    "src/routes/codebase/codebase-analysis-routes.ts": {
+      "registerCodebaseAnalysisRoutes": [552, 0]
+    },
+    "src/routes/codebase/codebase-routes.ts": {
+      "registerCodebaseRoutes": [457, 0]
+    },
+    "src/routes/collective-intelligence/ci-routes.ts": {
+      "registerCollectiveIntelligenceRoutes": [685, 0]
+    },
+    "src/routes/collective-intelligence/memory-routes.ts": {
+      "registerMemoryRoutes": [330, 0]
+    },
+    "src/routes/collective/collective-routes.ts": {
+      "registerCollectiveRoutes": [165, 0]
+    },
+    "src/routes/context-caching/context-caching-routes.ts": {
+      "registerContextCachingRoutes": [882, 0]
+    },
+    "src/routes/decisions/decisions-routes.ts": {
+      "registerDecisionsRoutes": [542, 0],
+      "registerDecisionsRoutes > handler #5": [165, 0]
+    },
+    "src/routes/embeddings/embeddings-routes.ts": {
+      "createEmbeddingsHandler": [234, 0],
+      "createEmbeddingsHandler > (anonymous)": [164, 21],
+      "createEmbeddingsHandler > getTextEmbeddingPriority": [0, 18]
+    },
+    "src/routes/enterprise/billing-routes.ts": {
+      "registerEnterpriseBillingRoutes": [892, 0],
+      "registerEnterpriseBillingRoutes > (callback server.post('/v1/enterprise/billing/invoices'))": [0, 19]
+    },
+    "src/routes/enterprise/billing-webhooks.ts": {
+      "registerBillingWebhookRoutes > (callback server.post('/v1/billing/webhooks/stripe'))": [0, 24]
+    },
+    "src/routes/enterprise/quotas-routes.ts": {
+      "registerEnterpriseQuotaRoutes": [228, 0]
+    },
+    "src/routes/extended-thinking/extended-thinking-routes.ts": {
+      "ExtendedThinkingService.executeExtendedThinking": [269, 28],
+      "ExtendedThinkingService.executeUltraThinking": [198, 19],
+      "registerExtendedThinkingRoutes": [759, 0],
+      "registerExtendedThinkingRoutes > (callback server.post('/v1/chat/completions/extended-thinking'))": [0, 24],
+      "registerExtendedThinkingRoutes > (callback server.post('/v1/chat/completions/ultra-thinking'))": [0, 24],
+      "sendResponseAsSSE": [0, 21]
+    },
+    "src/routes/files/files-routes.ts": {
+      "registerFilesRoutes": [911, 0],
+      "registerFilesRoutes > handler": [0, 16]
+    },
+    "src/routes/fine-tuning/fine-tuning-routes.ts": {
+      "registerFineTuningRoutes": [1210, 0]
+    },
+    "src/routes/google-maps/google-maps-routes.ts": {
+      "registerGoogleMapsRoutes": [860, 0]
+    },
+    "src/routes/health/provider-health-routes.ts": {
+      "registerProviderHealthRoutes": [247, 0],
+      "registerProviderHealthRoutes > (callback server.get('/v1/health/providers/:providerName'))": [0, 17]
+    },
+    "src/routes/images/images-routes.ts": {
+      "registerImagesRoutes": [1261, 0],
+      "registerImagesRoutes > handler": [157, 38],
+      "registerImagesRoutes > handler #2": [228, 70],
+      "registerImagesRoutes > handler #3": [197, 63]
+    },
+    "src/routes/internal/internal-api-keys-routes.ts": {
+      "internalApiKeysRoutes": [166, 0]
+    },
+    "src/routes/internal/internal-usage-routes.ts": {
+      "internalUsageRoutes > (callback server.get('/v1/internal/usage'))": [0, 16]
+    },
+    "src/routes/internal/internal-wallet-routes.ts": {
+      "internalWalletRoutes": [362, 0],
+      "internalWalletRoutes > (callback server.post('/v1/internal/billing/checkout-credits'))": [0, 17],
+      "internalWalletRoutes > (callback server.post('/v1/internal/wallet/grant'))": [0, 19]
+    },
+    "src/routes/jobs/jobs-routes.ts": {
+      "registerJobsRoutes": [274, 0],
+      "registerJobsRoutes > (callback server.get('/v1/jobs'))": [0, 16]
+    },
+    "src/routes/logs/logs-routes.ts": {
+      "registerLogsRoutes": [286, 0],
+      "registerLogsRoutes > handler": [0, 16]
+    },
+    "src/routes/models/models-config-routes.ts": {
+      "registerModelsConfigRoutes": [269, 0],
+      "registerModelsConfigRoutes > (callback server.post('/v1/models/configure'))": [164, 27]
+    },
+    "src/routes/models/models-list-serialization.ts": {
+      "buildModelDto": [0, 19]
+    },
+    "src/routes/models/models-routes.ts": {
+      "registerModelRoutes": [626, 0],
+      "registerModelRoutes > listModelsHandler": [406, 40],
+      "sanitizeModelForChatEligibility": [0, 17]
+    },
+    "src/routes/moderations/moderations-routes.ts": {
+      "registerModerationsRoutes": [542, 0]
+    },
+    "src/routes/observability/ci-dashboard-routes.ts": {
+      "registerCIDashboardRoutes": [504, 0],
+      "registerCIDashboardRoutes > (callback server.get('/v1/ci/dashboard/overview'))": [0, 22]
+    },
+    "src/routes/orchestration/orchestration-routes.ts": {
+      "registerOrchestrationRoutes": [203, 0]
+    },
+    "src/routes/organization/organization-routes-clean.ts": {
+      "organizationRoutesClean": [483, 0]
+    },
+    "src/routes/organization/organization-settings-routes.ts": {
+      "registerOrganizationSettingsRoutes": [224, 0],
+      "registerOrganizationSettingsRoutes > (callback server.patch('/v1/organization/settings'))": [0, 29]
+    },
+    "src/routes/pdf/pdf-routes.ts": {
+      "registerPDFRoutes": [305, 0],
+      "registerPDFRoutes > handler": [0, 26]
+    },
+    "src/routes/projects/projects-routes-clean.ts": {
+      "projectsRoutesClean": [307, 0]
+    },
+    "src/routes/providers/providers-routes.ts": {
+      "registerProvidersRoutes": [274, 0],
+      "registerProvidersRoutes > (callback server.get('/v1/providers/:id'))": [0, 20]
+    },
+    "src/routes/queue/queue-routes.ts": {
+      "registerQueueRoutes": [200, 0]
+    },
+    "src/routes/realtime/realtime-routes.ts": {
+      "registerRealtimeRoutes": [682, 0],
+      "registerRealtimeRoutes > (callback server.get('/v1/realtime'))": [557, 0],
+      "registerRealtimeRoutes > (callback server.get('/v1/realtime')) > handleMessage": [450, 95]
+    },
+    "src/routes/rerank/rerank-routes.ts": {
+      "registerRerankRoutes": [238, 0]
+    },
+    "src/routes/responses/responses-routes.ts": {
+      "ResponsesService.buildChatRequest": [0, 27],
+      "ResponsesService.convertContentParts": [0, 28],
+      "ResponsesService.convertInputToMessages": [0, 25],
+      "ResponsesService.createResponse": [188, 39],
+      "registerResponsesRoutes": [807, 0],
+      "registerResponsesRoutes > (callback server.post('/v1/responses'))": [408, 28],
+      "registerResponsesRoutes > (callback server.post('/v1/responses')) > handler": [0, 19],
+      "streamResponse": [192, 0],
+      "streamResponse > captureProvenance": [0, 18]
+    },
+    "src/routes/search/search-routes.ts": {
+      "registerSearchRoutes": [487, 0]
+    },
+    "src/routes/status/status-routes.ts": {
+      "registerStatusRoutes": [222, 0]
+    },
+    "src/routes/threads/threads-routes.ts": {
+      "registerThreadsRoutes": [2837, 0]
+    },
+    "src/routes/tools/tools-routes.ts": {
+      "registerToolsRoutes": [4543, 0],
+      "registerToolsRoutes > (callback rootServer.register())": [4519, 0]
+    },
+    "src/routes/translation/translation-routes.ts": {
+      "registerTranslationRoutes": [473, 0]
+    },
+    "src/routes/usage/usage-routes.ts": {
+      "registerUsageRoutes": [297, 0],
+      "registerUsageRoutes > (callback server.get('/v1/usage/stats'))": [179, 22]
+    },
+    "src/routes/user/user-management-routes.ts": {
+      "registerUserManagementRoutes": [1271, 0],
+      "registerUserManagementRoutes > (callback server.patch('/v1/users/:id'))": [163, 23],
+      "registerUserManagementRoutes > (callback server.put('/v1/users/:id'))": [165, 23]
+    },
+    "src/routes/user/user-routes-clean.ts": {
+      "userRoutes": [222, 0]
+    },
+    "src/routes/vector-stores/vector-stores-routes.ts": {
+      "registerVectorStoresRoutes": [1536, 0]
+    },
+    "src/routes/videos/videos-routes.ts": {
+      "registerVideosRoutes": [172, 0],
+      "registerVideosRoutes > handler": [0, 22]
+    },
+    "src/runtime/daytona-sandbox.ts": {
+      "DaytonaSandbox.executeCommand": [0, 27]
+    },
+    "src/runtime/e2b-sandbox.ts": {
+      "E2BSandbox.executePythonOnE2B": [0, 26]
+    },
+    "src/runtime/local-process-sandbox.ts": {
+      "LocalProcessSandbox.testFunction": [265, 0]
+    },
+    "src/runtime/opensandbox-sandbox.ts": {
+      "parseCommandStream": [0, 19]
+    },
+    "src/runtime/sandbox-factory.ts": {
+      "MultiBackendSandbox.runOnChain": [0, 20]
+    },
+    "src/server.ts": {
+      "createServer": [735, 22],
+      "createServer > (callback server.setErrorHandler())": [226, 61]
+    },
+    "src/services/advanced-tool-execution-service.ts": {
+      "executeAnalyzeImageTool": [191, 26],
+      "executeCompareImagesTool": [173, 0],
+      "executeDetectErrorsTool": [228, 41],
+      "executeExecuteWorkflowTool": [0, 20],
+      "executeExploreCodebaseTool": [163, 0],
+      "executeFileSearchTool": [164, 0],
+      "executeFileSearchTool > searchDirectory": [0, 25],
+      "executeGenerateTestsTool": [189, 20],
+      "executeHealFileTool": [159, 49],
+      "executeInlineFunctionTool": [0, 20],
+      "executeRefactorCodeTool": [0, 17],
+      "executeRenameSymbolTool": [0, 17],
+      "executeValidateCodeTool": [199, 44],
+      "executeWorkflowStepTool": [236, 35]
+    },
+    "src/services/ailin-virtual-model-service.ts": {
+      "parseVirtualProfilesFromEnv": [0, 23]
+    },
+    "src/services/anonymous-chat-audit.ts": {
+      "recordAnonymousChat > (wrapped)": [0, 19]
+    },
+    "src/services/api-key-rotation.ts": {
+      "rotateApiKey": [167, 0]
+    },
+    "src/services/assistants-service.ts": {
+      "AssistantsService.modifyAssistant": [0, 25]
+    },
+    "src/services/audio-orchestration-service.ts": {
+      "AudioOrchestrationService.sortModelsByStrategy > (callback sorted.sort())": [0, 30],
+      "AudioOrchestrationService.transcribeAudio": [217, 38],
+      "AudioOrchestrationService.translateAudio": [0, 22]
+    },
+    "src/services/auth-service.ts": {
+      "AuthService.register": [163, 0],
+      "AuthService.verifyEmailCodeByChallengeId": [155, 0],
+      "AuthService.verifyFederatedToken": [0, 22],
+      "AuthService.verifyFederatedTokenWithJwks": [0, 19]
+    },
+    "src/services/billing-plan-service.ts": {
+      "syncStripeCatalog": [177, 40]
+    },
+    "src/services/billing-service.ts": {
+      "createInvoice": [212, 42],
+      "createSubscription": [0, 56],
+      "markInvoicePaid": [0, 16],
+      "syncInvoiceFromStripe": [0, 16],
+      "syncSubscriptionFromStripe": [0, 28]
+    },
+    "src/services/billing-usage-aggregation.ts": {
+      "aggregateUsageCosts": [0, 31]
+    },
+    "src/services/billing-usage-report-client.ts": {
+      "reportUsageToBilling": [0, 18]
+    },
+    "src/services/billing-usage-tracker.ts": {
+      "trackChatUsage": [153, 27]
+    },
+    "src/services/catalog-hot-path.ts": {
+      "mapPrismaModel": [0, 16]
+    },
+    "src/services/central-model-discovery-service.ts": {
+      "CentralModelDiscoveryService.addAggregatorSources": [242, 0],
+      "CentralModelDiscoveryService.addCatalogProviderSources": [256, 21],
+      "CentralModelDiscoveryService.addCloudHubSources": [888, 0],
+      "CentralModelDiscoveryService.addNativeAPISources": [220, 0],
+      "CentralModelDiscoveryService.bulkUpsertModels": [435, 0],
+      "CentralModelDiscoveryService.bulkUpsertModels > (callback prisma.$transaction())": [293, 22],
+      "CentralModelDiscoveryService.createNewModel": [344, 0],
+      "CentralModelDiscoveryService.createNewModel > (callback prisma.$transaction())": [206, 46],
+      "CentralModelDiscoveryService.runDiscoveryRound": [182, 0],
+      "CentralModelDiscoveryService.updateExistingModel": [177, 37]
+    },
+    "src/services/chat-billing-cell.ts": {
+      "bindServerBillingCell": [0, 16]
+    },
+    "src/services/chat-request-processor.ts": {
+      "applyDryRunFailClosedGate": [0, 23],
+      "detectVideoGenerationIntent": [0, 29],
+      "extractLastUserContent": [0, 21],
+      "mapSubcallEntries > (callback modelsUsed.map())": [0, 17],
+      "processChatRequestImpl": [730, 97],
+      "registerToolsInRegistry": [759, 0],
+      "registerToolsInRegistry > (callback import('@/core/tools/tool-registry').then())": [751, 0],
+      "registerToolsInRegistry > (callback import('@/core/tools/tool-registry').then()) > (callback reg('generate_media'))": [172, 29],
+      "registerToolsInRegistry > (callback import('@/core/tools/tool-registry').then()) > (callback reg('media_plan'))": [0, 23],
+      "registerToolsInRegistry > (callback import('@/core/tools/tool-registry').then()) > (callback reg('strategy_invoke'))": [0, 25]
+    },
+    "src/services/chat-stream-settlement.ts": {
+      "StreamUsageMeter.observe": [0, 18]
+    },
+    "src/services/client-usage-event-policy.ts": {
+      "validateClientUsageEvents": [0, 24]
+    },
+    "src/services/code-analysis-service.ts": {
+      "processFileAnalysis": [0, 18],
+      "syncCodeAnalysis": [189, 17],
+      "validateAnalysisPayload": [160, 51]
+    },
+    "src/services/code-execution-service.ts": {
+      "CodeExecutionService.executeCodeInner": [0, 30]
+    },
+    "src/services/cost-normalization-service.ts": {
+      "normalizeCost": [0, 19]
+    },
+    "src/services/credit-monitor-service.ts": {
+      "CreditMonitorService.probeAll": [0, 16]
+    },
+    "src/services/discovery-fleet-health.ts": {
+      "parseDiscoveryHealthSnapshot": [0, 17]
+    },
+    "src/services/email-service.ts": {
+      "EmailService.initialize": [0, 28]
+    },
+    "src/services/file-generation-service.ts": {
+      "FileGenerationService.renderDocx": [0, 16],
+      "FileGenerationService.renderPdf > (anonymous)": [0, 16],
+      "FileGenerationService.renderPptx": [170, 24]
+    },
+    "src/services/file-upload-policy.ts": {
+      "sniffContent": [0, 16]
+    },
+    "src/services/fine-tuning-service.ts": {
+      "FineTuningService.createJob": [323, 53],
+      "FineTuningService.mapDbJobToApiJob": [0, 16],
+      "parseTrainingFileToGoogleExamples": [0, 21]
+    },
+    "src/services/images-orchestration-service.ts": {
+      "ImagesOrchestrationService.applyParameterBonuses > (callback [...models].sort())": [0, 17],
+      "ImagesOrchestrationService.runBestOfNImageGeneration": [174, 0]
+    },
+    "src/services/inline-moderation-service.ts": {
+      "InlineModerationService.evaluate": [0, 22]
+    },
+    "src/services/media/generate-media-tool-caps.ts": {
+      "applyGenerateMediaToolCaps": [0, 17]
+    },
+    "src/services/model-capability-inference.ts": {
+      "addKeywordCapabilities": [0, 17],
+      "inferCapabilityTiers": [0, 22],
+      "inferEndpointCompatibility": [0, 33],
+      "inferModelCapabilities": [275, 94],
+      "normalizeOperationEndpoint": [0, 20]
+    },
+    "src/services/model-discovery-scheduler.ts": {
+      "ModelDiscoveryScheduler.calculateNextRun": [153, 29]
+    },
+    "src/services/model-discovery-service.ts": {
+      "getModelAutoDiscovery": [164, 0]
+    },
+    "src/services/model-equivalence-clustering.ts": {
+      "buildEquivalenceIndex": [174, 41]
+    },
+    "src/services/model-fetchers/aiml-model-fetcher.ts": {
+      "AimlModelFetcher.convertRawModel": [0, 16]
+    },
+    "src/services/model-fetchers/alibaba-model-fetcher.ts": {
+      "AlibabaModelFetcher.fetchWithAccessKey": [0, 24],
+      "AlibabaModelFetcher.getModels": [0, 25]
+    },
+    "src/services/model-fetchers/anthropic-model-fetcher.ts": {
+      "AnthropicModelFetcher.getModels": [0, 25]
+    },
+    "src/services/model-fetchers/aws-bedrock-model-fetcher.ts": {
+      "AWSBedrockModelFetcher.extractCapabilitiesFromBedrock": [0, 27],
+      "AWSBedrockModelFetcher.extractTier": [0, 17],
+      "AWSBedrockModelFetcher.getModels": [0, 19]
+    },
+    "src/services/model-fetchers/azure-openai-model-fetcher.ts": {
+      "AzureOpenAIModelFetcher.fetchModelsViaSDK": [0, 25]
+    },
+    "src/services/model-fetchers/cohere-model-fetcher.ts": {
+      "CohereModelFetcher.getModels": [0, 25]
+    },
+    "src/services/model-fetchers/databricks-model-fetcher.ts": {
+      "DatabricksModelFetcher.getModels": [0, 27]
+    },
+    "src/services/model-fetchers/google-model-fetcher.ts": {
+      "GoogleModelFetcher.estimateModelSpecs": [0, 16],
+      "GoogleModelFetcher.extractCapabilitiesFromGoogle": [0, 39],
+      "GoogleModelFetcher.getModels": [0, 24]
+    },
+    "src/services/model-fetchers/hf-hub-model-fetcher.ts": {
+      "HfHubModelFetcher.mapCapabilities": [0, 21],
+      "HfHubModelFetcher.transform": [0, 16]
+    },
+    "src/services/model-fetchers/imagerouter-model-fetcher.ts": {
+      "ImageRouterModelFetcher.convertRawModel": [0, 19]
+    },
+    "src/services/model-fetchers/mistral-model-fetcher.ts": {
+      "MistralModelFetcher.getModels": [0, 19]
+    },
+    "src/services/model-fetchers/openai-compatible-hub-model-fetcher.ts": {
+      "OpenAICompatibleHubModelFetcher.buildMetadata": [0, 28],
+      "OpenAICompatibleHubModelFetcher.convertRawModel": [0, 25],
+      "OpenAICompatibleHubModelFetcher.extractPricing": [0, 21]
+    },
+    "src/services/model-fetchers/openai-model-fetcher.ts": {
+      "OpenAIModelFetcher.estimateModelSpecs": [0, 20],
+      "OpenAIModelFetcher.extractCapabilitiesFromOpenAI": [0, 31]
+    },
+    "src/services/model-fetchers/vertex-ai-model-fetcher.ts": {
+      "VertexAIModelFetcher.estimateVertexModelSpecs": [0, 17],
+      "VertexAIModelFetcher.extractCapabilitiesFromModelName": [0, 41]
+    },
+    "src/services/model-repository.ts": {
+      "ModelRepository.mapPrismaToModel": [0, 19],
+      "ModelRepository.mapRawRowToModel": [0, 17],
+      "ModelRepository.searchModelsUncachedPage": [0, 41],
+      "ModelRepository.searchModelsWithNativeJson": [203, 29]
+    },
+    "src/services/model-validation-service.ts": {
+      "ModelValidationService.updateModelStats": [0, 29]
+    },
+    "src/services/moderation-content.ts": {
+      "collectPart": [0, 29]
+    },
+    "src/services/moderations-orchestration-service.ts": {
+      "ModerationsOrchestrationService.rankModerationCandidates > score": [0, 16]
+    },
+    "src/services/orchestration-gate.ts": {
+      "evaluateOrchestrationGate": [0, 18]
+    },
+    "src/services/paid-route-admission.ts": {
+      "resolvePaidCharge": [0, 21]
+    },
+    "src/services/pdf-service.ts": {
+      "PDFService.analyzePDF": [152, 17],
+      "PDFService.analyzeText": [0, 19],
+      "PDFService.runVisionOcr": [0, 16]
+    },
+    "src/services/plan-quota-gate.ts": {
+      "checkAndConsumePlanDailyQuota": [0, 17]
+    },
+    "src/services/prepaid-wallet-gate.ts": {
+      "gateChatRequest": [0, 31]
+    },
+    "src/services/pricing-calibrator.ts": {
+      "deriveRateCard": [0, 20]
+    },
+    "src/services/pricing-integrity/cross-tier-pricing-check.ts": {
+      "findCrossTierPricingViolations": [0, 16]
+    },
+    "src/services/pricing-snapshot-loader.ts": {
+      "snapshotToBenchmarkPoints": [0, 18]
+    },
+    "src/services/provider-failover-service.ts": {
+      "ProviderFailoverService.selectFallbackOptions > (callback fallbackModels.map())": [0, 23]
+    },
+    "src/services/quota-service.ts": {
+      "checkQuota": [0, 19]
+    },
+    "src/services/search-orchestration-service.ts": {
+      "SearchOrchestrationService.performSearch": [173, 18]
+    },
+    "src/services/security-audit-service.ts": {
+      "resolveAuditPayload": [0, 17]
+    },
+    "src/services/service-token-verifier.ts": {
+      "verifyServiceToken": [0, 39]
+    },
+    "src/services/strategy-tool-executor.ts": {
+      "parseStrategyToolCall": [0, 16]
+    },
+    "src/services/systems-trace.ts": {
+      "buildSystemsTrace": [167, 41],
+      "participantDraft": [0, 21]
+    },
+    "src/services/threads-service.ts": {
+      "ThreadsService.cancelRun": [0, 29],
+      "ThreadsService.createMessage": [0, 17],
+      "ThreadsService.createRun": [167, 43],
+      "ThreadsService.createThread": [0, 17],
+      "ThreadsService.getRun": [0, 21],
+      "ThreadsService.listMessages": [0, 16],
+      "ThreadsService.listRunSteps": [0, 16],
+      "ThreadsService.listRuns > (callback returnRuns.map())": [0, 16],
+      "ThreadsService.submitToolOutputs": [207, 39]
+    },
+    "src/services/tool-execution-service.ts": {
+      "executeAnalyzeCodebaseTool": [0, 18],
+      "executeApplyMultiFileChangesTool": [0, 24],
+      "executeGetDependencyGraphTool": [0, 17],
+      "executeGrepSearchTool": [0, 23],
+      "executeListDirectoryTool": [166, 18],
+      "executeWebSearchTool": [154, 25]
+    },
+    "src/services/translation-segmenter.ts": {
+      "splitSentences": [0, 18]
+    },
+    "src/services/translation-service.ts": {
+      "TranslationService.translateMany": [0, 19]
+    },
+    "src/services/vector-store-ingest-service.ts": {
+      "chunkText": [0, 20]
+    },
+    "src/services/vector-stores-service.ts": {
+      "VectorStoresService.listVectorStoreFiles": [0, 16]
+    },
+    "src/services/video-orchestration-service.ts": {
+      "VideoOrchestrationService.generateVideo": [303, 27]
+    },
+    "src/services/video-understanding-service.ts": {
+      "VideoUnderstandingService.analyzeVideo": [0, 23]
+    },
+    "src/utils/branding.ts": {
+      "applyMetadataBranding": [0, 19],
+      "inferProvider": [0, 20]
+    },
+    "src/utils/error-tracking.ts": {
+      "captureException": [0, 26],
+      "initializeErrorTracking > (object).beforeSend": [0, 20]
+    },
+    "src/utils/logger.ts": {
+      "serializeErr": [0, 24]
+    },
+    "src/utils/orchestration-context.ts": {
+      "createOrchestrationContext": [0, 25]
+    },
+    "src/utils/tool-schema-sanitizer.ts": {
+      "sanitizeSchemaNode": [0, 20],
+      "sanitizeToolSchemas > (callback tools.map())": [0, 16]
+    },
+    "src/workers/batch-worker.ts": {
+      "processBatchJob": [249, 29]
+    },
+    "src/workers/queue-runner.ts": {
+      "bootstrapWorker": [296, 0]
+    },
+    "src/workers/thread-run-worker.ts": {
+      "processThreadRun": [337, 53]
+    }
+  },
+  "cycleEdges": [
+    "src/api/middleware/api-key-auth-middleware.ts -> src/middleware/auth-middleware.ts",
+    "src/api/middleware/api-key-auth-middleware.ts -> src/services/auth-service.ts",
+    "src/api/middleware/queue-manager.ts -> src/config/index.ts",
+    "src/api/middleware/queue-manager.ts -> src/domain/value-objects/organization-tier.ts",
+    "src/api/middleware/queue-manager.ts -> src/services/request-queue-service.ts",
+    "src/api/middleware/queue-manager.ts -> src/types/fastify-extended.ts",
+    "src/api/middleware/queue-manager.ts -> src/types/index.ts",
+    "src/api/middleware/request-context.ts -> src/types/fastify-extended.ts",
+    "src/api/middleware/tenant-isolation-middleware.ts -> src/config/multi-tenancy-config.ts",
+    "src/api/middleware/tenant-isolation-middleware.ts -> src/database/client.ts",
+    "src/api/middleware/tenant-isolation-middleware.ts -> src/services/rbac-service.ts",
+    "src/api/middleware/tenant-isolation-middleware.ts -> src/services/security-audit-service.ts",
+    "src/api/middleware/tenant-isolation-middleware.ts -> src/types/fastify-extended.ts",
+    "src/broadcast/infrastructure/encryption/gcp-kms-kek-provider.ts -> src/broadcast/infrastructure/encryption/kek-provider.ts",
+    "src/broadcast/infrastructure/encryption/kek-circuit-breaker.ts -> src/broadcast/infrastructure/encryption/kek-provider.ts",
+    "src/broadcast/infrastructure/encryption/kek-provider.ts -> src/broadcast/infrastructure/encryption/gcp-kms-kek-provider.ts",
+    "src/broadcast/infrastructure/encryption/kek-provider.ts -> src/broadcast/infrastructure/encryption/kek-circuit-breaker.ts",
+    "src/cache/redis-client.ts -> src/config/index.ts",
+    "src/config/index.ts -> src/services/strategy-family.ts",
+    "src/config/index.ts -> src/types/index.ts",
+    "src/config/model-selection-config.ts -> src/core/selection/dynamic-model-selector.ts",
+    "src/config/multi-tenancy-config.ts -> src/database/client.ts",
+    "src/config/multi-tenancy-config.ts -> src/services/billing-entitlements-client.ts",
+    "src/core/agents/agent-loop.ts -> src/core/tools/tool-registry.ts",
+    "src/core/agents/agent-loop.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/agents/agent-model-invoker.ts -> src/core/tools/tool-registry.ts",
+    "src/core/coordination/coordinate-median-consensus.ts -> src/core/coordination/per-agent-state.ts",
+    "src/core/coordination/ensemble-coordinator-shadow.ts -> src/core/coordination/ensemble-shadow-metrics.ts",
+    "src/core/coordination/ensemble-shadow-metrics.ts -> src/core/coordination/ensemble-coordinator-shadow.ts",
+    "src/core/coordination/per-agent-state.ts -> src/core/coordination/coordinate-median-consensus.ts",
+    "src/core/feedback/realtime-feedback-loop.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/feedback/realtime-feedback-loop.ts -> src/core/quality/quality-scorer.ts",
+    "src/core/mcp/mcp-client-service.ts -> src/core/tools/tool-registry.ts",
+    "src/core/operability/operability-snapshot.ts -> src/core/provider-operability-hub.ts",
+    "src/core/orchestration/base-strategy.ts -> src/core/tools/tool-registry.ts",
+    "src/core/orchestration/base-strategy.ts -> src/services/strategy-tool-executor.ts",
+    "src/core/orchestration/capability-invoker.ts -> src/types/index.ts",
+    "src/core/orchestration/code-execution-orchestration.ts -> src/core/orchestration/execution-system-prompt.ts",
+    "src/core/orchestration/execution-system-prompt.ts -> src/core/orchestration/prompts/system-capability-manifest.ts",
+    "src/core/orchestration/nested-execution-context.ts -> src/core/orchestration/request-restrictions.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/feedback/realtime-feedback-loop.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/code-execution-orchestration.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/execution-system-prompt.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/plan-stage-admission.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/adaptive-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/agentic-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/blind-debate-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/clarification-first-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/collaborative-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/competitive-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/compositor-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/consensus-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/contextual-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/cost-cascade-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/critique-repair-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/debate-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/devil-advocate-consensus-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/diversity-ensemble-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/document-critics-factory.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/document-review-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/double-diamond-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/expert-panel-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/hierarchical-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/hybrid-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/massive-parallel-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/media-planner-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/multi-hop-qa-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/parallel-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/persona-exploration-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/quality-multipass-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/reinforcement-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/research-synthesize-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/safety-quorum-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/sensitivity-consensus-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/sequential-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/single-model-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/stigmergic-refinement-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/swarm-explore-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/tri-role-collective-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/verified-code-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/strategies/war-room-strategy.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/streaming/single-model-stream.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/orchestration/triage-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/quality/quality-scorer.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/core/tools/tool-registry.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/routes/capabilities/capabilities-routes.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/pdf-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/video-understanding-service.ts",
+    "src/core/orchestration/plan-stage-admission.ts -> src/core/orchestration/triage-service.ts",
+    "src/core/orchestration/prompts/system-capability-manifest.ts -> src/core/tools/tool-registry.ts",
+    "src/core/orchestration/request-restrictions.ts -> src/core/orchestration/nested-execution-context.ts",
+    "src/core/orchestration/strategies/adaptive-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/agentic-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/agentic-strategy.ts -> src/core/tools/tool-registry.ts",
+    "src/core/orchestration/strategies/agentic-strategy.ts -> src/services/strategy-tool-executor.ts",
+    "src/core/orchestration/strategies/blind-debate-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/clarification-first-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/collaborative-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/competitive-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/compositor-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/compositor-strategy.ts -> src/core/orchestration/orchestration-engine.ts",
+    "src/core/orchestration/strategies/consensus-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/consensus-strategy.ts -> src/services/strategy-tool-executor.ts",
+    "src/core/orchestration/strategies/contextual-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/cost-cascade-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/critique-repair-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/debate-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/devil-advocate-consensus-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/diversity-ensemble-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/document-critics-factory.ts -> src/core/orchestration/strategies/document-review-strategy.ts",
+    "src/core/orchestration/strategies/document-review-strategy.ts -> src/core/orchestration/orchestration-engine.ts",
+    "src/core/orchestration/strategies/double-diamond-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/expert-panel-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/hierarchical-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/hybrid-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/massive-parallel-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/media-planner-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/media-planner-strategy.ts -> src/core/orchestration/strategies/document-review-strategy.ts",
+    "src/core/orchestration/strategies/media-planner-strategy.ts -> src/routes/capabilities/capabilities-routes.ts",
+    "src/core/orchestration/strategies/media-planner-strategy.ts -> src/services/capability-execution-service.ts",
+    "src/core/orchestration/strategies/multi-hop-qa-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/parallel-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/persona-exploration-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/quality-multipass-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/reinforcement-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/research-synthesize-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/safety-quorum-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/sensitivity-consensus-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/sensitivity-consensus-strategy.ts -> src/core/orchestration/strategies/consensus-strategy.ts",
+    "src/core/orchestration/strategies/sequential-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/single-model-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/stigmergic-refinement-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/swarm-explore-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/tri-role-collective-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/tri-role-collective-strategy.ts -> src/core/orchestration/strategies/consensus-strategy.ts",
+    "src/core/orchestration/strategies/verified-code-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/strategies/war-room-strategy.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/core/orchestration/orchestration-engine.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/chat-execution-envelope.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/chat-stream-settlement.ts",
+    "src/core/orchestration/triage-service.ts -> src/core/tools/tool-registry.ts",
+    "src/core/provider-operability-hub.ts -> src/core/operability/operability-snapshot.ts",
+    "src/core/provider-operability-hub.ts -> src/database/client.ts",
+    "src/core/quality/quality-scorer.ts -> src/core/orchestration/base-strategy.ts",
+    "src/core/resilience/distributed-bulkhead.ts -> src/cache/redis-client.ts",
+    "src/core/resilience/distributed-bulkhead.ts -> src/config/index.ts",
+    "src/core/resilience/distributed-bulkhead.ts -> src/observability/ci-metrics.ts",
+    "src/core/resilience/distributed-circuit-breaker.ts -> src/cache/redis-client.ts",
+    "src/core/resilience/distributed-circuit-breaker.ts -> src/config/index.ts",
+    "src/core/resilience/distributed-circuit-breaker.ts -> src/observability/ci-metrics.ts",
+    "src/core/resilience/token-bucket-limiter.ts -> src/cache/redis-client.ts",
+    "src/core/resilience/token-bucket-limiter.ts -> src/config/index.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/config/model-selection-config.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/core/selection/performance-monitor.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/core/selection/sab-candidate-index/manager.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/core/selection/selection-criteria-validator.ts",
+    "src/core/selection/performance-monitor.ts -> src/core/selection/dynamic-model-selector.ts",
+    "src/core/selection/sab-candidate-index/manager.ts -> src/core/selection/dynamic-model-selector.ts",
+    "src/core/selection/sab-candidate-index/manager.ts -> src/core/selection/sab-candidate-index/reader.ts",
+    "src/core/selection/sab-candidate-index/reader.ts -> src/core/selection/dynamic-model-selector.ts",
+    "src/core/selection/selection-criteria-validator.ts -> src/core/selection/dynamic-model-selector.ts",
+    "src/core/tools/tool-registry.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/tools/tool-registry.ts -> src/services/tool-execution-service.ts",
+    "src/database/client.ts -> src/config/index.ts",
+    "src/database/client.ts -> src/database/connection-url.ts",
+    "src/database/client.ts -> src/database/pool-metrics.ts",
+    "src/database/client.ts -> src/utils/metrics.ts",
+    "src/database/connection-url.ts -> src/config/index.ts",
+    "src/database/pool-metrics.ts -> src/utils/metrics.ts",
+    "src/domain/value-objects/organization-tier.ts -> src/config/multi-tenancy-config.ts",
+    "src/middleware/auth-middleware.ts -> src/services/auth-service.ts",
+    "src/middleware/route-policy-gate.ts -> src/middleware/route-policy-manifest.ts",
+    "src/middleware/route-policy-manifest.ts -> src/middleware/route-policy-gate.ts",
+    "src/observability/ci-metrics.ts -> src/services/cost-normalization-service.ts",
+    "src/providers/base/provider-adapter.ts -> src/core/resilience/distributed-bulkhead.ts",
+    "src/providers/base/provider-adapter.ts -> src/core/resilience/distributed-circuit-breaker.ts",
+    "src/providers/base/provider-adapter.ts -> src/core/resilience/token-bucket-limiter.ts",
+    "src/providers/base/provider-adapter.ts -> src/observability/ci-metrics.ts",
+    "src/providers/base/provider-adapter.ts -> src/types/index.ts",
+    "src/providers/base/provider-adapter.ts -> src/types/model-client.ts",
+    "src/providers/catalog/multi-deployment-registrar.ts -> src/providers/provider-registry.ts",
+    "src/providers/openrouter/openrouter-adapter.ts -> src/providers/provider-registry.ts",
+    "src/providers/provider-registry.ts -> src/providers/catalog/multi-deployment-registrar.ts",
+    "src/providers/provider-registry.ts -> src/providers/openrouter/openrouter-adapter.ts",
+    "src/providers/provider-registry.ts -> src/providers/xai/xai-adapter.ts",
+    "src/providers/xai/xai-adapter.ts -> src/providers/provider-registry.ts",
+    "src/queue/dlq-manager.ts -> src/cache/redis-client.ts",
+    "src/queue/queue-runtime-state.ts -> src/config/index.ts",
+    "src/queue/queue-runtime-state.ts -> src/types/index.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/agents/agent-loop.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/agents/agent-model-invoker.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/mcp/mcp-client-service.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/orchestration/execution-system-prompt.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/orchestration/orchestration-engine.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/orchestration/strategies/document-critics-factory.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/orchestration/strategies/document-review-strategy.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/orchestration/strategies/media-planner-strategy.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/core/tools/tool-registry.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/routes/capabilities/capability-paid-estimate.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/billing-usage-tracker.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/capability-execution-service.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/paid-route-admission.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/paid-route-estimates.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/pdf-service.ts",
+    "src/routes/capabilities/capabilities-routes.ts -> src/services/video-understanding-service.ts",
+    "src/routes/capabilities/capability-paid-estimate.ts -> src/services/paid-route-estimates.ts",
+    "src/scoring/code-role-scoring.ts -> src/services/model-validation-service.ts",
+    "src/services/advanced-tool-execution-service.ts -> src/services/capability-execution-service.ts",
+    "src/services/advanced-tool-execution-service.ts -> src/services/tool-execution-service.ts",
+    "src/services/api-key-rotation.ts -> src/api/middleware/api-key-auth-middleware.ts",
+    "src/services/auth-service.ts -> src/api/middleware/api-key-auth-middleware.ts",
+    "src/services/auth-service.ts -> src/services/api-key-rotation.ts",
+    "src/services/billing-entitlements-client.ts -> src/cache/redis-client.ts",
+    "src/services/billing-entitlements-client.ts -> src/utils/metrics.ts",
+    "src/services/billing-usage-tracker.ts -> src/services/prepaid-wallet-gate.ts",
+    "src/services/capability-execution-service.ts -> src/core/orchestration/orchestration-engine.ts",
+    "src/services/central-model-discovery-service.ts -> src/services/model-discovery-scheduler.ts",
+    "src/services/central-model-discovery-service.ts -> src/services/pricing-enrichment/apply-community-pricing.ts",
+    "src/services/chat-billing-cell.ts -> src/core/orchestration/triage-service.ts",
+    "src/services/chat-execution-envelope.ts -> src/services/billing-usage-tracker.ts",
+    "src/services/chat-execution-envelope.ts -> src/services/chat-stream-settlement.ts",
+    "src/services/chat-execution-envelope.ts -> src/services/prepaid-wallet-gate.ts",
+    "src/services/chat-stream-settlement.ts -> src/services/billing-usage-tracker.ts",
+    "src/services/chat-stream-settlement.ts -> src/services/prepaid-wallet-gate.ts",
+    "src/services/cogs-calibration.ts -> src/database/client.ts",
+    "src/services/cost-normalization-service.ts -> src/core/provider-operability-hub.ts",
+    "src/services/model-discovery-scheduler.ts -> src/services/model-discovery-service.ts",
+    "src/services/model-discovery-service.ts -> src/services/central-model-discovery-service.ts",
+    "src/services/model-validation-service.ts -> src/scoring/code-role-scoring.ts",
+    "src/services/paid-route-admission.ts -> src/services/billing-usage-tracker.ts",
+    "src/services/paid-route-admission.ts -> src/services/paid-route-estimates.ts",
+    "src/services/paid-route-admission.ts -> src/services/prepaid-wallet-gate.ts",
+    "src/services/paid-route-estimates.ts -> src/services/chat-billing-cell.ts",
+    "src/services/pdf-service.ts -> src/core/orchestration/orchestration-engine.ts",
+    "src/services/prepaid-wallet-gate.ts -> src/services/chat-billing-cell.ts",
+    "src/services/pricing-enrichment/apply-community-pricing.ts -> src/services/central-model-discovery-service.ts",
+    "src/services/pricing-tiers.ts -> src/services/cogs-calibration.ts",
+    "src/services/queue-priority.ts -> src/config/index.ts",
+    "src/services/queue-priority.ts -> src/domain/value-objects/organization-tier.ts",
+    "src/services/rbac-service.ts -> src/config/index.ts",
+    "src/services/rbac-service.ts -> src/database/client.ts",
+    "src/services/rbac-service.ts -> src/services/rbac-sync-service.ts",
+    "src/services/rbac-service.ts -> src/services/security-audit-service.ts",
+    "src/services/rbac-sync-service.ts -> src/database/client.ts",
+    "src/services/request-logger.ts -> src/services/systems-push.ts",
+    "src/services/request-queue-result-service.ts -> src/cache/redis-client.ts",
+    "src/services/request-queue-result-service.ts -> src/config/index.ts",
+    "src/services/request-queue-result-service.ts -> src/domain/value-objects/organization-tier.ts",
+    "src/services/request-queue-service.ts -> src/api/middleware/request-context.ts",
+    "src/services/request-queue-service.ts -> src/cache/redis-client.ts",
+    "src/services/request-queue-service.ts -> src/config/index.ts",
+    "src/services/request-queue-service.ts -> src/domain/value-objects/organization-tier.ts",
+    "src/services/request-queue-service.ts -> src/queue/dlq-manager.ts",
+    "src/services/request-queue-service.ts -> src/queue/queue-runtime-state.ts",
+    "src/services/request-queue-service.ts -> src/services/queue-priority.ts",
+    "src/services/request-queue-service.ts -> src/services/request-queue-result-service.ts",
+    "src/services/request-queue-service.ts -> src/types/index.ts",
+    "src/services/request-queue-service.ts -> src/utils/metrics.ts",
+    "src/services/security-audit-service.ts -> src/config/index.ts",
+    "src/services/security-audit-service.ts -> src/database/client.ts",
+    "src/services/security-audit-service.ts -> src/utils/metrics.ts",
+    "src/services/strategy-family.ts -> src/services/pricing-tiers.ts",
+    "src/services/strategy-tool-executor.ts -> src/core/tools/tool-registry.ts",
+    "src/services/strategy-tool-executor.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/services/systems-push.ts -> src/services/request-logger.ts",
+    "src/services/tool-execution-service.ts -> src/services/capability-execution-service.ts",
+    "src/services/video-understanding-service.ts -> src/services/capability-execution-service.ts",
+    "src/types/fastify-extended.ts -> src/api/middleware/queue-manager.ts",
+    "src/types/fastify-extended.ts -> src/api/middleware/tenant-isolation-middleware.ts",
+    "src/types/fastify-extended.ts -> src/types/index.ts",
+    "src/types/index.ts -> src/core/orchestration/capability-invoker.ts",
+    "src/types/index.ts -> src/providers/base/provider-adapter.ts",
+    "src/types/index.ts -> src/services/cost-normalization-service.ts",
+    "src/types/index.ts -> src/services/pricing-tiers.ts",
+    "src/types/model-client.ts -> src/types/index.ts",
+    "src/utils/metrics.ts -> src/database/client.ts",
+    "src/utils/metrics.ts -> src/types/fastify-extended.ts"
+  ],
+  "layerInversions": [
+    "src/cache/cache-service.ts -> src/core/orchestration/strategy-contract.ts",
+    "src/capability/assertions/discovery-emitter.ts -> src/services/model-capability-inference.ts",
+    "src/capability/assertions/discovery-emitter.ts -> src/services/model-capability-merger.ts",
+    "src/capability/assertions/structural-derivation.ts -> src/services/model-capability-merger.ts",
+    "src/capability/assertions/writer.ts -> src/services/model-capability-merger.ts",
+    "src/config/bootstrap-for-scripts.ts -> src/providers/provider-registry.ts",
+    "src/config/index.ts -> src/services/strategy-family.ts",
+    "src/config/model-catalog.ts -> src/services/model-catalog-service.ts",
+    "src/config/model-selection-config.ts -> src/core/selection/dynamic-model-selector.ts",
+    "src/config/multi-tenancy-config.ts -> src/services/billing-entitlements-client.ts",
+    "src/config/operational-routes-invariant.ts -> src/middleware/gateway_middleware.ts",
+    "src/config/secrets-manager.ts -> src/services/secret-audit-service.ts",
+    "src/core/agentic/agentic-workflow-engine.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/agents/agent-loop.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/coordination/collective-strategy-gate.ts -> src/services/strategy-family.ts",
+    "src/core/experiment/c3-experiment-configs.ts -> src/services/credit-monitor-service.ts",
+    "src/core/experiment/c3-resolvers.ts -> src/services/credit-monitor-service.ts",
+    "src/core/experiment/experiment-runner.ts -> src/services/code-execution-service.ts",
+    "src/core/experiment/experiment-runner.ts -> src/services/cost-normalization-service.ts",
+    "src/core/experiment/experiment-runner.ts -> src/services/model-catalog-service.ts",
+    "src/core/experiment/experiment-tool-catalog.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/experiment/policy/experiment-readiness-validator.ts -> src/services/credit-monitor-service.ts",
+    "src/core/feedback/execution-feedback-collector.ts -> src/services/credit-monitor-service.ts",
+    "src/core/memory/memory-scope-policy.ts -> src/services/anonymous-quota-gate.ts",
+    "src/core/memory/memory-scope-policy.ts -> src/services/free-tier-quota-gate.ts",
+    "src/core/operability/scripts/run-live-chat-operability-inventory.ts -> src/services/model-repository.ts",
+    "src/core/operability/scripts/run-provider-adapter-readiness-audit.ts -> src/services/model-catalog-service.ts",
+    "src/core/operability/scripts/run-provider-canonical-model-reprobe.ts -> src/services/model-catalog-service.ts",
+    "src/core/operability/scripts/run-provider-credential-validation-audit.ts -> src/services/model-catalog-service.ts",
+    "src/core/operability/scripts/run-provider-credit-audit.ts -> src/services/model-repository.ts",
+    "src/core/operability/scripts/run-role-eligibility-audit.ts -> src/services/model-catalog-service.ts",
+    "src/core/operability/scripts/run-system-registry-parity-audit.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/base-strategy.ts -> src/services/central-model-discovery-service.ts",
+    "src/core/orchestration/base-strategy.ts -> src/services/cost-normalization-service.ts",
+    "src/core/orchestration/base-strategy.ts -> src/services/credit-monitor-service.ts",
+    "src/core/orchestration/base-strategy.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/base-strategy.ts -> src/services/strategy-tool-executor.ts",
+    "src/core/orchestration/context-compaction-service.ts -> src/services/session-affinity-service.ts",
+    "src/core/orchestration/effective-cost-enrichment.ts -> src/services/catalog-effective-cost.ts",
+    "src/core/orchestration/execute-with-fallback.ts -> src/services/model-repository.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/routes/capabilities/capabilities-routes.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/audio-orchestration-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/central-model-discovery-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/code-execution-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/cost-normalization-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/file-generation-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/files-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/images-orchestration-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/moderations-orchestration-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/music-orchestration-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/pdf-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/pricing-tiers.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/quota-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/search-orchestration-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/session-affinity-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/strategy-family.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/systems-stream-trace.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/translation-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/video-orchestration-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/video-understanding-service.ts",
+    "src/core/orchestration/orchestration-engine.ts -> src/services/vision-orchestration-service.ts",
+    "src/core/orchestration/proactive-code-file-extra.ts -> src/services/file-generation-service.ts",
+    "src/core/orchestration/proactive-document-extra.ts -> src/services/file-generation-service.ts",
+    "src/core/orchestration/strategies/adaptive-strategy.ts -> src/services/strategy-family.ts",
+    "src/core/orchestration/strategies/agentic-strategy.ts -> src/services/strategy-tool-executor.ts",
+    "src/core/orchestration/strategies/compositor-strategy.ts -> src/services/strategy-family.ts",
+    "src/core/orchestration/strategies/consensus-plan-dry-run-service.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/strategies/consensus-strategy.ts -> src/services/strategy-tool-executor.ts",
+    "src/core/orchestration/strategies/evaluation/consensus-judge-model-resolution.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/strategies/evaluation/media-judge-model-resolution.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/strategies/media-consensus-strategy.ts -> src/services/cost-normalization-service.ts",
+    "src/core/orchestration/strategies/media-consensus-strategy.ts -> src/services/images-orchestration-service.ts",
+    "src/core/orchestration/strategies/media-consensus-strategy.ts -> src/services/media/ffmpeg-media-toolkit.ts",
+    "src/core/orchestration/strategies/media-consensus-strategy.ts -> src/services/modality/media-bestofn-guard.ts",
+    "src/core/orchestration/strategies/media-consensus-strategy.ts -> src/services/video-orchestration-service.ts",
+    "src/core/orchestration/strategies/media-deterministic-gate.ts -> src/services/media/ffmpeg-media-toolkit.ts",
+    "src/core/orchestration/strategies/media-file-invoker.ts -> src/services/file-generation-service.ts",
+    "src/core/orchestration/strategies/media-file-invoker.ts -> src/services/files-service.ts",
+    "src/core/orchestration/strategies/media-planner-strategy.ts -> src/routes/capabilities/capabilities-routes.ts",
+    "src/core/orchestration/strategies/media-planner-strategy.ts -> src/services/capability-execution-service.ts",
+    "src/core/orchestration/strategies/single-model-strategy.ts -> src/services/model-catalog-service.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/chat-execution-envelope.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/chat-stream-settlement.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/provider-failover-service.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/request-logger.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/session-affinity-service.ts",
+    "src/core/orchestration/streaming/single-model-stream.ts -> src/services/systems-trace.ts",
+    "src/core/sandbox/computer-use-tools.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/services/central-model-discovery-service.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/services/model-capability-validator.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/services/model-catalog-service.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/services/model-performance-tracker.ts",
+    "src/core/selection/dynamic-model-selector.ts -> src/services/model-repository.ts",
+    "src/core/selection/model-performance-tracker.ts -> src/services/model-performance-tracker.ts",
+    "src/core/selection/sab-candidate-index/postgres-paged-fetch.ts -> src/services/catalog-hot-path.ts",
+    "src/core/selection/sab-candidate-index/worker.ts -> src/services/catalog-hot-path.ts",
+    "src/core/tools/tool-registry.ts -> src/services/advanced-tool-execution-service.ts",
+    "src/core/tools/tool-registry.ts -> src/services/tool-execution-service.ts",
+    "src/core/training-data/trace-store.ts -> src/services/training-consent-service.ts",
+    "src/database/seed.ts -> src/services/rbac-sync-service.ts",
+    "src/providers/ailin/ailin-realtime-client.ts -> src/services/audio-orchestration-service.ts",
+    "src/providers/ailin/ailin-realtime-client.ts -> src/services/translation-service.ts",
+    "src/providers/ailin/realtime-translation-adapter.ts -> src/services/audio-orchestration-service.ts",
+    "src/providers/ailin/realtime-translation-adapter.ts -> src/services/translation-service.ts",
+    "src/providers/anthropic/anthropic-adapter.ts -> src/core/orchestration/context-size-estimator.ts",
+    "src/providers/anthropic/anthropic-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/aws-bedrock/aws-bedrock-adapter.ts -> src/core/orchestration/model-selection/dynamic-context-budget.ts",
+    "src/providers/aws-bedrock/aws-bedrock-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/aws-sagemaker/aws-sagemaker-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/azure/azure-openai-adapter.ts -> src/services/session-affinity-service.ts",
+    "src/providers/base/provider-adapter.ts -> src/core/resilience/distributed-bulkhead.ts",
+    "src/providers/base/provider-adapter.ts -> src/core/resilience/distributed-circuit-breaker.ts",
+    "src/providers/base/provider-adapter.ts -> src/core/resilience/token-bucket-limiter.ts",
+    "src/providers/catalog/catalog-provider-plugin.ts -> src/services/model-fetchers/openai-compatible-hub-model-fetcher.ts",
+    "src/providers/cerebras/cerebras-adapter.ts -> src/services/session-affinity-service.ts",
+    "src/providers/cohere/cohere-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/deepseek/deepseek-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/google/google-adapter.ts -> src/core/operability/catalog-freshness.ts",
+    "src/providers/google/google-adapter.ts -> src/core/operability/provider-failure-classification.ts",
+    "src/providers/google/google-adapter.ts -> src/core/provider-operability-hub.ts",
+    "src/providers/google/google-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/huggingface/huggingface-inference-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/jina/jina-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/mistral/mistral-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/mistral/mistral-adapter.ts -> src/services/session-affinity-service.ts",
+    "src/providers/openai-compatible-hub/openai-compatible-hub-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/openai/openai-adapter.ts -> src/core/orchestration/prompts/fallback-prompt.ts",
+    "src/providers/openai/openai-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/openai/openai-adapter.ts -> src/services/session-affinity-service.ts",
+    "src/providers/openai/realtime-client.ts -> src/core/orchestration/prompts/fallback-prompt.ts",
+    "src/providers/openrouter/openrouter-adapter.ts -> src/services/model-capability-inference.ts",
+    "src/providers/provider-plugin-system.ts -> src/services/model-discovery-service.ts",
+    "src/providers/provider-plugin-system.ts -> src/services/provider-availability-service.ts",
+    "src/providers/provider-registry.ts -> src/core/provider-operability-hub.ts",
+    "src/providers/provider-registry.ts -> src/services/model-cache-service.ts",
+    "src/providers/provider-registry.ts -> src/services/model-catalog-service.ts",
+    "src/providers/replicate/replicate-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/vertex-ai/vertex-ai-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/xai/xai-adapter.ts -> src/services/model-catalog-service.ts",
+    "src/providers/xai/xai-adapter.ts -> src/services/session-affinity-service.ts",
+    "src/types/index.ts -> src/capability/inventory-role-policy.ts",
+    "src/types/index.ts -> src/core/orchestration/capability-inference.ts",
+    "src/types/index.ts -> src/core/orchestration/capability-invoker.ts",
+    "src/types/index.ts -> src/core/orchestration/confidence-schema.ts",
+    "src/types/index.ts -> src/core/orchestration/prompts/prompt-slots.ts",
+    "src/types/index.ts -> src/core/orchestration/verification/answer-check-resolver.ts",
+    "src/types/index.ts -> src/core/orchestration/verification/execution-check.ts",
+    "src/types/index.ts -> src/core/sandbox/code-execution.ts",
+    "src/types/index.ts -> src/core/validation/c3/ablation-config.ts",
+    "src/types/index.ts -> src/core/validation/c3/scoring-policy.ts",
+    "src/types/index.ts -> src/providers/base/provider-adapter.ts",
+    "src/types/index.ts -> src/services/cost-normalization-service.ts",
+    "src/types/index.ts -> src/services/pricing-tiers.ts",
+    "src/types/threads.ts -> src/services/paid-route-admission.ts",
+    "src/utils/route-retry.ts -> src/core/resilience/retry-policy.ts"
+  ],
+  "forbiddenImports": [],
+  "routeDatabaseImports": [
+    "src/routes/admin/admin-routes.ts",
+    "src/routes/admin/api-key-rotation-routes.ts",
+    "src/routes/admin/experiment-admin-routes.ts",
+    "src/routes/admin/training-data-admin-routes.ts",
+    "src/routes/auth/auth-routes-clean.ts",
+    "src/routes/capabilities/hcra-search-routes.ts",
+    "src/routes/decisions/decisions-routes.ts",
+    "src/routes/enterprise/billing-webhooks.ts",
+    "src/routes/health/health-probes.ts",
+    "src/routes/internal/internal-api-keys-routes.ts",
+    "src/routes/internal/internal-usage-routes.ts",
+    "src/routes/jobs/jobs-routes.ts",
+    "src/routes/logs/logs-routes.ts",
+    "src/routes/models/models-config-routes.ts",
+    "src/routes/models/models-routes.ts",
+    "src/routes/observability/ci-dashboard-routes.ts",
+    "src/routes/organization/organization-settings-routes.ts",
+    "src/routes/providers/providers-routes.ts",
+    "src/routes/responses/responses-routes.ts",
+    "src/routes/status/status-routes.ts",
+    "src/routes/usage/usage-routes.ts",
+    "src/routes/user/user-management-routes.ts"
+  ],
+  "unreachable": [
+    "src/capability/embeddings/embedding-worker.ts",
+    "src/capability/normalize-model-capabilities.ts",
+    "src/config/model-catalog.ts",
+    "src/core/arbitration/arbitration-system.ts",
+    "src/core/benchmark/benchmark-judge-config.ts",
+    "src/core/benchmark/index.ts",
+    "src/core/benchmark/peer-review-ab-benchmark.ts",
+    "src/core/capabilities/model-capability-document-builder.ts",
+    "src/core/capabilities/model-capability-document.ts",
+    "src/core/collective-intelligence/index.ts",
+    "src/core/coordination/index.ts",
+    "src/core/experiment/c3-budget-authorization-gate-contract.ts",
+    "src/core/experiment/c3-dryrun-controlled-runtime-smoke-contract.ts",
+    "src/core/experiment/c3-dryrun-experiment-design-contract.ts",
+    "src/core/experiment/c3-dryrun-parity-gate-contract.ts",
+    "src/core/experiment/c3-dryrun-plan-validation-contract.ts",
+    "src/core/experiment/c3-dryrun-runtime-gate-contract.ts",
+    "src/core/experiment/c3-scope-design-contract.ts",
+    "src/core/experiment/collective-gain-rows.ts",
+    "src/core/experiment/confirmatory-experiment.ts",
+    "src/core/experiment/harness-task-file.ts",
+    "src/core/experiment/paired-inference.ts",
+    "src/core/experiment/superiority-regression.ts",
+    "src/core/operability/detect-cross-provider-catalog-leakage.ts",
+    "src/core/orchestration/dry-run/dry-run-execution-guard.ts",
+    "src/core/orchestration/dry-run/strategy-plan-only-adapter.ts",
+    "src/core/orchestration/model-selection/external-benchmarks/artificial-analysis-client.ts",
+    "src/core/orchestration/model-selection/external-benchmarks/artificial-analysis-matcher.ts",
+    "src/core/orchestration/model-selection/external-benchmarks/artificial-analysis-normalizer.ts",
+    "src/core/orchestration/model-selection/external-benchmarks/c3-eligibility-policy.ts",
+    "src/core/orchestration/model-selection/external-benchmarks/model-variant-evidence.ts",
+    "src/core/orchestration/quality-benchmark/benchlm-snapshot-adapter.ts",
+    "src/core/orchestration/quality-benchmark/lmarena-snapshot-adapter.ts",
+    "src/core/orchestration/quality-benchmark/merge-quality-snapshots.ts",
+    "src/core/orchestration/quality-benchmark/model-quality-evaluator.ts",
+    "src/core/orchestration/quality-benchmark/run-model-quality-benchmark.ts",
+    "src/core/orchestration/route-cascade-executor.ts",
+    "src/core/orchestration/route-cascade-runtime-adapter.ts",
+    "src/core/orchestration/strategies/evaluation/heuristic-test-only-evaluator.ts",
+    "src/core/orchestration/strategies/evaluation/mock-evaluator.ts",
+    "src/core/orchestration/strategy/cold-start-strategy-policy.ts",
+    "src/core/pareto/ensemble-plan-validator.ts",
+    "src/core/quality/abstention-calibration.ts",
+    "src/core/quality/reliability-triage.ts",
+    "src/core/registry/canonical-model.ts",
+    "src/core/registry/legacy-model-snapshot.ts",
+    "src/core/registry/model-offering.ts",
+    "src/core/registry/registry-builder.ts",
+    "src/core/registry/registry-snapshot.ts",
+    "src/core/registry/resolution/canonical-resolution-confidence.ts",
+    "src/core/registry/resolution/canonical-resolution-types.ts",
+    "src/core/registry/runtime-model-registry.ts",
+    "src/core/retrieval/candidate-filters.ts",
+    "src/core/retrieval/candidate-retrieval-types.ts",
+    "src/core/retrieval/candidate-retriever.ts",
+    "src/core/retrieval/candidate-sorter.ts",
+    "src/core/retrieval/contribution-aware-retriever.ts",
+    "src/core/routing-config/runtime-routing-config-provider.ts",
+    "src/core/routing-config/runtime-routing-config-types.ts",
+    "src/core/routing-config/static-routing-config-provider.ts",
+    "src/core/routing-pipeline/pareto-routing-pipeline-composer.ts",
+    "src/core/routing-pipeline/routing-pipeline-composer.ts",
+    "src/core/routing-pipeline/routing-pipeline-trace.ts",
+    "src/core/routing-pipeline/routing-pipeline-types.ts",
+    "src/core/routing/routing-decision-trace.ts",
+    "src/core/routing/routing-dry-run-handler.ts",
+    "src/core/routing/routing-explain-handler.ts",
+    "src/core/routing/routing-redaction.ts",
+    "src/core/routing/routing-trace-collector.ts",
+    "src/core/sandbox/workspace-overlay-session.ts",
+    "src/core/scoring/freshness-scorer.ts",
+    "src/core/scoring/model-scorer.ts",
+    "src/core/scoring/score-breakdown.ts",
+    "src/core/scoring/scoring-policy.ts",
+    "src/core/semantic-routing-shadow/shadow-routing-config.ts",
+    "src/core/semantic-routing-shadow/shadow-routing-logger.ts",
+    "src/core/semantic-routing-shadow/shadow-routing-metrics.ts",
+    "src/core/semantic-routing-shadow/shadow-routing-sampling.ts",
+    "src/core/semantic-routing-shadow/shadow-routing-service.ts",
+    "src/core/semantic-routing-shadow/shadow-routing-types.ts",
+    "src/core/strategy/pareto-strategy-planner-adapter.ts",
+    "src/core/strategy/strategy-decision-trace.ts",
+    "src/core/strategy/strategy-plan-validator.ts",
+    "src/core/strategy/strategy-planner.ts",
+    "src/core/strategy/strategy-policy.ts",
+    "src/core/strategy/strategy-types.ts",
+    "src/core/task-profile/task-profile-normalizer.ts",
+    "src/core/task-profile/task-profile-trace.ts",
+    "src/core/task-profile/task-profile-types.ts",
+    "src/core/task-profile/task-profiler-policy.ts",
+    "src/core/task-profile/task-profiler.ts",
+    "src/core/taxonomy/labeled-task-examples.ts",
+    "src/core/validation/c3/herding-test.ts",
+    "src/core/validation/c3/hidden-information-suite.ts",
+    "src/core/validation/c3/human-calibration.ts",
+    "src/core/validation/c3/index.ts",
+    "src/domain/value-objects/cost.ts",
+    "src/network/network-error-classifier.ts",
+    "src/network/provider-http-transport.ts",
+    "src/providers/catalog/catalog-verifier.ts",
+    "src/providers/moonshot/moonshot-adapter.ts",
+    "src/routes/admin/routing-admin-routes.ts",
+    "src/routes/auth/auth-routes.ts",
+    "src/routes/chat/catalog-cost-estimate.ts",
+    "src/routes/chat/streaming-first-chunk-timeout.ts",
+    "src/routes/user/user-routes.ts",
+    "src/services/catalog/capability-attribute-store.ts",
+    "src/services/catalog/capability-probe-job.ts",
+    "src/services/pricing-calibrator.ts",
+    "src/services/pricing-snapshot-loader.ts"
+  ],
+  "unusedExports": {
+    "src/api/middleware/api-key-cache-sync-bus.ts": ["ApiKeyCacheEvictionKind","ApiKeyCacheSyncBus"],
+    "src/api/middleware/authenticate-decorator.ts": ["AuthenticateDecoratorDeps"],
+    "src/api/middleware/route-rate-limit.ts": ["RouteRateLimitOptions"],
+    "src/application/handlers/archive-project.handler.ts": ["ArchiveProjectResult"],
+    "src/application/handlers/create-project.handler.ts": ["CreateProjectResult"],
+    "src/application/handlers/get-organization.handler.ts": ["GetOrganizationResult"],
+    "src/application/handlers/get-project.handler.ts": ["GetProjectResult"],
+    "src/application/handlers/get-user.handler.ts": ["GetUserResult"],
+    "src/application/handlers/list-api-keys.handler.ts": ["ListApiKeysResult"],
+    "src/application/handlers/list-organization-members.handler.ts": ["ListOrganizationMembersResult"],
+    "src/application/handlers/list-organizations.handler.ts": ["ListOrganizationsResult"],
+    "src/application/handlers/list-projects.handler.ts": ["ListProjectsResult"],
+    "src/application/handlers/login-user.handler.ts": ["INVALID_CREDENTIALS_MESSAGE","LoginFailureReason","LoginUserResult"],
+    "src/application/handlers/login-with-code.handler.ts": ["LoginWithCodeResult"],
+    "src/application/handlers/remove-organization-member.handler.ts": ["RemoveOrganizationMemberResult"],
+    "src/application/handlers/request-email-challenge.handler.ts": ["RequestEmailChallengeResult"],
+    "src/application/handlers/rotate-api-key.handler.ts": ["RotateApiKeyResult"],
+    "src/application/handlers/update-organization.handler.ts": ["UpdateOrganizationResult"],
+    "src/application/handlers/update-project.handler.ts": ["UpdateProjectResult"],
+    "src/application/handlers/update-user.handler.ts": ["UpdateUserResult"],
+    "src/broadcast/application/broadcast-admin-service.ts": ["BroadcastAdminServiceDeps","ErasureTally","ReplayOutcome","ReplayRequest"],
+    "src/broadcast/application/broadcast-emitter.ts": ["BroadcastEmitter"],
+    "src/broadcast/application/broadcast-metrics-job.ts": ["BroadcastMetricsJobDeps"],
+    "src/broadcast/application/broadcast-outbox-poller.ts": ["DEFAULT_POLLER_BATCH_SIZE","PollResult","PollerDeps"],
+    "src/broadcast/application/delivery-executor.ts": ["DEFAULT_DELIVERY_MAX_ATTEMPTS","DEFAULT_DELIVERY_TIMEOUT_MS","DeliveryExecutorDeps","DeliveryReport","DeliveryStatus"],
+    "src/broadcast/application/destination-config-schemas.ts": ["DestinationConfigInput","DestinationConfigValidation"],
+    "src/broadcast/application/destination-manager.ts": ["CreateDestinationInput","DestinationManagerDeps","DestinationManagerError","TenantType","UpdateDestinationInput"],
+    "src/broadcast/application/destination-resolver.ts": ["DefaultDestinationResolver","ResolverRunner"],
+    "src/broadcast/application/sampling-decision.ts": ["SamplingDecision","SamplingDecisionInput"],
+    "src/broadcast/composition/broadcast-composition-root.ts": ["__resetBroadcastCompositionForTests","getBroadcastExecutor","setBroadcastAdapterRegistry"],
+    "src/broadcast/domain/privacy-redactor.ts": ["DEFAULT_OPERATIONAL_ALLOWLIST","DEFAULT_T1_IDENTIFIER_MODES"],
+    "src/broadcast/domain/trace-envelope.ts": ["BanditStateSchema","ChoiceSchema","ContentSchema","CustomTraceMetadataSchema","EnvelopeId","EnvelopeIdSchema","Generation","GenerationModelSchema","GenerationSchema","GenerationTimingSchema","GenerationUsageSchema","MessageContentSchema","RequestId","RequestIdSchema","Resource","ResourceSchema","RoutingCandidateSchema","RoutingSchema","SpanId","SpanIdSchema","Status","StatusSchema","TenantContextSchema","ToolCallSchema","TraceEnvelopeSchema","TraceId","TraceIdSchema","isCompatibleSchemaVersion","safeParseTraceEnvelope"],
+    "src/broadcast/infrastructure/destinations/destination-adapter.ts": ["DeliveryOutcomeKind"],
+    "src/broadcast/infrastructure/destinations/webhook-adapter.ts": ["SignHeaders","WebhookConfig"],
+    "src/broadcast/infrastructure/encryption/kek-circuit-breaker.ts": ["KekBreakerOptions"],
+    "src/broadcast/infrastructure/metrics/broadcast-metrics.ts": ["BroadcastMetrics","broadcastDeliveriesTotal","broadcastDeliveryAttemptsHistogram","broadcastDeliveryLatencySeconds","broadcastDlqAdmitsTotal","broadcastDlqReplaysTotal","broadcastEgressBlockedTotal","broadcastErasuresTotal","broadcastKekCircuitState","broadcastKekUnwrapLatencySeconds","broadcastKekUnwrapsTotal","broadcastOutboxBacklogRows","broadcastOutboxLagSeconds","broadcastOutboxWritesTotal","broadcastRedactionsTotal","broadcastSamplingDecisionsTotal"],
+    "src/broadcast/infrastructure/metrics/error-class-enum.ts": ["ErrorClass"],
+    "src/broadcast/infrastructure/outbox/broadcast-outbox-writer.ts": ["BroadcastOutboxWriteResult"],
+    "src/cache/aux-redis-client-options.ts": ["AuxRedisClientLike","auxRedisRetryStrategy"],
+    "src/cache/cache-service.ts": ["CacheLayer","CacheResult"],
+    "src/cache/distributed-cache-service.ts": ["CacheGetResult","DistributedCacheService"],
+    "src/capability/assertions/discovery-emitter.ts": ["DiscoveryAssertionStats","DiscoverySignalInput","EmitDiscoveryAssertionsOptions"],
+    "src/capability/assertions/materialiser.ts": ["AssertionSource","HIERARCHY_DAMPING","HIERARCHY_PARENT_MIN","NOISE_FLOOR","isLegacyProjectionEnabled"],
+    "src/capability/assertions/tier1-diagnostic-classifier.ts": ["Tier1ClassificationResult","Tier1StructuralFacts"],
+    "src/capability/assertions/writer.ts": ["WriteAssertionOptions","WriteAssertionStats"],
+    "src/capability/embedder/embed-worker.ts": ["EmbedWorkerOptions","EmbedWorkerStats","invalidateAllEmbeddings"],
+    "src/capability/embedder/embedder.ts": ["EmbedRequest"],
+    "src/capability/embedder/openai-embedder.ts": ["OpenAIEmbedderOptions"],
+    "src/capability/embeddings/embedder.ts": ["EmbedderRequest","EmbedderResult","OpenAICompatibleEmbedder","OpenAICompatibleEmbedderConfig","resetEmbedderForTesting"],
+    "src/capability/inventory-lifecycle-policy.ts": ["InventoryLifecycleStatus","LifecyclePolicyThresholds","UniverseResolutionContext"],
+    "src/capability/inventory-role-policy.ts": ["COMMUNITY_PROVIDERS","HUB_PROVIDERS","InventoryRoleInput","SYNTHETIC_PROVIDERS","classifyInventoryRole","roleForModel"],
+    "src/capability/reader.ts": ["CapabilityReadOptions","CapabilityWithProvenance","ReadMode","__resetDefaultReadModeForTests","getDefaultReadMode","legacyToUri","uriToLegacy"],
+    "src/capability/search/capability-search-service.ts": ["ModelSearchOptions","OntologySearchHit","OntologySearchOptions"],
+    "src/client/provider-registry.ts": ["getProviderAdapter","getRegisteredProviders","hasProviderAdapter"],
+    "src/config/federation-boot-guard.ts": ["FederationSymmetricBootInput"],
+    "src/config/model-selection-config.ts": ["defaultModelSelectionConfig","envVarMappings","loadModelSelectionConfigFromEnv"],
+    "src/config/operational-routes.ts": ["OperationalRoute","isOperationalRoute"],
+    "src/config/rbac-defaults.ts": ["RoleSeed"],
+    "src/config/request-limits.ts": ["RequestLimitBody","RequestLimitCode","RequestLimitViolation","RequestLimits"],
+    "src/config/secrets-loader.ts": ["clearSecretCache","loadAllApplicationSecrets","loadSecretRequired","loadSecrets","refreshSecret"],
+    "src/config/selection-calibration.ts": ["CalibrationLoadResult","DEFAULT_SELECTION_CALIBRATION_VERSION","SelectionCalibration"],
+    "src/config/self-registration.ts": ["IDENTITY_SIGNUP_URL","SELF_REGISTRATION_DISABLED_CODE","SelfRegistrationDisabledBody","isSelfRegistrationEnabled","selfRegistrationDisabledBody"],
+    "src/config/stripe-usage-invoicing-interlock.ts": ["isPrepaidWalletGateEnabledInEnv","isStripeUsageInvoicingEnabled","isUsageInvoicingWalletOverrideSet"],
+    "src/core/benchmark/benchmark-suite.ts": ["getTasksByDifficulty"],
+    "src/core/benchmark/types.ts": ["BanditSnapshot","EvaluationMethod"],
+    "src/core/capabilities/capability-ontology.ts": ["CapabilityDefinition","CapabilityOntology"],
+    "src/core/capabilities/capability-registry.ts": ["CapabilityDefinition","getCapabilityDefinition"],
+    "src/core/contribution/contribution-explanation.ts": ["CandidateExplanationInput"],
+    "src/core/contribution/historical-execution-types.ts": ["ExecutionOutcomeClass","ExecutionStrategyId"],
+    "src/core/contribution/pair-contribution-profile.ts": ["PerModelStats"],
+    "src/core/coordination/adversarial-scenarios.ts": ["AdversarialAgent","AdversarialScenarioName","ConfidenceSpamScenarioOptions","HerdingScenarioOptions","HostileMinorityScenarioOptions","OutlierScenarioOptions","PoisoningScenarioOptions","listAdversarialAgents","makeAgents"],
+    "src/core/coordination/collective-cost-guardrail.ts": ["RoundCostEstimate"],
+    "src/core/coordination/collective-run-repository.ts": ["PersistCollectiveRunInput"],
+    "src/core/coordination/collective-synthesis-aggregator.ts": ["CollectiveSynthesisOptions","CoordinatorExecutor"],
+    "src/core/coordination/collective-topology.ts": ["SmallWorldOptions","SparseRandomOptions","TopologyFactoryOptions","TopologyKind","TopologyStats"],
+    "src/core/coordination/collective-trace.ts": ["CollectiveSpanPhase","CollectiveSpanStatus","CollectiveTraceOptions"],
+    "src/core/coordination/convergence-evaluator.ts": ["ConvergenceEvaluation"],
+    "src/core/coordination/coordinate-median-consensus.ts": ["CoordinateMedianOptions","CoordinateMedianResult"],
+    "src/core/coordination/coordination-metrics.ts": ["CollectiveTraceStats","CoordinationRunMetrics","coordinationConvergenceScore","coordinationCostTotal","coordinationCriticalRiskCount","coordinationDecisionFlipRate","coordinationFinalQuality","coordinationLatencyTotal","coordinationModelDisagreement","coordinationRoundCount","coordinationSignalConfidenceAvg","coordinationSignalConflictRate","coordinationSignalParseFailures","coordinationSignalTotal","coordinationStopReason","coordinationTokensTotal","coordinationTraceCompletionTotal","coordinationTraceSpansPerRun","coordinationTraceSpansTotal","coordinationVariableCount","coordinationVariableStability"],
+    "src/core/coordination/ensemble-coordinator-shadow.ts": ["DivergenceReport","ShadowRunOptions","detectDivergence"],
+    "src/core/coordination/per-agent-state.ts": ["PerAgentState","PerAgentStateSnapshot","SharedStateSynthesisInput"],
+    "src/core/coordination/run-replay-projection.ts": ["ReplayWireFrame"],
+    "src/core/coordination/sensitivity-prompt-adapter.ts": ["CoordinationPromptOptions"],
+    "src/core/coordination/signal-validator.ts": ["PiiRedactionResult","SignalValidationResult"],
+    "src/core/decision/conformal.ts": ["AbstainOrDecideResult","RiskCoveragePoint"],
+    "src/core/experiment/c3-resolvers.ts": ["BlockedCandidate","BudgetCandidate","OwnCandidate","PolicySource","ResolverFunnel","ResolverOutput","TopTierCandidate","TopTierClass","invalidateC3ResolverCaches","resolveBudgetLegacy","resolveBudgetStructured","resolveOwnLegacy","resolveOwnStructured","resolveTopTierLegacy","resolveTopTierStructured"],
+    "src/core/experiment/collective-gain.ts": ["ClassBaselines","ClassGain"],
+    "src/core/experiment/experiment-dataset-loader.ts": ["DatasetLoadOptions"],
+    "src/core/experiment/experiment-error-rate-breaker.ts": ["ErrorRateBreakerOptions","TRANSIENT_FAILURE_PATTERN"],
+    "src/core/experiment/go-no-go-profile-significance.ts": ["ProfileSignificanceMode"],
+    "src/core/experiment/model-freshness.ts": ["FreshnessSignal","KNOWN_FAMILIES","ModelFamily"],
+    "src/core/experiment/statistical-analysis.ts": ["AttemptRecord","HonestSuccessRate"],
+    "src/core/experiment/tool-calling-grader.ts": ["ToolGradeResult"],
+    "src/core/feedback/execution-feedback-collector.ts": ["ExecutionFeedback","ExecutionFeedbackCollector"],
+    "src/core/learning/learning-admission.ts": ["ANONYMOUS_ORG","AdmissionOutcome"],
+    "src/core/learning/prompt-variant-bandit.ts": ["VariantBanditContext","VariantSelectionResult"],
+    "src/core/learning/provider-bandit.ts": ["ProviderBandit","ProviderSelectionResult"],
+    "src/core/learning/quality-signal.ts": ["EXPERIMENT_CONTROL_FIELDS","ExecutionFailureReason","ExecutionOutcome","LearningSignalDecision","LearningSkipReason","MIN_LEARNING_SCORE_CONFIDENCE","QualityMethod","QualityProvenance","QualitySignal","ResolvedExperimentControls","carriesExperimentControls","isExperimentOrganization","isMeasuredQuality","qualitySignalFromPolicyScore","totalTokensOf"],
+    "src/core/learning/strategy-bandit-store.ts": ["APPLY_OBSERVATION_SCRIPT","ObservationInput","REPLACE_ALL_SCRIPT"],
+    "src/core/memory/end-user-memory.ts": ["stripClientMemoryFields"],
+    "src/core/memory/memory-content-policy.ts": ["MEMORY_TURN_MIN_CHARS","redactMemorySecrets"],
+    "src/core/memory/memory-metrics.ts": ["MemoryReadOutcome","MemoryWriteOutcome"],
+    "src/core/memory/memory-org-settings.ts": ["parseOrganizationMemoryEnabled"],
+    "src/core/memory/memory-scope-policy.ts": ["MEMORY_CONTEXT_ENABLED_ENV"],
+    "src/core/memory/memory-subject.ts": ["END_USER_FIELD_MAX_CHARS","EndUserIdentity","EndUserSource","EndUserUnresolvedReason","MEMORY_SUBJECT_HMAC_SECRET_ENV","normalizeEndUserField"],
+    "src/core/memory/semantic-memory-store.ts": ["MemorySearchResult","MemoryStoreOptions"],
+    "src/core/operability/apply-g2-reclassification.ts": ["ApplyG2ReclassificationInput","ApplyG2ReclassificationResult","CatalogLookupFn","G2Record"],
+    "src/core/operability/catalog-freshness.ts": ["CatalogFreshnessMode","DeprecationSignal","HealthCheckObservation"],
+    "src/core/operability/live-chat-inventory-planner.ts": ["InventoryPlanSummary","InventoryPlannerInput","PlannedProbe","SkippedProvider"],
+    "src/core/operability/operability-snapshot.ts": ["deserializeSnapshot","getRoutesForModelFamily","getRoutesForProvider","parseRouteKey","serializeSnapshot"],
+    "src/core/operability/provider-canonical-model-resolver.ts": ["CanonicalProbeConfidence","CanonicalProbeModelSource","DiscoveredModel","ResolveCanonicalProbeModelInput"],
+    "src/core/operability/provider-capability-kind.ts": ["ProviderCapabilityKind"],
+    "src/core/operability/provider-credit-audit-service.ts": ["ProviderCreditAuditDeps"],
+    "src/core/operability/provider-failure-classification.ts": ["GoogleCredentialShape","ProviderFailureClassification","ProviderFailureSignals","ProviderFailureState"],
+    "src/core/operability/provider-model-aliases.ts": ["ProviderModelAliasMap"],
+    "src/core/operability/provider-probe-registry.ts": ["ProbeInput"],
+    "src/core/operability/provider-probes/generic-list-models-probe.ts": ["GenericListModelsProbeOptions"],
+    "src/core/operability/provider-probes/ollama-probe.ts": ["OllamaProbeOptions"],
+    "src/core/operability/provider-probes/openrouter-probe.ts": ["OpenRouterProbeOptions"],
+    "src/core/operability/provider-probes/register-default-probes.ts": ["RegisterDefaultProbesOptions"],
+    "src/core/operability/provider-readiness-classifier.ts": ["AliasMismatchInput"],
+    "src/core/operability/provider-routing-taxonomy.ts": ["ProviderRoutingClassification","ProviderRoutingKind","RouterPeering"],
+    "src/core/orchestration/ailin-alias-resolver.ts": ["AliasProfile"],
+    "src/core/orchestration/delegation-ledger.ts": ["DelegationEntry","DelegationEntryInput"],
+    "src/core/orchestration/durable-run-semantics.ts": ["AcquireResult","HeartbeatResult","Lease","LeaseState","TerminalCommitResult","TerminalProof"],
+    "src/core/orchestration/evidence-vocabulary.ts": ["AdvisoryEvidenceStatus","EvidenceKind","GateReservedTerm"],
+    "src/core/orchestration/execute-ready-set.ts": ["ReadySetOutcome"],
+    "src/core/orchestration/execution-system-prompt.ts": ["injectExecutionSystemPrompt"],
+    "src/core/orchestration/failures/provider-error-classifier.ts": ["ClassifyInput"],
+    "src/core/orchestration/failures/provider-failure.ts": ["StructuredAdapterError"],
+    "src/core/orchestration/function-calling-guard.ts": ["CapabilityBearer"],
+    "src/core/orchestration/media-generation-spec.ts": ["ImageGenerationSpec","VideoGenerationSpec","VideoResolutionToken"],
+    "src/core/orchestration/media-intent-lexicon.ts": ["FILE_GEN_VERBS_EN","FILE_GEN_VERBS_PT"],
+    "src/core/orchestration/model-name-normalizer.ts": ["ModelMatchConfidence"],
+    "src/core/orchestration/model-routing/provider-discovery-alias-learner.ts": ["DiscoveryAliasCandidate","DiscoveryAliasConfidence","DiscoveryAliasMatchKind","LogicalModelTokens"],
+    "src/core/orchestration/model-selection/canonical-model-identity.ts": ["CanonicalModelIdentity","DeriveCanonicalIdentityInput"],
+    "src/core/orchestration/model-selection/live-ready-candidate-injection.ts": ["InjectLiveReadyCandidatesInput","LiveReadyDedupeKeyInput","LiveReadyInjectionRejection","LiveReadyInjectionRejectionReason","LiveReadyInjectionTraceEntry"],
+    "src/core/orchestration/model-selection/model-role-resolver.ts": ["ModelCatalogReader","OperabilityReader","ResolverDeps"],
+    "src/core/orchestration/model-selection/model-role-selection-trace.ts": ["TraceBuilderOpts"],
+    "src/core/orchestration/model-selection/quality-model-identity.ts": ["QUALITY_IDENTITY_VERSION","QualityIdentityConfidence","QualityModelIdentityInput"],
+    "src/core/orchestration/model-selection/quality-snapshot-matcher.ts": ["QualityMatchConfidence","QualityMatchKind","QualityMatchResult"],
+    "src/core/orchestration/nested-execution-context.ts": ["NestedToolGuardResult"],
+    "src/core/orchestration/observer/observer-service.ts": ["invalidateObserverBackend"],
+    "src/core/orchestration/observer/observer-templates.ts": ["BranchRosterInfo","ModelFailureInfo","ModelSuccessInfo","OpeningStrategyInfo"],
+    "src/core/orchestration/peer-output-blocks.ts": ["PeerOutput","RenderPeerOutputsOptions"],
+    "src/core/orchestration/plan-stage-admission.ts": ["PlanStageAdmission","PlanStageRefusal"],
+    "src/core/orchestration/proactive-code-file-extra.ts": ["CodeBlockCandidate","findQualifyingCodeBlocks"],
+    "src/core/orchestration/proactive-document-extra.ts": ["ParsedRecordLine"],
+    "src/core/orchestration/probe-liveness-classifier.ts": ["PROVIDER_LIVENESS_PATTERNS"],
+    "src/core/orchestration/prompts/identity-leak-guard-response.ts": ["IdentityLeakGuardLogger","IdentityLeakPath"],
+    "src/core/orchestration/prompts/jailbreak-input-shadow.ts": ["JailbreakInputMode","JailbreakInspectionOutcome"],
+    "src/core/orchestration/prompts/peer-review-prompt.ts": ["PeerReviewMode","ShouldInjectPeerReviewArgs"],
+    "src/core/orchestration/prompts/prompt-metrics.ts": ["PromptMetricAttributes","getPromptMetricSnapshot"],
+    "src/core/orchestration/prompts/untrusted-delimiting.ts": ["UntrustedDelimitingRole","UntrustedRenderer"],
+    "src/core/orchestration/request-restrictions.ts": ["RestrictableModel"],
+    "src/core/orchestration/retry-candidate-ranking.ts": ["OperabilityHubLike"],
+    "src/core/orchestration/role-selection/task-aware-quality-resolver.ts": ["TaskAwareQualityResolution"],
+    "src/core/orchestration/strategies/agentic-templates.ts": ["ResolvedTemplates"],
+    "src/core/orchestration/strategies/consensus-execution-planner.ts": ["ConsensusPlanPoolSummary","PlanInput","RoleCandidateStats"],
+    "src/core/orchestration/strategies/consensus/consensus-outlier-detector.ts": ["OutlierDetectionInput","SCORE_OUTLIER_THRESHOLD"],
+    "src/core/orchestration/strategies/cost-cascade-strategy.ts": ["CascadeAttempt"],
+    "src/core/orchestration/strategies/deadline-signal.ts": ["composeSignals"],
+    "src/core/orchestration/strategies/decider-selection.ts": ["DeciderSortOptions"],
+    "src/core/orchestration/strategies/document-critics-factory.ts": ["DocumentCriticsFactoryDeps","DocumentCriticsFactoryResult"],
+    "src/core/orchestration/strategies/evaluation/composite-evaluator.ts": ["CompositeEvaluatorOptions"],
+    "src/core/orchestration/strategies/evaluation/consensus-judge-model-resolution.ts": ["ConsensusJudgeModelResolutionDeps"],
+    "src/core/orchestration/strategies/evaluation/evaluator-config.ts": ["EvaluatorConfigMode"],
+    "src/core/orchestration/strategies/evaluation/evaluator-factory.ts": ["EvaluatorFactoryDeps"],
+    "src/core/orchestration/strategies/evaluation/provider-document-judge-client.ts": ["ProviderDocumentJudgeClientOptions"],
+    "src/core/orchestration/strategies/evaluation/provider-media-judge-client.ts": ["ProviderMediaJudgeClientOptions"],
+    "src/core/orchestration/strategies/evaluation/strategy-output-evaluator.ts": ["CandidateArtifact","SubScores","TextCandidateArtifact"],
+    "src/core/orchestration/strategies/evaluation/structural-evaluator.ts": ["StructuralOutputEvaluatorOptions"],
+    "src/core/orchestration/strategies/evaluation/task-specific-evaluator.ts": ["TaskKind","TaskSpecificEvaluatorOptions"],
+    "src/core/orchestration/strategies/family-persist.ts": ["ExecutionSignalOptions"],
+    "src/core/orchestration/strategies/file-deterministic-gate.ts": ["FileGateConstraints","FileGateStatus","FileGateViolation"],
+    "src/core/orchestration/strategies/image-deterministic-gate.ts": ["ImageDimensionConstraint","ImageGateResult","ImageGateStatus","ImageGateViolation"],
+    "src/core/orchestration/strategies/media-deterministic-gate.ts": ["DeterministicGateStatus","DeterministicGateViolation","DurationConstraint","ResolutionConstraint"],
+    "src/core/orchestration/strategies/media-file-invoker.ts": ["ChatSingleCall"],
+    "src/core/orchestration/strategies/media-planner-repository.ts": ["PersistMediaPlanRunInput"],
+    "src/core/orchestration/strategies/media-triage-schema.ts": ["MediaRoutingCapability","MediaRoutingClassification","MediaRoutingConstraints","MediaRoutingConstraintsSchema","MediaRoutingFlow"],
+    "src/core/orchestration/strategies/preferred-model-helper.ts": ["PreferredModelResolution"],
+    "src/core/orchestration/strategies/quality-ranking.ts": ["QualityProvenance","QualityRanking"],
+    "src/core/orchestration/strategies/tri-role-collective-strategy.ts": ["AuditorVerdict","RoleDecision","TriRole"],
+    "src/core/orchestration/strategies/verified-code-strategy.ts": ["TestsSource","VerifiedCodeDecision","VerifiedCodeDeps","VerifiedCodeSettings","parseJsonObject","resolveVerifiedCodeSettings"],
+    "src/core/orchestration/strategy-admission.ts": ["AdmissionOptions","isContextualAdmissionEnabled"],
+    "src/core/orchestration/streaming/single-stream-rollout.ts": ["SingleStreamExecutionMode"],
+    "src/core/orchestration/strict-model.ts": ["StrictModelFailure"],
+    "src/core/orchestration/task-context.ts": ["BuildTaskPromptInput","CLIENT_SYSTEM_PREAMBLE","TASK_CONTEXT_ENV","TASK_CONTEXT_MAX_TOKENS_ENV","TaskPreservingPrompt"],
+    "src/core/orchestration/triage-fallback-model.ts": ["FallbackTriageModelOptions","averageCostPer1k","defaultTriageModelHealth"],
+    "src/core/orchestration/triage-learning-system.ts": ["StrategyPerformanceMetrics","TriageDecisionOutcome"],
+    "src/core/orchestration/verification/internal-oracle.ts": ["InternalOracle"],
+    "src/core/orchestration/verification/linear-regex.ts": ["LinearRegex","MAX_STEPS"],
+    "src/core/orchestration/wire-provenance.ts": ["ModelServedEntry"],
+    "src/core/quality/judge-schema.ts": ["IssueSeverity","IssueSeveritySchema","JudgeIssue"],
+    "src/core/replay/historical-replay-loader.ts": ["ReplayLoaderResult"],
+    "src/core/replay/historical-replay-metrics.ts": ["ComputeMetricsInput"],
+    "src/core/replay/historical-replay-report.ts": ["BuildReplayReportInput"],
+    "src/core/replay/historical-replay-runner.ts": ["ReplayRunnerInput","ReplayRunnerResult"],
+    "src/core/replay/historical-replay-split.ts": ["SplitOptions"],
+    "src/core/replay/historical-replay-types.ts": ["SelectorId"],
+    "src/core/resilience/bulkhead-pattern.ts": ["BulkheadStats","bulkheadManager"],
+    "src/core/sandbox/sandbox-audit.ts": ["AgentStepAuditRecord","SandboxAuditRecord"],
+    "src/core/selection/diversity-scorer.ts": ["ClassifiedModelKey","DiversityAxisDrop","DiversityAxisId","DiversityMode","DiversitySelectionOptions","DiversitySelectionResult","DiversityStepTrace","resolveCapabilityTierKey"],
+    "src/core/selection/model-selection-cache.ts": ["ModelSelectionCache","resetModelSelectionCache"],
+    "src/core/selection/performance-monitor.ts": ["ModelSelectionPerformanceMonitor","resetPerformanceMonitor"],
+    "src/core/selection/sab-candidate-index/types.ts": ["MainToWorkerRebuildMessage","WorkerReadyMessage","WorkerRebuildFailedMessage","WorkerRebuiltMessage"],
+    "src/core/selection/sab-candidate-index/worker-memory-guard.ts": ["RssPeakTracker"],
+    "src/core/selection/selection-criteria-validator.ts": ["ValidationResult"],
+    "src/core/selection/selection-metrics.ts": ["ExecutionFailureCause","ProviderRegistryState","RejectionReason","SelectionMetricName","recordFallbackToRanked","recordHubChosenOverNative","recordProviderRegistryState","recordSelectionRejection"],
+    "src/core/training-data/pii-measure.ts": ["MAX_TOKEN_RUN","hasOversizedTokenRun"],
+    "src/core/training-data/trace-v2.ts": ["CandidateLabel","ContentStatus","LabelSource","MAX_CANDIDATES","MAX_PROMPT_CHARS","TraceCandidate","TraceScoreInput"],
+    "src/core/validation/quality-validator.ts": ["QualityValidator","ValidationContext","ValidationIssue"],
+    "src/database/connection-url.ts": ["DEFAULT_POOLER_PORT","DIRECT_TRANSACTION_MAX_WAIT_MS","DIRECT_TRANSACTION_TIMEOUT_MS","DatabaseEnv","DatabaseTargetDescription","POOLER_TRANSACTION_MAX_WAIT_MS","POOLER_TRANSACTION_TIMEOUT_MS","PrismaUrlOptions","isPostgresUrl"],
+    "src/database/pool-metrics.ts": ["DEFAULT_POOL_SAMPLE_INTERVAL_MS","PoolMetricsOptions","PoolMetricsSource","recordPoolError"],
+    "src/database/prisma-runner.ts": ["prismaConfigPath","projectRoot","runPrismaCommandWithInput"],
+    "src/database/startup-db-check.ts": ["DatabaseProbe","NON_RETRYABLE_STARTUP_DB_ERROR_CODES","RunStartupDbCheckParams","StartupProbeClientFactory"],
+    "src/domain/entities/organization.entity.ts": ["OrganizationProps"],
+    "src/domain/entities/project.entity.ts": ["ProjectProps"],
+    "src/domain/events/api-key-rotated.event.ts": ["ApiKeyRotatedData"],
+    "src/domain/events/organization-tier-downgraded.event.ts": ["OrganizationTierDowngradedData"],
+    "src/domain/events/organization-tier-upgraded.event.ts": ["OrganizationTierUpgradedData"],
+    "src/domain/events/user-created.event.ts": ["UserCreatedData"],
+    "src/domain/value-objects/organization-settings.ts": ["organizationSettingsOverridesSchema"],
+    "src/domain/value-objects/organization-tier.ts": ["TierLimits"],
+    "src/infrastructure/mappers/user-persistence-mapper.ts": ["mapUserAggregateToPrismaBatch"],
+    "src/observability/media-usage-from-raw.ts": ["ExtractedMediaUsage","MediaUsageUnit","RecordMediaUsageParams"],
+    "src/providers/ailin/realtime-translation-adapter.ts": ["TranslationSessionConfig"],
+    "src/providers/aivideoapi/aivideoapi-adapter.ts": ["AivideoapiAdapterConfig"],
+    "src/providers/anthropic/message-content-shape.ts": ["MessageContentShapeMode"],
+    "src/providers/aws-bedrock/aws-bedrock-adapter.ts": ["AWSBedrockAdapterConfig"],
+    "src/providers/base/moderation-prompt.ts": ["ModerationAnalysisError"],
+    "src/providers/base/tool-transcript.ts": ["ToolTranscriptRepair"],
+    "src/providers/base/web-search-citations.ts": ["CitedResult","CitedSearchOutput"],
+    "src/providers/bfl/bfl-adapter.ts": ["BflAdapterConfig"],
+    "src/providers/byteplus/byteplus-adapter.ts": ["BYTEPLUS_DEFAULT_BASE_URL","BytePlusAdapterConfig"],
+    "src/providers/bytez/bytez-adapter.ts": ["BytezAdapterConfig"],
+    "src/providers/catalog/multi-deployment-parser.ts": ["DeploymentSpec"],
+    "src/providers/catalog/provider-catalog.schema.ts": ["CapabilityHintSchema","DocumentCapabilityAttributesSchema","ImageCapabilityAttributesSchema","PricingModeSchema","ProviderAuthSchemeSchema","ProviderEndpointPathsSchema","ProviderIntegrationClassSchema","ProviderIntegrationModeSchema","ProviderSupportsSchema","ValidatedProviderCatalogEntry","VideoCapabilityAttributesSchema"],
+    "src/providers/cloudflare/cloudflare-workers-ai-adapter.ts": ["CloudflareWorkersAIAdapterConfig"],
+    "src/providers/featherless/featherless-adapter.ts": ["FeatherlessAdapterConfig"],
+    "src/providers/gemini-openai/gemini-openai-adapter.ts": ["GeminiOpenAIAdapterConfig"],
+    "src/providers/github-models/github-models-adapter.ts": ["GitHubModelsAdapterConfig"],
+    "src/providers/groq/groq-adapter.ts": ["GroqReasoningOptions"],
+    "src/providers/huggingface/huggingface-inference-adapter.ts": ["HuggingFaceInferenceAdapterConfig"],
+    "src/providers/inworld/inworld-adapter.ts": ["InworldSTTResponse","InworldVoiceCloneResult","InworldVoiceSample"],
+    "src/providers/jina/jina-adapter.ts": ["JinaAdapterConfig"],
+    "src/providers/lmstudio/lmstudio-adapter.ts": ["LmStudioAdapterConfig"],
+    "src/providers/ollama/ollama-adapter.ts": ["OllamaAdapterConfig"],
+    "src/providers/openai-compatible-hub/hub-stream-usage.ts": ["HubStreamUsagePolicySource"],
+    "src/providers/own-model/own-model-adapter.ts": ["OwnModelConfig","resetOwnModelAdapter"],
+    "src/providers/perplexity/perplexity-adapter.ts": ["PerplexityChatResponse","PerplexitySearchOptions"],
+    "src/providers/provider-plugin-system.ts": ["PluginRegistrationResult","UsageStats"],
+    "src/providers/recraft/recraft-adapter.ts": ["RecraftAdapterConfig"],
+    "src/providers/rekaai/rekaai-adapter.ts": ["RekaAIAdapterConfig"],
+    "src/providers/runwayml/runwayml-adapter.ts": ["RunwayMLAdapterConfig"],
+    "src/providers/sap/sap-ai-core-adapter.ts": ["SapAiCoreAdapterConfig"],
+    "src/providers/snowflake/snowflake-cortex-adapter.ts": ["SnowflakeCortexAdapterConfig"],
+    "src/providers/topaz/topaz-adapter.ts": ["TopazAdapterConfig"],
+    "src/providers/upstage/upstage-adapter.ts": ["UpstageAdapterConfig"],
+    "src/providers/v0/v0-adapter.ts": ["V0AdapterConfig"],
+    "src/providers/vercel-ai-gateway/vercel-ai-gateway-adapter.ts": ["VercelGatewayModelId"],
+    "src/providers/vllm/vllm-adapter.ts": ["VllmAdapterConfig"],
+    "src/providers/voyage/voyage-adapter.ts": ["VoyageAdapterConfig","VoyageRerankRequest","VoyageRerankResponse"],
+    "src/providers/wandb/wandb-adapter.ts": ["WandbAdapterConfig"],
+    "src/providers/watsonx/watsonx-adapter.ts": ["WatsonxAdapterConfig"],
+    "src/providers/writer/writer-adapter.ts": ["WriterAdapterConfig"],
+    "src/providers/xiaomi/xiaomi-mimo-adapter.ts": ["XiaomiMimoAdapterConfig"],
+    "src/providers/xinference/xinference-adapter.ts": ["XinferenceAdapterConfig","XinferenceRerankRequest","XinferenceRerankResponse","XinferenceRerankResult"],
+    "src/routes/capabilities/capability-paid-estimate.ts": ["CapabilityCostClass"],
+    "src/routes/chat/degraded-response-status.ts": ["DegradedResponseHttpStatus"],
+    "src/routes/chat/provider-capabilities.ts": ["CapabilitiesRegistry","FallbackModelsResolver","ModelSource","ProviderAvailabilityInfo","ProviderCapabilitiesInfo","ProviderCapabilitiesPayload","ProviderModelInfo"],
+    "src/routes/enterprise/subscription-self-service-policy.ts": ["CatalogPlan","SELF_SERVICE_MAX_TRIAL_DAYS","SelfServiceSubscriptionBody","SelfServiceSubscriptionDecision","planLabelOf"],
+    "src/routes/models/models-dedup.ts": ["CatalogDedupResult"],
+    "src/routes/models/models-list-serialization.ts": ["AILIN_STRATEGY_TIER_DISCOVERY_SOURCE","ModelsFacetBucket","ModelsListFacets","ModelsPage"],
+    "src/routes/models/models-route-errors.ts": ["ModelsRouteErrorResponse"],
+    "src/routes/models/strategy-descriptors.ts": ["StrategyTargetDescriptor"],
+    "src/routes/organization/organization-settings-write-policy.ts": ["PLATFORM_OWNED_SETTINGS_KEYS","SettingsWriteDecision","TENANT_WRITABLE_SETTINGS_KEYS"],
+    "src/routes/providers/build-providers-list.ts": ["DiscoveredProviderRecord","ProviderAvailabilityEntry","ProvidersListEntry"],
+    "src/runtime/sandbox-harness.ts": ["HARNESS_CAPTURE_CHARS","HarnessOptions","SandboxInlineScript","extractVerdict"],
+    "src/scoring/code-role-scoring.ts": ["BACKEND_CAPS","DATA_SCIENCE_CAPS","FRONTEND_CAPS","RoleScore"],
+    "src/scoring/code-scoring.ts": ["CODE_CAPABILITIES","CodeModelScore","CodeModelTier","getCodeModelTier"],
+    "src/services/agent-run-queue-service.ts": ["AgentRunProcessor"],
+    "src/services/agent-service.ts": ["AgentRunStatus","CreateAgentOptions","CreateAgentRunOptions","UpdateAgentOptions","encodeAgentRunCursor","serializeAgent"],
+    "src/services/anonymous-output-tripwire.ts": ["AnonymousOutputViolation"],
+    "src/services/auth-attempt-guard.ts": ["AuthAttemptGuardSettings","AuthAttemptStore","AuthLockState","RedisAuthAttemptStore","loadAuthAttemptGuardSettings"],
+    "src/services/auto-implicit-ceiling.ts": ["DEFAULT_IMPLICIT_CEILING_MIN_USD","ImplicitHoldResult","ImplicitHoldSizing","ImplicitHoldWallet"],
+    "src/services/auto-preset-billing.ts": ["AutoBillingDispositionInput","ChatActingUserHints","FreeReason","isNonBillablePlanId"],
+    "src/services/batch-service.ts": ["BatchCancelOptions","BatchCancelResult","BatchCreateOptions","BatchCreateResult","BatchGetOptions","BatchListItem","BatchListOptions","BatchListResult"],
+    "src/services/billing-entitlements-client.ts": ["BillingEntitlements","EntitlementsBasis","TenantEntitlementsResolution"],
+    "src/services/billing-usage-aggregation.ts": ["UsageAggregationParams","UsageAggregationResult"],
+    "src/services/billing-usage-report-client.ts": ["UsageReportEntry"],
+    "src/services/catalog-snapshot-publisher.ts": ["CatalogSnapshotPublishOutcome","CatalogSnapshotRedis"],
+    "src/services/catalog/capability-attribute-draft-service.ts": ["AttributeDraftListItem","AutoPromoteIfAgreesInput","UnpromotedDraft"],
+    "src/services/chat-execution-envelope.ts": ["AnonymousAuditOutcome","ChatExecutionEnvelopeInit","ChatExecutionPath","StreamDeltaVerdict"],
+    "src/services/chat-output-moderation-gate.ts": ["ChatOutputForModeration"],
+    "src/services/client-usage-event-policy.ts": ["CLIENT_EVENT_MAX_AGE_MS","CLIENT_EVENT_MAX_FUTURE_SKEW_MS","CLIENT_EVENT_TYPE_NAMESPACES","ClientUsageEventsDecision","isAllowedClientEventType"],
+    "src/services/code-analysis-service.ts": ["AnalysisSyncResponse","DependencyNode","DependencyPayload","FileAnalysisPayload","SemanticSearchResult","SymbolPayload","SymbolReference"],
+    "src/services/collective-strategy-billing.ts": ["CollectiveBillingCell"],
+    "src/services/context-caching-service.ts": ["CachedContext","CreateCachedContextResult","DeleteCachedContextResult","ListCachedContextsResult","UseCachedContextResult","getContextCachingService"],
+    "src/services/decision-service.ts": ["CreateDecisionOptions","DecisionActor","DecisionStatus","EvidenceLevel","UpdateDecisionOptions","encodeDecisionCursor","serializeDecision"],
+    "src/services/discovery-lease.ts": ["AcquireDiscoveryLeaseOptions","DEFAULT_DISCOVERY_LEASE_OP_TIMEOUT_MS","DiscoveryLease","DiscoveryLeaseAcquisition"],
+    "src/services/email-service.ts": ["EmailMessage"],
+    "src/services/explicit-model-guard.ts": ["ExplicitModelCheck","UnknownModelErrorBody"],
+    "src/services/file-upload-policy.ts": ["ContentCheck","MAX_FILENAME_BYTES","UploadPurpose"],
+    "src/services/google-maps-service.ts": ["GoogleMapsDirectionsRequest","GoogleMapsDirectionsResult","GoogleMapsGeocodeRequest","GoogleMapsGeocodeResult","GoogleMapsPlaceDetailsRequest","GoogleMapsPlaceDetailsResult","GoogleMapsPlaceSearchRequest","GoogleMapsPlaceSearchResult","GoogleMapsReverseGeocodeRequest"],
+    "src/services/idempotency-service.ts": ["IdempotencyBeginResult"],
+    "src/services/image-candidate-judge.ts": ["ImageCandidateInput","ImageCandidateJudge","loadImageJudgeConfigFromEnv","resetImageCandidateJudgeForTesting"],
+    "src/services/incremental-indexing-service.ts": ["ChangeDetectionResult","CheckpointState"],
+    "src/services/media/generate-media-tool-caps.ts": ["AppliedGenerateMediaCaps","FiredCap","GenerateMediaCapsDecision","GenerateMediaCapsLimits","GenerateMediaCapsMode","GenerateMediaToolRequest","GenerateMediaToolType"],
+    "src/services/modality-cost.ts": ["ModalityCostFields"],
+    "src/services/modality/media-bestofn-guard.ts": ["BestOfNDecision","BestOfNInput"],
+    "src/services/modality/media-guard-core.ts": ["CandidateBucket","GuardMode","GuardOutcome"],
+    "src/services/modality/modality-fallback-driver.ts": ["ModalityFallbackArgs","ModalityFallbackResult"],
+    "src/services/model-capability-inference.ts": ["CapabilityInferenceInput","CapabilityTier","DedicatedSpecialization","EndpointCompatibilityLevel","ModelModalities","inferCapabilityTiers"],
+    "src/services/model-capability-merger.ts": ["MergedCapabilities","isStrongSource","mergeCapabilities"],
+    "src/services/model-capability-validator.ts": ["CapabilityValidationResult","ValidationTestResult"],
+    "src/services/model-discovery-scheduler.ts": ["DiscoverySchedule","ModelDiscoveryScheduler"],
+    "src/services/model-fetchers/model-capability-patterns.ts": ["CapabilityPattern"],
+    "src/services/model-fetchers/provider-model-fetcher.ts": ["ProviderModelFetcher"],
+    "src/services/model-performance-baseline.ts": ["DiscoveryPerformancePrior","MeasuredPerformanceBaseline","MeasuredPerformanceStamp"],
+    "src/services/model-validation-service.ts": ["ModelValidationService","ModelValidationStats","ValidationTest"],
+    "src/services/moderation-config.ts": ["DEFAULT_CHUNK_CHARS","DEFAULT_FLOOR_CATEGORIES","DEFAULT_MAX_CHUNKS","DEFAULT_MAX_IMAGES","DEFAULT_MAX_IMAGE_REF_CHARS","InputOverflowMode","ModerationFailMode","ModerationFloorMode","UnscreenableMediaMode"],
+    "src/services/moderation-content.ts": ["BODY_TEXT_KEYS","PackedText"],
+    "src/services/moderations-orchestration-service.ts": ["ModerationOptions","ModerationResult"],
+    "src/services/paid-session-slots.ts": ["SessionSlotScope","__resetSessionSlotsForTests"],
+    "src/services/pdf-isolated-parser.ts": ["DEFAULT_PDF_PARSE_LIMITS","OpenWorkerOptions","PDF_WORKER_SOURCE","PdfInfoResult","PdfIsolationFailure","PdfParseLimits","PdfScreenshotResult","PdfTextResult"],
+    "src/services/pricing-tier-billing.ts": ["GateOutcome"],
+    "src/services/provider-failover-service.ts": ["FailoverAttempt","FailoverResult"],
+    "src/services/rerank-orchestration-service.ts": ["MAX_RERANK_DOCUMENT_CHARS","RerankOptions","RerankOrchestrationResult","resetRerankOrchestrationServiceForTesting"],
+    "src/services/retrieval-orchestration-service.ts": ["RETRIEVAL_DEFAULT_MAX_CHUNKS","RETRIEVAL_DEFAULT_TOP_K","RetrievalChunk","RetrievalOptions","RetrievalRerankInfo","RetrievalResult","resetRetrievalOrchestrationServiceForTesting"],
+    "src/services/search-orchestration-service.ts": ["ExtractOptions","ExtractResult","SearchOptions","SearchResult"],
+    "src/services/secret-audit-service.ts": ["SecretAuditRecord"],
+    "src/services/strategy-hold-ttl.ts": ["HoldTtlRequestShape"],
+    "src/services/systems-push.ts": ["AnonymousOperationalInput","splitProviderModel"],
+    "src/services/systems-trace.ts": ["AttributeValue"],
+    "src/services/translation-segmenter.ts": ["TextPart"],
+    "src/services/translation-session-ownership.ts": ["TranslationSessionOwnershipConflictError"],
+    "src/types/assistants.ts": ["VectorStoreSearchResult","VectorStoreSearchResultContent"],
+    "src/types/fastify-extended.ts": ["CacheRoutesModule","CodebaseAnalysisRoutesModule","CodebaseRoutesModule","EnterpriseBillingRoutesModule","EnterpriseQuotaRoutesModule","EnterpriseUsageAnalyticsRoutesModule","ExtendedFastifyReply","FastifyLoggerConfig","InitializeProviderRegistry","MetricsRouteModule","ProviderRegistry","QueueRoutesModule","RouteRegistrationFunction","SetProviderRegistry","StatusRoutesModule","ToolsRoutesModule"],
+    "src/types/model-metadata.schema.ts": ["BalanceStatus","BalanceStatusEnum","EquivalenceGroupId","ModelId","ModelMetadata","ModelMetadataSchema","ModelPerformanceSchema","ModelPerformanceTyped","ModelUid","ProviderId","asEquivalenceGroupId","asModelId","asModelUid","asProviderId","parseModelMetadata","readMetadataField"],
+    "src/types/provider-request-types.ts": ["ChatMessage","JSONSchema","ToolDefinition"],
+    "src/utils/bounded-concurrency.ts": ["BoundedConcurrencyResult","PerKeyLimiterOptions"],
+    "src/utils/branding.ts": ["ResponsesIdentityShape","getBrandingConfig","isBrandingEnabled"],
+    "src/utils/client-ip.ts": ["ClientIpRequest","TrustedProxyConfig","getSocketAddress"],
+    "src/utils/context-headers.ts": ["CanonicalIdentityContext","resolveTenantId","resolveWorkspaceId"],
+    "src/utils/custom-errors.ts": ["AuthenticationError","CacheConnectionError","CacheError","ConfigurationError","DatabaseConnectionError","DatabaseError","DatabaseQueryError","ExpiredTokenError","InvalidAPIKeyError","ModelNotFoundError","NoAvailableProviderError","OrchestrationError","ProviderAuthenticationError","ProviderRateLimitError","ProviderUnavailableError","RateLimitError","StrategyExecutionError","TimeoutError","toApplicationError"],
+    "src/utils/media-n-cap.ts": ["NExceedsLimitBody"],
+    "src/utils/media-rest-guard.ts": ["MediaGuardControl","MediaGuardMode","MediaGuardOutcome"],
+    "src/utils/prisma-error-helpers.ts": ["isPrismaInitializationError","isPrismaValidationError"],
+    "src/utils/reasoning-effort.ts": ["ReasoningEffortSource","ResolvedReasoningEffort"],
+    "src/utils/route-retry.ts": ["RouteRetryOptions"],
+    "src/utils/security.ts": ["generateSecureJWTSecret","getRateLimitKey","isValidCORSOrigin","sanitizeErrorMessage","validateAPIKeyFormat","validateModelId","validateProviderName"],
+    "src/utils/single-flight-last-good.ts": ["SingleFlightLastGood","SingleFlightLastGoodOptions"],
+    "src/utils/sse.ts": ["SSE_EVENTS"],
+    "src/utils/tool-schema-sanitizer.ts": ["SanitizeToolSchemasOptions","ToolLike","ToolSchemaNormalizationEvent"],
+    "src/workers/batch-progress-store.ts": ["BatchLineCheckpoint"],
+    "src/workers/worker-http-handler.ts": ["DEFAULT_WORKER_READINESS_TIMEOUT_MS","WorkerHttpHandler"]
+  },
+  "rawUnsafe": {
+    "src/capability/assertions/discovery-emitter.ts": 1,
+    "src/capability/assertions/probe-emitter.ts": 1,
+    "src/capability/assertions/writer.ts": 4,
+    "src/capability/embeddings/embedding-worker.ts": 5,
+    "src/core/memory/semantic-memory-store.ts": 2,
+    "src/core/selection/dynamic-model-selector.ts": 2,
+    "src/core/selection/sab-candidate-index/worker.ts": 1,
+    "src/jobs/cogs-calibration-job.ts": 3,
+    "src/jobs/metadata-backfill-job.ts": 1,
+    "src/jobs/pricing-integrity-job.ts": 3,
+    "src/routes/capabilities/hcra-search-routes.ts": 12,
+    "src/routes/decisions/decisions-routes.ts": 1,
+    "src/routes/logs/logs-routes.ts": 1,
+    "src/services/central-model-discovery-service.ts": 1,
+    "src/services/model-repository.ts": 1,
+    "src/services/request-logger.ts": 1
+  }
+}

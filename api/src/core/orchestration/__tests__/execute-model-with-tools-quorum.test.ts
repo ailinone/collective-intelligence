@@ -18,10 +18,16 @@
  * `strategyExecutionMode: 'quorumOnly'` lets a tool auto-execute WITHOUT
  * being unconditionally `safeForStrategies:true`, but ONLY when a strict
  * majority of the collective's voters (passed in via the new `quorumVoters`
- * parameter) independently proposed the EXACT SAME call — reusing
+ * parameter) independently proposed the SAME tool — reusing
  * `computeQuorumToolCall()` (core/aggregation/response-aggregator.ts), the
  * same mechanism the response aggregator itself already used for its
  * post-hoc tool_calls policy.
+ *
+ * F1 (2026-10-20): quorum agreement is on the tool NAME only — models
+ * essentially never reproduce identical free-form args (E2E farol, prod),
+ * which made quorumOnly tools unreachable. Once the name has majority
+ * approval, the model's OWN call (its own args) executes through the normal
+ * tool loop.
  *
  * This suite drives the REAL `executeModelWithTools` on a real (if minimal)
  * concrete strategy — not a mirrored copy of the gate logic — so a
@@ -39,12 +45,18 @@
  * anything under `src/core/orchestration/__tests__/**` is excluded from the
  * bare `vitest.ci.config.ts`.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { SingleModelStrategy } from '../strategies/single-model-strategy';
 import { toolRegistry } from '@/core/tools/tool-registry';
 import type { ChatResponse, ChatRequest, Model, ModelExecution } from '@/types';
+import { REQUEST_TENANT } from '@/types';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import type { ModelResponse } from '@/core/aggregation/response-aggregator';
+
+// Tool-argument moderation reads the tenant policy from the database; not under test here.
+vi.mock('@/services/inline-moderation-service', () => ({
+  inlineModerationService: { screen: async () => ({ allowed: true }) },
+}));
 
 const TOOL_NAME = 'test_quorum_media_tool';
 
@@ -95,20 +107,38 @@ function finalResponse(): ChatResponse {
   } as ChatResponse;
 }
 
-function voterResponse(args: string, modelId: string): ModelResponse {
+function voterResponse(args: string, modelId: string, name = TOOL_NAME): ModelResponse {
   return {
     modelId,
     modelName: modelId,
-    response: toolCallResponse(args, `${modelId}-call`),
-    cost: 0,
-    durationMs: 1,
-    success: true,
+    response: {
+      id: 'r-toolcall',
+      object: 'chat.completion',
+      created: 0,
+      model: 'm',
+      choices: [
+        {
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              { id: `${modelId}-call`, type: 'function', function: { name, arguments: args } },
+            ],
+          },
+          finish_reason: 'tool_calls',
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    } as ChatResponse,
   };
 }
 
 const REQUEST: ChatRequest = {
   model: 'auto',
   messages: [{ role: 'user', content: 'make a video of a cat' }],
+  // Stamped by the orchestration engine in production; strategy tools run only for a tenant.
+  [REQUEST_TENANT]: { organizationId: 'org-1', userId: 'user-1' },
 };
 const MODEL = { id: 'm', name: 'm' } as Model;
 const ADAPTER = {} as ProviderAdapter;
@@ -176,13 +206,29 @@ describe('executeModelWithTools() — quorumOnly auto-execution gate', () => {
     expect(execution.artifacts).toBeUndefined();
   });
 
-  it('does NOT auto-execute when voters do not reach a strict majority on this exact call', async () => {
+  it('does NOT auto-execute when no tool NAME reaches a strict majority among voters', async () => {
     const strategy = strategyWithMockedExecution([toolCallResponse('{"prompt":"a cat"}')]);
     const quorumVoters = [
-      voterResponse('{"prompt":"a cat"}', 'v1'),
-      voterResponse('{"prompt":"a dog"}', 'v2'),
-      voterResponse('{"prompt":"a bird"}', 'v3'),
+      voterResponse('{"prompt":"a cat"}', 'v1', TOOL_NAME),
+      voterResponse('{"prompt":"a cat"}', 'v2', 'test_other_tool'),
+      voterResponse('{"prompt":"a bird"}', 'v3', 'test_third_tool'),
     ];
+    toolRegistry.register({
+      name: 'test_other_tool',
+      description: 'decoy tool for name-split test',
+      category: 'video',
+      safeForStrategies: false,
+      strategyExecutionMode: 'quorumOnly',
+      handler: async (_args, toolCallId) => ({ tool_call_id: toolCallId, success: true, output: 'x' }),
+    });
+    toolRegistry.register({
+      name: 'test_third_tool',
+      description: 'decoy tool for name-split test',
+      category: 'video',
+      safeForStrategies: false,
+      strategyExecutionMode: 'quorumOnly',
+      handler: async (_args, toolCallId) => ({ tool_call_id: toolCallId, success: true, output: 'x' }),
+    });
 
     const execution = await strategy.executeModelWithTools(
       ADAPTER,
@@ -232,7 +278,31 @@ describe('executeModelWithTools() — quorumOnly auto-execution gate', () => {
     ]);
   });
 
-  it('matches quorum regardless of JSON key order (normalized args, via the same computeQuorumToolCall() the aggregator uses)', async () => {
+  it('quorum agreement is on the tool NAME: voters with divergent args still authorize execution, which runs with the model\'s OWN args', async () => {
+    const modelArgs = '{"prompt":"a cat riding a bike"}';
+    const strategy = strategyWithMockedExecution([toolCallResponse(modelArgs), finalResponse()]);
+    const quorumVoters = [
+      voterResponse('{"prompt":"gato de bicicleta"}', 'v1'),
+      voterResponse('{"prompt":"a kitten on a bicycle"}', 'v2'),
+      voterResponse('{"prompt":"something else entirely"}', 'v3', 'test_other_tool'),
+    ];
+
+    const execution = await strategy.executeModelWithTools(
+      ADAPTER,
+      MODEL,
+      REQUEST,
+      'primary',
+      5,
+      undefined,
+      quorumVoters
+    );
+
+    expect(handlerCallCount).toBe(1);
+    expect(lastHandlerArgs).toEqual({ prompt: 'a cat riding a bike' });
+    expect(execution.response?.choices?.[0]?.finish_reason).toBe('stop');
+  });
+
+  it('matches quorum regardless of JSON key order in the model\'s own call (2 of 2 voters is a strict majority on the name)', async () => {
     const strategy = strategyWithMockedExecution([
       toolCallResponse('{"prompt":"p","duration":5}'),
       finalResponse(),

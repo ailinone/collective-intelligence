@@ -30,6 +30,11 @@
  * aplica o lote uma única vez (tabela usage_report_events). Um 409
  * `idempotency_retry` (corrida perdida no insert) ou `idempotent: true`
  * (replay) é sucesso do ponto de vista deste caller — log info e pronto.
+ * Já um 409 `idempotency_key_conflict` é FALHA real: outro payload sob a
+ * mesma chave significa que ESTE lote não foi aplicado — a constraint é
+ * global (sem escopo de tenant), então callers que reportam lotes
+ * diferentes para a mesma execução lógica (ex.: o espelho de dinheiro vs.
+ * os contadores do plano) precisam de chaves namespaced distintas.
  *
  * ## Flag
  *
@@ -41,7 +46,7 @@
 
 import { logger } from '@/utils/logger';
 import { noteFailOpen } from '@/utils/metrics';
-import { getBillingActorHeaders } from '@/services/billing-actor-token';
+import { getBillingActorHeaders, invalidateBillingActorToken } from '@/services/billing-actor-token';
 import { billableTenantId } from '@/services/billing-tenant-resolver';
 
 const log = logger.child({ component: 'billing-usage-report-client' });
@@ -109,16 +114,45 @@ export async function reportUsageToBilling(
     });
 
     if (response.status === 409) {
-      // Corrida de insert perdida OU replay: o lote já está aplicado do
-      // lado de lá sob a MESMA chave — é sucesso para este caller.
-      log.info(
-        { organizationId, idempotencyKey },
-        'billing usage report returned 409 (already applied under this key) -- treating as success'
+      // billing distingue DOIS 409s pelo body.error_code: `idempotency_retry`
+      // (corrida de insert perdida, MESMO payload — o lote está aplicado) e
+      // `idempotency_key_conflict` (OUTRO payload já vive sob esta chave —
+      // NADA foi aplicado). Tratar qualquer 409 como sucesso mascarava o
+      // conflito: uma colisão de chave entre duas batches diferentes era
+      // logada como "aplicado" com o lote no chão (review da wallet
+      // 2026-10-23, P0-2). Conflito é FALHA — o caller precisa de chave
+      // distinta, não de retry com a mesma.
+      let errorCode = '';
+      try {
+        errorCode = String(
+          ((await response.json()) as { error_code?: unknown } | null)?.error_code ?? ''
+        );
+      } catch {
+        // Body ilegível: tratar como conflito (fail-closed — o retry ladder
+        // do caller decide; nenhum caminho aqui finge sucesso sem proof).
+      }
+      if (errorCode === 'idempotency_retry') {
+        log.info(
+          { organizationId, idempotencyKey },
+          'billing usage report 409 idempotency_retry (insert race lost, batch applied) -- success'
+        );
+        return true;
+      }
+      log.error(
+        { organizationId, idempotencyKey, errorCode: errorCode || '(unreadable)' },
+        'billing usage report 409 idempotency_key_conflict -- NOTHING applied under this key; caller must namespace its key'
       );
-      return true;
+      noteFailOpen('billing_usage_report_idempotency_conflict', { organizationId });
+      return false;
     }
 
     if (!response.ok) {
+      // 401/403 with the Bearer attached means the MINTED token is rejected
+      // (rotated audience/allowlist/JWKS) — drop the cache so the next call
+      // re-mints instead of 403ing forever (P2, wallet review 2026-10-23).
+      if (response.status === 401 || response.status === 403) {
+        invalidateBillingActorToken();
+      }
       log.warn(
         { status: response.status, organizationId },
         'billing usage report returned a non-2xx status -- dropping this batch (counters are cumulative; next report carries future usage)'

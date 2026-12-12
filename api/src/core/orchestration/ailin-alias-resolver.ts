@@ -22,6 +22,11 @@
  */
 
 import type { ChatRequest, AilinRuntimeConstraints } from '@/types';
+import {
+  DIVERSITY_MODE_AXIS_WEIGHTS,
+  DIVERSITY_REQUEST_METADATA_KEY,
+  type DiversityRequestPrefs,
+} from '../selection/diversity-scorer';
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'alias-resolver' });
@@ -316,28 +321,15 @@ const BUILT_IN_ALIASES: Record<string, AliasProfile> = {
     model_count: 2,
     ailin_constraints: { requiredCapabilities: ['chat', 'reasoning'] },
   },
-  'ailin-pipeline': {
-    description:
-      'Strategy pipeline — compose strategies sequentially (e.g., debate then collaborative)',
-    strategy: 'compositor',
-    quality_target: 0.85,
-    model_count: 5,
-    diversity_mode: 'max-provider',
-  },
-  'ailin-compositor': {
-    description: 'Strategy compositor — compose multiple strategies as pipeline, parallel, or DAG',
-    strategy: 'compositor',
-    quality_target: 0.85,
-    model_count: 5,
-    diversity_mode: 'max-provider',
-  },
-  'ailin-workflow': {
-    description: 'Strategy workflow — DAG of sub-strategies with explicit dependencies',
-    strategy: 'compositor',
-    quality_target: 0.9,
-    model_count: 7,
-    diversity_mode: 'max-provider',
-  },
+  // REMOVED (I4/A05b §4(ii), G7): 'ailin-pipeline', 'ailin-compositor' and
+  // 'ailin-workflow' pointed at strategy 'compositor', which has no
+  // implementation and is not registered — any request using them without an
+  // explicit strategy of its own failed with 400 invalid_strategy. Roadmap
+  // decision (R-item in the I4 report): either implement CompositorStrategy
+  // (pipeline/DAG composition over getSiblingStrategy, requires the nested
+  // execution guards) or delete 'compositor' from the type unions/maps for
+  // good. Until then these aliases are gone rather than shipping a broken
+  // 400 — callers now fall through to normal auto routing.
   'ailin-research': {
     description:
       'Deep research — parallel investigation with evidence ranking and confidence-based synthesis',
@@ -433,7 +425,20 @@ export function resolveAilinAlias(alias: string | undefined): AliasProfile | nul
  * Only overrides fields that the alias specifies — preserves explicit user settings.
  */
 export function applyAliasToRequest(request: ChatRequest, profile: AliasProfile): ChatRequest {
-  return {
+  return applyAliasWithDiversity(request, profile);
+}
+
+/**
+ * applyAliasToRequest previously dropped `diversity_mode` (and `model_count`)
+ * on the floor — the alias declared an intent no runtime consumer ever saw
+ * (audit A08b 2.6: dead config). The mode is now mapped to concrete axis
+ * weights (selection/diversity-scorer) and propagated through
+ * `request.metadata[ailin_diversity]`, which the collective strategies read
+ * when selecting executors. Explicit user settings still win: an existing
+ * `ailin_diversity` entry is never overwritten.
+ */
+function applyAliasWithDiversity(request: ChatRequest, profile: AliasProfile): ChatRequest {
+  const base: ChatRequest = {
     ...request,
     strategy: request.strategy ?? (profile.strategy as ChatRequest['strategy']) ?? request.strategy,
     quality_target: request.quality_target ?? profile.quality_target,
@@ -441,6 +446,20 @@ export function applyAliasToRequest(request: ChatRequest, profile: AliasProfile)
     prefer_speed: request.prefer_speed ?? profile.prefer_speed,
     ailin_constraints:
       request.ailin_constraints ?? (profile.ailin_constraints as ChatRequest['ailin_constraints']),
+  };
+
+  if (!profile.diversity_mode) return base;
+  const existingMetadata = base.metadata ?? {};
+  if (existingMetadata[DIVERSITY_REQUEST_METADATA_KEY] !== undefined) return base;
+  return {
+    ...base,
+    metadata: {
+      ...existingMetadata,
+      [DIVERSITY_REQUEST_METADATA_KEY]: {
+        mode: profile.diversity_mode,
+        axis_weights: DIVERSITY_MODE_AXIS_WEIGHTS[profile.diversity_mode],
+      } satisfies DiversityRequestPrefs,
+    },
   };
 }
 

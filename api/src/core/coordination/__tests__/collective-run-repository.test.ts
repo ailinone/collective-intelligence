@@ -303,6 +303,16 @@ describe('buildCollectiveSignalCreatePayloads', () => {
     expect(payloads.map((p) => p.agentId)).toEqual(['a', 'b', 'c']);
     expect(payloads.map((p) => p.round)).toEqual([1, 1, 2]);
   });
+
+  it('0007a: round-trips participantIndex when the signal carries it', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([makeSignal({ participantIndex: 2 })]);
+    expect(payloads[0].participantIndex).toBe(2);
+  });
+
+  it('0007a: participantIndex null when absent (no backfill semantics)', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([makeSignal({})]);
+    expect(payloads[0].participantIndex).toBeNull();
+  });
 });
 
 // ─── CoordinationConfig with all knobs survives the JSON round-trip ─────
@@ -817,6 +827,17 @@ describe('buildDebateSignalCreatePayloads (F4.1 audit-flow extension)', () => {
     expect(payloads[0].outputTokens).toBe(300);
     expect(String(payloads[0].costUsd)).toBe('0.0345');
   });
+
+  it('0007a: round-trips debater participantIndex; synthesis without index stays null', () => {
+    const payloads = buildDebateSignalCreatePayloads([
+      makeDebateSignal({ participantIndex: 0 }),
+      makeDebateSignal({ participantIndex: 1 }),
+      makeDebateSignal({ role: 'moderator', decisionType: 'synthesis' }),
+    ]);
+    expect(payloads[0].participantIndex).toBe(0);
+    expect(payloads[1].participantIndex).toBe(1);
+    expect(payloads[2].participantIndex).toBeNull();
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -968,5 +989,246 @@ describe('buildExpertPanelSignalCreatePayloads (F4.1 audit-flow extension)', () 
     const payloads = buildExpertPanelSignalCreatePayloads(makeExpertPanelInput().signals);
     const synthesis = payloads[3].decisionValue as Record<string, unknown>;
     expect(synthesis.domain).toBeUndefined();
+  });
+
+  it('0007a: round-trips expert/reviewer participantIndex; coordinator stays null', () => {
+    const payloads = buildExpertPanelSignalCreatePayloads([
+      makeExpertPanelSignal({ participantIndex: 0 }),
+      makeExpertPanelSignal({ round: 2, role: 'reviewer', decisionType: 'cross-review', participantIndex: 1 }),
+      makeExpertPanelSignal({ round: 3, role: 'coordinator', decisionType: 'synthesis' }),
+    ]);
+    expect(payloads[0].participantIndex).toBe(0);
+    expect(payloads[1].participantIndex).toBe(1);
+    expect(payloads[2].participantIndex).toBeNull();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 0007b — DAG parent edges (`parents` JSONB, derived in the builders)
+// ═══════════════════════════════════════════════════════════════════════════
+
+type ParentsRef = { round: number; agentId: string };
+
+function parentsOf(p: { parents: unknown }): ParentsRef[] | null {
+  return (p.parents ?? null) as ParentsRef[] | null;
+}
+
+describe('buildCollectiveSignalCreatePayloads — 0007b generic parents', () => {
+  it('round-1 signals have no derivable parents (null)', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([makeSignal({ round: 1 })]);
+    expect(parentsOf(payloads[0])).toBeNull();
+  });
+
+  it('round-N signals chain to every signal of round N-1', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([
+      makeSignal({ round: 1, agentId: 'agent-a' }),
+      makeSignal({ round: 1, agentId: 'agent-b' }),
+      makeSignal({ round: 2, agentId: 'agent-c' }),
+    ]);
+    expect(parentsOf(payloads[2])).toEqual([
+      { round: 1, agentId: 'agent-a' },
+      { round: 1, agentId: 'agent-b' },
+    ]);
+    // earlier rounds are unaffected
+    expect(parentsOf(payloads[0])).toBeNull();
+    expect(parentsOf(payloads[1])).toBeNull();
+  });
+
+  it('round with no predecessor signals yields null (not empty array)', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([makeSignal({ round: 3 })]);
+    expect(parentsOf(payloads[0])).toBeNull();
+  });
+
+  it('explicit s.parents passes through untouched', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([
+      makeSignal({ round: 2, agentId: 'agent-c', parents: [{ round: 1, agentId: 'agent-a' }] }),
+      makeSignal({ round: 1, agentId: 'agent-b' }),
+    ]);
+    expect(parentsOf(payloads[0])).toEqual([{ round: 1, agentId: 'agent-a' }]);
+  });
+
+  it('explicit empty s.parents stays an explicit root (not null)', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([
+      makeSignal({ round: 2, agentId: 'agent-c', parents: [] }),
+      makeSignal({ round: 1, agentId: 'agent-b' }),
+    ]);
+    expect(parentsOf(payloads[0])).toEqual([]);
+  });
+
+  it('malformed passthrough entries are dropped; valid ones survive', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([
+      makeSignal({
+        round: 2,
+        agentId: 'agent-c',
+        parents: [
+          { round: 1, agentId: 'agent-a' },
+          { round: 'one' },
+          { agentId: 'agent-x' },
+          { round: Number.NaN, agentId: 'agent-y' },
+          { round: 1, agentId: '' },
+        ] as unknown as CoordinationSignal['parents'],
+      }),
+      makeSignal({ round: 1, agentId: 'agent-b' }),
+    ]);
+    expect(parentsOf(payloads[0])).toEqual([{ round: 1, agentId: 'agent-a' }]);
+  });
+
+  it('all-malformed passthrough falls back to the round-N−1 derivation', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([
+      makeSignal({ round: 1, agentId: 'agent-a' }),
+      makeSignal({
+        round: 2,
+        agentId: 'agent-c',
+        parents: [{ round: 'bogus' }, 42, null],
+      } as unknown as CoordinationSignal),
+    ]);
+    expect(parentsOf(payloads[1])).toEqual([{ round: 1, agentId: 'agent-a' }]);
+  });
+
+  it('non-array truthy s.parents is ignored (falls back to derivation)', () => {
+    const payloads = buildCollectiveSignalCreatePayloads([
+      makeSignal({ round: 1, agentId: 'agent-a' }),
+      makeSignal({ round: 2, agentId: 'agent-c', parents: {} } as unknown as CoordinationSignal),
+    ]);
+    expect(parentsOf(payloads[1])).toEqual([{ round: 1, agentId: 'agent-a' }]);
+  });
+});
+
+describe('buildTriRoleSignalCreatePayloads — 0007b parents (prompt-visibility rules)', () => {
+  it('planner is a root; solver t2 sees only the planner; auditor sees planner + previous solver', () => {
+    const payloads = buildTriRoleSignalCreatePayloads(makeTriRoleInput().transcript);
+    expect(parentsOf(payloads[0])).toEqual([]);
+    expect(parentsOf(payloads[1])).toEqual([{ round: 1, agentId: 'planner-turn-1' }]);
+    expect(parentsOf(payloads[2])).toEqual([
+      { round: 1, agentId: 'planner-turn-1' },
+      { round: 2, agentId: 'solver-turn-2' },
+    ]);
+  });
+
+  it('solver t≥3 gains auditor-(k-1) ONLY when that verdict said revise', () => {
+    const transcript = (verdictStatus: 'accept' | 'revise') => [
+      makeTriRoleTurn({ turn: 1, role: 'planner' }),
+      makeTriRoleTurn({ turn: 2, role: 'solver' }),
+      makeTriRoleTurn({
+        turn: 3,
+        role: 'auditor',
+        verdict: { status: verdictStatus, feedback: 'fb', inferred: false },
+      }),
+      makeTriRoleTurn({ turn: 4, role: 'solver' }),
+    ];
+    const revised = buildTriRoleSignalCreatePayloads(transcript('revise'));
+    const accepted = buildTriRoleSignalCreatePayloads(transcript('accept'));
+
+    expect(parentsOf(revised[3])).toEqual([
+      { round: 1, agentId: 'planner-turn-1' },
+      { round: 3, agentId: 'auditor-turn-3' },
+    ]);
+    // ACCEPT means the feedback block never entered the solver's prompt
+    expect(parentsOf(accepted[3])).toEqual([{ round: 1, agentId: 'planner-turn-1' }]);
+  });
+});
+
+describe('buildDebateSignalCreatePayloads — 0007b parents', () => {
+  it('openings are roots; responses and synthesis consume every prior debater signal', () => {
+    const signals = [
+      makeDebateSignal({ round: 1, agentName: 'GPT-5', decisionType: 'opening' }),
+      makeDebateSignal({
+        round: 1,
+        agentName: 'Claude Sonnet',
+        modelId: 'anthropic/claude-sonnet',
+        providerId: 'anthropic',
+        decisionType: 'opening',
+      }),
+      makeDebateSignal({
+        round: 2,
+        agentName: 'GPT-5',
+        decisionType: 'response',
+        respondingTo: 'Claude Sonnet',
+      }),
+      makeDebateSignal({
+        round: 3,
+        agentName: 'GPT-5',
+        role: 'moderator',
+        decisionType: 'synthesis',
+        text: 'Synthesis...',
+      }),
+    ];
+    const payloads = buildDebateSignalCreatePayloads(signals);
+
+    expect(parentsOf(payloads[0])).toEqual([]);
+    expect(parentsOf(payloads[1])).toEqual([]);
+    // buildDebateHistory injects ALL prior positions into the response
+    // prompt, not just the respondingTo excerpt
+    expect(parentsOf(payloads[2])).toEqual([
+      { round: 1, agentId: 'debater-GPT-5-round-1' },
+      { round: 1, agentId: 'debater-Claude Sonnet-round-1' },
+    ]);
+    expect(parentsOf(payloads[3])).toEqual([
+      { round: 1, agentId: 'debater-GPT-5-round-1' },
+      { round: 1, agentId: 'debater-Claude Sonnet-round-1' },
+      { round: 2, agentId: 'debater-GPT-5-round-2' },
+    ]);
+  });
+
+  it('a response whose respondingTo matches nothing still links the real history (no fabricated edge)', () => {
+    const signals = [
+      makeDebateSignal({ round: 1, agentName: 'GPT-5', decisionType: 'opening' }),
+      makeDebateSignal({
+        round: 2,
+        agentName: 'GPT-5',
+        decisionType: 'response',
+        respondingTo: 'Ghost Debater',
+      }),
+    ];
+    const payloads = buildDebateSignalCreatePayloads(signals);
+    expect(parentsOf(payloads[1])).toEqual([{ round: 1, agentId: 'debater-GPT-5-round-1' }]);
+  });
+});
+
+describe('buildExpertPanelSignalCreatePayloads — 0007b parents', () => {
+  it('consultations are roots; cross-review points at the reviewed consultation', () => {
+    const payloads = buildExpertPanelSignalCreatePayloads(makeExpertPanelInput().signals);
+    expect(parentsOf(payloads[0])).toEqual([]);
+    expect(parentsOf(payloads[1])).toEqual([]);
+    expect(parentsOf(payloads[2])).toEqual([
+      { round: 1, agentId: 'expert-Claude Sonnet-round-1' },
+    ]);
+  });
+
+  it('synthesis consumes ONLY the consultation opinions — never cross-reviews', () => {
+    const payloads = buildExpertPanelSignalCreatePayloads(makeExpertPanelInput().signals);
+    const synthesisParents = parentsOf(payloads[3]);
+    expect(synthesisParents).toHaveLength(2);
+    expect(synthesisParents).toEqual([
+      { round: 1, agentId: 'expert-GPT-5-round-1' },
+      { round: 1, agentId: 'expert-Claude Sonnet-round-1' },
+    ]);
+  });
+
+  it('synthesis resolves correctly without cross-review (round-2 synthesis)', () => {
+    const signals = [
+      makeExpertPanelSignal({ agentName: 'GPT-5', decisionType: 'expert-opinion' }),
+      makeExpertPanelSignal({
+        agentName: 'Claude Sonnet',
+        modelId: 'anthropic/claude-sonnet',
+        providerId: 'anthropic',
+        decisionType: 'expert-opinion',
+      }),
+      makeExpertPanelSignal({
+        round: 2,
+        agentName: 'GPT-5',
+        role: 'coordinator',
+        decisionType: 'synthesis',
+        text: 'Synthesis...',
+        schedulerName: 'pin-or-quality',
+        decisionReason: 'quality-fallback',
+      }),
+    ];
+    const payloads = buildExpertPanelSignalCreatePayloads(signals);
+    expect(payloads[2].round).toBe(2);
+    expect(parentsOf(payloads[2])).toEqual([
+      { round: 1, agentId: 'expert-GPT-5-round-1' },
+      { round: 1, agentId: 'expert-Claude Sonnet-round-1' },
+    ]);
   });
 });

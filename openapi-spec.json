@@ -2744,7 +2744,21 @@
         "tags": [
           "Chat"
         ],
-        "description": "Create a chat completion with intelligent multi-model orchestration. Supports streaming and non-streaming modes. Automatically selects the best model based on requirements, cost, and quality targets.",
+        "description": "Create a chat completion with intelligent multi-model orchestration. Supports streaming and non-streaming modes. Automatically selects the best model based on requirements, cost, and quality targets. Send an Idempotency-Key header to retry a non-streaming request without running (or billing) it twice. On non-streaming requests, when every provider attempt fails the response is 503 with an x-degraded header, never a 200 carrying placeholder text.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Makes a non-streaming request safe to retry. The same key with the same body within 24 hours returns the original 2xx response again, marked with the Idempotency-Replayed: true response header, without running or billing the request a second time. The same key with a different body is rejected with 409 idempotency_key_reuse, and a retry that arrives while the first request is still running is rejected with 409 idempotency_in_progress. Keys are scoped to the authenticated organization, trimmed of surrounding whitespace, and limited to 255 characters (a longer key gets 400 idempotency_key_invalid). X-Idempotency-Key is accepted as an alias. Only 2xx results are cached, so a failed or 503 attempt can be retried with the same key. Streaming requests (stream true) and requests without the header are not affected. If the idempotency store is unavailable the request is refused with a retryable 503 idempotency_store_unavailable instead of running unprotected.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "example": "7c1a9f52-3b0e-4f0e-9b6e-0d6f5a1c2e44"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -3015,6 +3029,9 @@
                   "task_type": {
                     "type": "string",
                     "description": "Ailin-specific: Task type hint (e.g., \"code-generation\", \"analysis\", \"creative\") for better model selection"
+                  },
+                  "rag_config": {
+                    "$ref": "#/components/schemas/RagConfig"
                   }
                 },
                 "required": [
@@ -3176,15 +3193,22 @@
                       "nullable": true
                     },
                     "ailin_metadata": {
-                      "type": "object",
-                      "additionalProperties": true,
-                      "description": "Ailin-specific metadata about the completion (model used, provider, cost, etc.)"
+                      "$ref": "#/components/schemas/AilinMetadata"
                     }
                   }
                 }
               }
             },
             "headers": {
+              "Idempotency-Replayed": {
+                "description": "Present with the value true when this body is a replay of the response cached for the same Idempotency-Key. Absent on a first execution.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              },
               "X-Request-Id": {
                 "description": "Unique request identifier for end-to-end tracing.",
                 "schema": {
@@ -3295,7 +3319,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "$ref": "#/components/responses/IdempotencyConflict"
           },
           "422": {
             "$ref": "#/components/responses/UnprocessableEntity"
@@ -3305,6 +3329,9 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
           }
         },
         "operationId": "postChatCompletions",
@@ -3903,7 +3930,7 @@
           "Capabilities"
         ],
         "summary": "Execute the agentic media-composition planner",
-        "description": "LOTE AT (Part 2, gated behind MEDIA_PLANNER_ENABLED, default off): agentic media-composition planner. A cheap heuristic (no LLM call) decides whether a request is multi-capability or attribute-constrained enough to warrant the bounded planner loop; most requests are refused with `media_planner_not_applicable` rather than executed here — see `/v1/capabilities/{capability}/execute` for the normal single-capability path.",
+        "description": "Part 2, gated behind MEDIA_PLANNER_ENABLED, default off): agentic media-composition planner. A cheap heuristic (no LLM call) decides whether a request is multi-capability or attribute-constrained enough to warrant the bounded planner loop; most requests are refused with `media_planner_not_applicable` rather than executed here — see `/v1/capabilities/{capability}/execute` for the normal single-capability path.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -4845,7 +4872,21 @@
         "tags": [
           "Responses"
         ],
-        "description": "OpenAI Responses API compatible endpoint. Creates a model response for the given input with optional tool calling and web search.",
+        "description": "OpenAI Responses API compatible endpoint. Creates a model response for the given input with optional tool calling and web search. Send an Idempotency-Key header to retry a non-streaming request without running (or billing) it twice. On non-streaming requests, when every provider attempt fails the response is 503 with an x-degraded header and a body whose status is failed.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Makes a non-streaming request safe to retry. The same key with the same body within 24 hours returns the original 2xx response again, marked with the Idempotency-Replayed: true response header, without running or billing the request a second time. The same key with a different body is rejected with 409 idempotency_key_reuse, and a retry that arrives while the first request is still running is rejected with 409 idempotency_in_progress. Keys are scoped to the authenticated organization, trimmed of surrounding whitespace, and limited to 255 characters (a longer key gets 400 idempotency_key_invalid). X-Idempotency-Key is accepted as an alias. Only 2xx results are cached, so a failed or 503 attempt can be retried with the same key. Streaming requests (stream true) and requests without the header are not affected. If the idempotency store is unavailable the request is refused with a retryable 503 idempotency_store_unavailable instead of running unprotected.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "example": "7c1a9f52-3b0e-4f0e-9b6e-0d6f5a1c2e44"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -5175,6 +5216,14 @@
                         },
                         "total_duration_ms": {
                           "type": "number"
+                        },
+                        "degraded": {
+                          "type": "boolean",
+                          "description": "True when every provider attempt failed and the output is the placeholder rather than a real model answer. On a non-streaming request the HTTP status is 503 in that case."
+                        },
+                        "degraded_reason": {
+                          "type": "string",
+                          "description": "Machine-readable reason for degraded, when known."
                         }
                       },
                       "additionalProperties": true
@@ -5184,6 +5233,15 @@
               }
             },
             "headers": {
+              "Idempotency-Replayed": {
+                "description": "Present with the value true when this body is a replay of the response cached for the same Idempotency-Key. Absent on a first execution.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true"
+                  ]
+                }
+              },
               "X-Request-Id": {
                 "description": "Unique request identifier for end-to-end tracing.",
                 "schema": {
@@ -5211,7 +5269,7 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "$ref": "#/components/responses/IdempotencyConflict"
           },
           "422": {
             "$ref": "#/components/responses/UnprocessableEntity"
@@ -5221,6 +5279,9 @@
           },
           "500": {
             "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
           }
         },
         "operationId": "postResponses",
@@ -31834,6 +31895,1923 @@
           }
         }
       }
+    },
+    "/v1/runs/{runId}/events": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve runs runId events",
+        "description": "Retrieve runs runId events.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/runs/{runId}/events as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getRunsByrunIdEvents",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/models/strategies": {
+      "get": {
+        "tags": [
+          "Models"
+        ],
+        "summary": "Retrieve models strategies",
+        "description": "Retrieve models strategies.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/models/strategies as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getModelsStrategies",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      }
+    },
+    "/v1/agents": {
+      "post": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Create or execute agents",
+        "description": "Create or execute agents.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "postAgents",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      },
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve agents",
+        "description": "Retrieve agents.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getAgents",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      }
+    },
+    "/v1/agents/{agentId}": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve agents agentId",
+        "description": "Retrieve agents agentId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/{agentId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getAgentsByagentId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Update agents agentId",
+        "description": "Update agents agentId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/{agentId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "patchAgentsByagentId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Delete agents agentId",
+        "description": "Delete agents agentId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/{agentId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "deleteAgentsByagentId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "governance",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agents/{agentId}/runs": {
+      "post": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Create or execute agents agentId runs",
+        "description": "Create or execute agents agentId runs.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/{agentId}/runs as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "postAgentsByagentIdRuns",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve agents agentId runs",
+        "description": "Retrieve agents agentId runs.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/{agentId}/runs as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getAgentsByagentIdRuns",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agents/runs/{runId}": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve agents runs runId",
+        "description": "Retrieve agents runs runId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/runs/{runId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getAgentsRunsByrunId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/agents/runs/{runId}/cancel": {
+      "post": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Create or execute agents runs runId cancel",
+        "description": "Create or execute agents runs runId cancel.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/agents/runs/{runId}/cancel as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "postAgentsRunsByrunIdCancel",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/runs/{runId}": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve runs runId",
+        "description": "Retrieve runs runId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/runs/{runId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getRunsByrunId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/runs/{runId}/cancel": {
+      "post": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Create or execute runs runId cancel",
+        "description": "Create or execute runs runId cancel.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/runs/{runId}/cancel as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "postRunsByrunIdCancel",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "runId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/decisions": {
+      "post": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Create or execute decisions",
+        "description": "Create or execute decisions.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/decisions as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "postDecisions",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      },
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve decisions",
+        "description": "Retrieve decisions.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/decisions as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getDecisions",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      }
+    },
+    "/v1/decisions/{decisionId}": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve decisions decisionId",
+        "description": "Retrieve decisions decisionId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/decisions/{decisionId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getDecisionsBydecisionId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "decisionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Update decisions decisionId",
+        "description": "Update decisions decisionId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/decisions/{decisionId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "patchDecisionsBydecisionId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-producer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "decisionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/routing-decisions": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve routing decisions",
+        "description": "Retrieve routing decisions.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/routing-decisions as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getRoutingdecisions",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      }
+    },
+    "/v1/logs": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve logs",
+        "description": "Retrieve logs.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/logs as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getLogs",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      }
+    },
+    "/v1/logs/{requestId}": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve logs requestId",
+        "description": "Retrieve logs requestId.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/logs/{requestId} as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getLogsByrequestId",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        },
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/tools/catalog": {
+      "get": {
+        "tags": [
+          "Advanced"
+        ],
+        "summary": "Retrieve tools catalog",
+        "description": "Retrieve tools catalog.\n\nEnterprise contract notes:\n- Purpose: exposes /v1/tools/catalog as a governed API capability inside the CI Fabric.\n- Preconditions: requires valid authentication unless explicitly marked as public.\n- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.\n- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.\n- Observability: request and correlation identifiers are propagated for traceability.\n- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.",
+        "operationId": "getToolsCatalog",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "description": "Unique request identifier for end-to-end tracing.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Correlation-Id": {
+                "description": "Correlation identifier propagated across internal services.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableEntity"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        },
+        "x-collective-intelligence": {
+          "contributionType": "signal-consumer",
+          "artifactsProduced": [
+            "traces"
+          ],
+          "artifactsConsumed": [
+            "policies",
+            "org_settings",
+            "quotas",
+            "request_context"
+          ],
+          "aggregationOrSynthesis": "Combines request intent, policy constraints, and tenant context to produce deterministic outputs within the CI Fabric.",
+          "feedbackLoops": "Feeds telemetry, evaluation signals, and human feedback into quality gates and policy refinement cycles.",
+          "provenanceAndAttribution": "Associates user, organization, model, and tool provenance with requestId/correlationId for end-to-end attribution.",
+          "governanceAndPrivacyBoundaries": "Applies tenant isolation, retention controls, redaction rules, and auditable policy enforcement boundaries.",
+          "failureModesAndCiImpact": "Potential CI impact includes stale memory, missing attribution links, policy mismatches, and reduced synthesis quality."
+        }
+      }
     }
   },
   "components": {
@@ -31889,6 +33867,352 @@
           "timestamp": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "RagConfig": {
+        "type": "object",
+        "description": "Ailin-specific native RAG, accepted on POST /v1/chat/completions only. Retrieves the most relevant chunks from the named vector stores (scoped to the caller's organization), using the text of the last user message as the query, and injects them as a grounding context message before the conversation runs. The chunk text is treated as untrusted data. The sources actually injected are reported in ailin_metadata.retrieval. Retrieval is fail-soft: if it cannot run (the last user message has no text, or the stores error) the request proceeds without grounding and ailin_metadata.retrieval is absent. Omit the field for no retrieval.",
+        "required": [
+          "vector_store_ids"
+        ],
+        "properties": {
+          "vector_store_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            },
+            "description": "Vector store IDs to search. Only stores owned by your organization are queried. IDs are trimmed and de-duplicated."
+          },
+          "top_k": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 5,
+            "description": "Per-store nearest-neighbour depth."
+          },
+          "max_chunks": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 8,
+            "description": "Hard cap on the total number of chunks injected across all stores."
+          },
+          "score_threshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "description": "Drop retrieved chunks whose cosine similarity is below this value."
+          }
+        }
+      },
+      "RagRetrieval": {
+        "type": "object",
+        "description": "Provenance of the native RAG retrieval behind a response. Present only when the request carried a rag_config and at least one chunk was injected.",
+        "required": [
+          "chunks",
+          "store_ids",
+          "chunk_count"
+        ],
+        "properties": {
+          "chunks": {
+            "type": "array",
+            "description": "Chunks injected into the prompt, ordered by descending similarity.",
+            "items": {
+              "type": "object",
+              "required": [
+                "vector_store_id",
+                "file_id",
+                "score",
+                "content_preview"
+              ],
+              "properties": {
+                "vector_store_id": {
+                  "type": "string"
+                },
+                "file_id": {
+                  "type": "string"
+                },
+                "score": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1,
+                  "description": "Cosine similarity, where 1 is identical."
+                },
+                "content_preview": {
+                  "type": "string",
+                  "description": "Truncated preview of the chunk text, for auditability. Not the full content."
+                }
+              }
+            }
+          },
+          "store_ids": {
+            "type": "array",
+            "description": "Vector store IDs that were queried.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "chunk_count": {
+            "type": "integer",
+            "description": "Number of chunks injected. Equal to the length of chunks."
+          }
+        }
+      },
+      "AilinMetadata": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "Ailin-specific metadata carried by a completed chat completion (the final streamed chunk carries the same shape). Fields are additive and optional: clients must ignore keys they do not know. When model hiding is enabled the model names in models_used and models_served are replaced by the brand name. During streaming, intermediate chunks use narrower variants that carry a type discriminator (progress, observer, clarification, error, tool call); the completion shape has no type key.",
+        "properties": {
+          "strategy_used": {
+            "type": "string",
+            "description": "Orchestration strategy that produced the answer."
+          },
+          "resolved_strategy": {
+            "type": "string",
+            "description": "Canonical strategy the request resolved to."
+          },
+          "resolved_model": {
+            "type": "string",
+            "description": "Model the request resolved to, when a single model was chosen."
+          },
+          "models_used": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the models attempted for this request, including the fallback chain."
+          },
+          "models_served": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "As-served roster. The models that actually served each role, fallback substitutions included, one entry per participant. Distinct from models_used, which is the full attempt chain. Absent for responses that did not go through the orchestration engine."
+          },
+          "model_count": {
+            "type": "integer"
+          },
+          "execution_time_ms": {
+            "type": "number"
+          },
+          "cost_usd": {
+            "type": "number"
+          },
+          "cache_hit": {
+            "type": "boolean"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "quality_score": {
+            "type": "number"
+          },
+          "final_decider_model_id": {
+            "type": "string"
+          },
+          "final_decider_model_name": {
+            "type": "string"
+          },
+          "final_decider_role": {
+            "type": "string"
+          },
+          "fallback_chain": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "triage_intent": {
+            "type": "string"
+          },
+          "triage_complexity": {
+            "type": "string"
+          },
+          "triage_strategy": {
+            "type": "string"
+          },
+          "triage_source": {
+            "type": "string",
+            "enum": [
+              "llm",
+              "heuristic"
+            ],
+            "description": "Whether triage used the LLM or silently degraded to the heuristic."
+          },
+          "triage_reason": {
+            "type": "string",
+            "description": "Human-readable detail behind the triage decision."
+          },
+          "decision_source": {
+            "type": "string",
+            "nullable": true
+          },
+          "subcalls": {
+            "type": "array",
+            "description": "Per-subcall decomposition of the execution, for auditability.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "model_id": {
+                  "type": "string"
+                },
+                "model_name": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "cost_usd": {
+                  "type": "number"
+                },
+                "latency_ms": {
+                  "type": "number"
+                },
+                "success": {
+                  "type": "boolean"
+                },
+                "error": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "tokens": {
+                  "type": "object",
+                  "nullable": true,
+                  "additionalProperties": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          },
+          "degraded": {
+            "type": "boolean",
+            "description": "True when every provider attempt failed and the output is the placeholder rather than a model answer. On a non-streaming request such a response is returned with HTTP 503 and the x-degraded header, never with 200. A stream that has already started keeps its 200 status."
+          },
+          "degraded_reason": {
+            "type": "string",
+            "description": "Machine-readable reason for degraded, for example empty_response_after_fallback."
+          },
+          "requested_model": {
+            "type": "string",
+            "description": "The model the client pinned, verbatim. Absent when the client sent auto, an ailin-* alias, or no model."
+          },
+          "model_substituted": {
+            "type": "boolean",
+            "description": "True when the client pinned a model and a different one answered. Not folded into degraded, because the response is a real answer."
+          },
+          "substituted_provider": {
+            "type": "string",
+            "description": "Present only when model_substituted is true. The provider that served the substitute."
+          },
+          "stream_recovery": {
+            "type": "boolean",
+            "description": "Present only on the final chunk of a streaming request whose strategy failed before emitting any answer and which the engine recovered."
+          },
+          "stream_recovery_source": {
+            "type": "string",
+            "description": "How the recovered streaming answer was obtained (models_used or dynamic_fallback)."
+          },
+          "strategy_execution_error": {
+            "type": "string",
+            "description": "The original strategy failure that triggered the streaming recovery."
+          },
+          "aggregation_method": {
+            "type": "string",
+            "description": "How a collective selected its final answer. Known values: synthesis, best_individual_fallback, verified_individual, agreement_individual, and recovered_participant (the synthesizer or adjudicator failed and one participant's answer was served instead; see answer_recovered). Absent for single-model executions."
+          },
+          "answer_recovered": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present, and always true, only when a collective's synthesizer or adjudicator failed and the engine served a participant's answer instead. Its absence means the answer was not recovered."
+          },
+          "answer_recovery_source": {
+            "type": "string",
+            "description": "Present with answer_recovered. models_used means an existing participant answer was served; dynamic_fallback means a fresh single-model call produced it."
+          },
+          "verification": {
+            "type": "object",
+            "description": "Objective-checker telemetry. Present only when the request carried an answer_check and a collective strategy evaluated it.",
+            "properties": {
+              "decision": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "confidence": {
+                "type": "number"
+              },
+              "verified_count": {
+                "type": "integer"
+              },
+              "total_count": {
+                "type": "integer"
+              },
+              "verified_model_id": {
+                "type": "string",
+                "nullable": true
+              }
+            }
+          },
+          "retrieval": {
+            "$ref": "#/components/schemas/RagRetrieval"
+          },
+          "artifacts": {
+            "type": "array",
+            "description": "Non-textual artifacts (image, video, audio, file) produced by media-generation stages of a multi-stage plan. Absent for purely textual executions.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "tool_artifacts": {
+            "type": "array",
+            "description": "Media or document artifacts surfaced by participant tool calls, and proactive extras (chart, code file, document) materialized from the finished text. Absent when none were produced.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "prompt_variant": {
+            "type": "string",
+            "description": "Prompt variant ID selected by the variant bandit, when active."
+          },
+          "prompt_slot_hash": {
+            "type": "string",
+            "description": "Truncated SHA-256 of the prompt slot values used, for audit."
+          }
+        }
+      },
+      "DegradedResult": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "The degraded placeholder returned, on a non-streaming request, with HTTP 503 and x-degraded true when every provider attempt failed. Apart from ailin_metadata the body keeps the shape of a normal 200 body (a chat completion on POST /v1/chat/completions, a response object with status failed on POST /v1/responses), carrying placeholder text instead of a model answer.",
+        "required": [
+          "ailin_metadata"
+        ],
+        "properties": {
+          "ailin_metadata": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "degraded"
+            ],
+            "properties": {
+              "degraded": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              },
+              "degraded_reason": {
+                "type": "string"
+              }
+            }
           }
         }
       }
@@ -32100,6 +34424,86 @@
           }
         },
         "x-error-code": "internal_error"
+      },
+      "IdempotencyConflict": {
+        "description": "Idempotency conflict. error.code is idempotency_key_reuse (the Idempotency-Key was already used with a different request body) or idempotency_in_progress (a request with this key is still running, retry after it completes).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        },
+        "headers": {
+          "X-Request-Id": {
+            "description": "Unique request identifier for end-to-end tracing.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "X-Correlation-Id": {
+            "description": "Correlation identifier propagated across internal services.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "x-error-code": "idempotency_conflict"
+      },
+      "ServiceUnavailable": {
+        "description": "Service unavailable, retryable. Two distinct cases share this status. (1) Degraded: on a non-streaming request every provider attempt failed, so the body is the degraded placeholder (see DegradedResult) and the x-degraded response header is true, with x-degraded-reason when the cause is known. A degraded response is never cached for idempotent replay, so a retry with the same Idempotency-Key runs again. (2) Idempotency store unavailable: the request carried an Idempotency-Key but the idempotency store could not be reached, so it was refused instead of running unprotected (error.code idempotency_store_unavailable, with a Retry-After header). Keep the same key and retry.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                {
+                  "$ref": "#/components/schemas/DegradedResult"
+                }
+              ]
+            }
+          }
+        },
+        "headers": {
+          "X-Request-Id": {
+            "description": "Unique request identifier for end-to-end tracing.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "X-Correlation-Id": {
+            "description": "Correlation identifier propagated across internal services.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "x-degraded": {
+            "description": "Present with the value true when the body is the degraded placeholder.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true"
+              ]
+            }
+          },
+          "x-degraded-reason": {
+            "description": "Machine-readable reason for the degraded response (truncated to 128 characters), when known.",
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "Retry-After": {
+            "description": "Seconds to wait before retrying. Sent with idempotency_store_unavailable.",
+            "schema": {
+              "type": "string",
+              "example": "2"
+            }
+          }
+        },
+        "x-error-code": "service_unavailable"
       }
     }
   }

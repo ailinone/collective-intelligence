@@ -19,7 +19,7 @@ Total operations: 3
 
 Create a response.
 
-OpenAI Responses API compatible endpoint. Creates a model response for the given input with optional tool calling and web search.
+OpenAI Responses API compatible endpoint. Creates a model response for the given input with optional tool calling and web search. Send an Idempotency-Key header to retry a non-streaming request without running (or billing) it twice. On non-streaming requests, when every provider attempt fails the response is 503 with an x-degraded header and a body whose status is failed.
 
 ### Authentication
 
@@ -27,7 +27,9 @@ Requires: Bearer token or API key.
 
 ### Parameters
 
-This operation does not declare explicit parameters.
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | no | string | Makes a non-streaming request safe to retry. The same key with the same body within 24 hours returns the original 2xx response again, marked with the Idempotency-Replayed: true response header, without running or billing the request a second time. The same key with a different body is rejected with 409 idempotency_key_reuse, and a retry that arrives while the first request is still running is rejected with 409 idempotency_in_progress. Keys are scoped to the authenticated organization, trimmed of surrounding whitespace, and limited to 255 characters (a longer key gets 400 idempotency_key_invalid). X-Idempotency-Key is accepted as an alias. Only 2xx results are cached, so a failed or 503 attempt can be retried with the same key. Streaming requests (stream true) and requests without the header are not affected. If the idempotency store is unavailable the request is refused with a retryable 503 idempotency_store_unavailable instead of running unprotected. |
 
 ### Request Body
 
@@ -64,10 +66,11 @@ This operation does not declare explicit parameters.
 | `401` | #/components/responses/Unauthorized |
 | `403` | #/components/responses/Forbidden |
 | `404` | #/components/responses/NotFound |
-| `409` | #/components/responses/Conflict |
+| `409` | #/components/responses/IdempotencyConflict |
 | `422` | #/components/responses/UnprocessableEntity |
 | `429` | #/components/responses/TooManyRequests |
 | `500` | #/components/responses/InternalServerError |
+| `503` | #/components/responses/ServiceUnavailable |
 
 ### Error Handling
 

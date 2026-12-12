@@ -30,7 +30,7 @@ export interface CapabilityValidationResult {
   confidence: number; // 0-1
   issues?: string[];
   /**
-   * LOTE AM (2026-09-05) — root-cause fix for a confirmed wiring bug: whether
+   * 2026-09-05 — root-cause fix for a confirmed wiring bug: whether
    * this result came from an ACTUAL provider round-trip (`performValidation`)
    * or was a pass-through of the catalog's declared capabilities because
    * `TEST_USE_REAL_API_KEYS` was not set (true for 100% of production
@@ -67,8 +67,29 @@ export class ModelCapabilityValidator {
   private readonly MAX_VALIDATION_ATTEMPTS = 3;
   private readonly MIN_TEST_MAX_TOKENS = 16; // OpenRouter/OpenAI can require >= 16 for max output tokens
 
+  // Probe failure backoff (follow-up to V3-0010): probes that COMPLETE are
+  // cached with `verified: true` (even invalid/unknown), so `hasVerifiedResult()`
+  // keeps them quiet for the 24h TTL. But a probe that THROWS before caching
+  // leaves no record — without backoff that model would be re-probed on every
+  // selection pass, burning provider quota against keys known to be broken.
+  // Exponential from PROBE_BACKOFF_BASE_MS, capped at PROBE_BACKOFF_MAX_MS;
+  // cleared by a verified success.
+  private static readonly PROBE_BACKOFF_BASE_MS = 15 * 60_000; // 15 minutes
+  private static readonly PROBE_BACKOFF_MAX_MS = 24 * 60 * 60_000; // 24 hours
+  private probeBackoffUntil = new Map<string, number>();
+  private probeFailureCounts = new Map<string, number>();
+
   // In-memory cache for validation results (across all  models)
   private validationCache = new Map<string, CapabilityValidationResult>();
+
+  // In-flight background validations, for dedup (V3-0010)
+  private inFlightValidations = new Map<string, Promise<void>>();
+
+  private readonly probeTimeoutMs: number;
+
+  constructor(options: { probeTimeoutMs?: number } = {}) {
+    this.probeTimeoutMs = options.probeTimeoutMs ?? 30_000;
+  }
 
   /**
    * Validate model capabilities by testing them
@@ -80,19 +101,30 @@ export class ModelCapabilityValidator {
   ): Promise<CapabilityValidationResult> {
     const cacheKey = `capability_validation:${model.id}`;
 
-    // Skip runtime API validation when using mock keys (test environment).
-    // Real API calls would fail with 401/500 and flood logs with expected errors.
+    // A cached VERIFIED result (real provider round-trip within TTL) wins over
+    // everything — including the hermetic skip gate below, so a cached skip
+    // entry can never shadow a later real validation.
+    const cached = this.validationCache.get(cacheKey);
+    if (
+      cached?.verified &&
+      Date.now() - cached.lastValidated.getTime() < this.VALIDATION_CACHE_TTL * 1000
+    ) {
+      return cached;
+    }
+
+    // Hermetic skip: only outside production (test suite / local dev without
+    // real keys). Real API calls against mock keys would fail with 401/500 and
+    // flood logs with expected errors.
     //
-    // LOTE AM (2026-09-05): this branch is taken for 100% of PRODUCTION
-    // traffic too — `TEST_USE_REAL_API_KEYS` is a test-suite-only flag, never
-    // set in prod — so "skip validation" was previously mislabeled as
-    // `validationStatus: 'valid', confidence: 0.9`, i.e. it read exactly like
-    // a real provider round-trip had confirmed the declared capabilities.
-    // `confidence: 0` + `verified: false` makes the true epistemic state
-    // (declared-but-never-tested) visible to any caller/dashboard without
-    // changing `validationStatus` — see the `verified` field's doc comment
-    // for why that field, specifically, must not flip here.
-    if (process.env.TEST_USE_REAL_API_KEYS !== 'true') {
+    // V3-0010 (2026-10-23): this gate previously keyed ONLY on
+    // `TEST_USE_REAL_API_KEYS` — a test-suite-only flag, never set in prod —
+    // so runtime validation was dead code for 100% of production traffic.
+    // It is now scoped to non-production environments; production always
+    // probes for real (see `requestValidation` for the non-blocking path).
+    // The skip result stays `verified: false`/`confidence: 0` (2026-09-05)
+    // and is cached only so `getValidationStats()` can report it as
+    // unverified — the cache-first check above never serves it as final.
+    if (process.env.TEST_USE_REAL_API_KEYS !== 'true' && process.env.NODE_ENV !== 'production') {
       const skipResult: CapabilityValidationResult = {
         modelId: model.id,
         capabilities: model.capabilities,
@@ -105,15 +137,6 @@ export class ModelCapabilityValidator {
       return skipResult;
     }
 
-    // Check cache first
-    const cached = this.validationCache.get(cacheKey);
-    if (cached) {
-      // Check if cache is still valid (within TTL)
-      if (Date.now() - cached.lastValidated.getTime() < this.VALIDATION_CACHE_TTL * 1000) {
-        return cached;
-      }
-    }
-
     // Perform validation - tests actual capabilities
     const result = await this.performValidation(model, providerAdapter);
 
@@ -121,6 +144,118 @@ export class ModelCapabilityValidator {
     this.validationCache.set(cacheKey, result);
 
     return result;
+  }
+
+  /**
+   * True when a real provider round-trip confirmed this model's capabilities
+   * and the result is still within TTL. Lets callers (the dynamic model
+   * selector) skip adapter resolution + probe scheduling for models that are
+   * already verified (V3-0010).
+   */
+  hasVerifiedResult(modelId: string): boolean {
+    const cached = this.validationCache.get(`capability_validation:${modelId}`);
+    return Boolean(
+      cached?.verified && Date.now() - cached.lastValidated.getTime() < this.VALIDATION_CACHE_TTL * 1000
+    );
+  }
+
+  /**
+   * Schedule a capability probe WITHOUT blocking the caller (V3-0010).
+   *
+   * The selection hot path must not await real provider round-trips (up to 5
+   * probes per model, ~25 candidates): this returns immediately, dedups
+   * in-flight schedules, and lets the CURRENT request use declared
+   * capabilities. The verified result (cached for 24h here, and persisted to
+   * the catalog on a definitive `invalid`) benefits FUTURE requests.
+   *
+   * Persistence rule: a catalog correction is written ONLY when EVERY declared
+   * capability failed a real probe (`invalid`). An `unknown` result (some
+   * probes passed, some failed — possibly one transient 503) is logged but
+   * never persisted: pruning catalog capabilities on ambiguous evidence would
+   * let a single flaky probe rewrite the model catalog.
+   */
+  requestValidation(model: Model, providerAdapter: ProviderAdapter): void {
+    const cacheKey = `capability_validation:${model.id}`;
+    if (this.inFlightValidations.has(cacheKey) || this.hasVerifiedResult(model.id)) {
+      return;
+    }
+    const backoffUntil = this.probeBackoffUntil.get(model.id);
+    if (backoffUntil !== undefined && Date.now() < backoffUntil) {
+      return;
+    }
+
+    const task = this.validateCapabilities(model, providerAdapter)
+      .then((result) => {
+        // Hermetic skip (non-prod without real keys) probed nothing — it is
+        // neither a success nor a failure for backoff purposes.
+        if (!result.verified) {
+          return;
+        }
+        if (result.validationStatus === 'valid') {
+          this.clearProbeBackoff(model.id);
+          return;
+        }
+        const probeBackoffMs = this.scheduleProbeBackoff(model.id);
+        if (result.validationStatus === 'invalid') {
+          log.warn(
+            {
+              modelId: model.id,
+              provider: model.provider,
+              declaredCapabilities: model.capabilities,
+              issues: result.issues,
+              probeBackoffMs,
+            },
+            'Background capability probe: every declared capability failed a real probe — persisting catalog correction'
+          );
+          void this.updateModelCapabilities(model.id, result.capabilities).catch(() => {
+            /* non-critical */
+          });
+          return;
+        }
+        log.warn(
+          {
+            modelId: model.id,
+            provider: model.provider,
+            issues: result.issues,
+            confidence: result.confidence,
+            probeBackoffMs,
+          },
+          'Background capability probe: partial mismatch (unknown) — logged, catalog NOT rewritten'
+        );
+      })
+      .catch((error) => {
+        const probeBackoffMs = this.scheduleProbeBackoff(model.id);
+        log.warn(
+          { error: getErrorMessage(error), modelId: model.id, probeBackoffMs },
+          'Background capability probe failed — keeping declared capabilities'
+        );
+      })
+      .finally(() => {
+        this.inFlightValidations.delete(cacheKey);
+      });
+
+    this.inFlightValidations.set(cacheKey, task);
+  }
+
+  /**
+   * Record a failed probe and return the backoff window (exponential from
+   * PROBE_BACKOFF_BASE_MS, capped at PROBE_BACKOFF_MAX_MS) before the next
+   * probe may be scheduled for this model.
+   */
+  private scheduleProbeBackoff(modelId: string): number {
+    const failures = (this.probeFailureCounts.get(modelId) ?? 0) + 1;
+    this.probeFailureCounts.set(modelId, failures);
+    const backoffMs = Math.min(
+      ModelCapabilityValidator.PROBE_BACKOFF_BASE_MS * 2 ** (failures - 1),
+      ModelCapabilityValidator.PROBE_BACKOFF_MAX_MS
+    );
+    this.probeBackoffUntil.set(modelId, Date.now() + backoffMs);
+    return backoffMs;
+  }
+
+  private clearProbeBackoff(modelId: string): void {
+    this.probeFailureCounts.delete(modelId);
+    this.probeBackoffUntil.delete(modelId);
   }
 
   /**
@@ -146,7 +281,9 @@ export class ModelCapabilityValidator {
     // Test each declared capability - works with ANY provider
     for (const capability of model.capabilities) {
       try {
-        const testResult = await this.testCapability(model, capability, providerAdapter);
+        const testResult = await this.withProbeTimeout(
+          this.testCapability(model, capability, providerAdapter)
+        );
         testResults.push(testResult);
 
         if (!testResult.supported) {
@@ -200,6 +337,26 @@ export class ModelCapabilityValidator {
     );
 
     return result;
+  }
+
+  /**
+   * Bound a single capability probe so a hung adapter cannot wedge the
+   * validator (or an in-flight background validation) forever (V3-0010).
+   */
+  private async withProbeTimeout(probe: Promise<ValidationTestResult>): Promise<ValidationTestResult> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<ValidationTestResult>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`capability probe timed out after ${this.probeTimeoutMs}ms`)),
+        this.probeTimeoutMs
+      );
+    });
+    void probe.catch(() => {}); // no unhandled rejection if the timeout wins
+    try {
+      return await Promise.race([probe, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /**
@@ -467,7 +624,7 @@ export class ModelCapabilityValidator {
   /**
    * Get validation statistics across all models
    *
-   * LOTE AM (2026-09-05): added `verifiedModels`/`unverifiedModels` so a
+   * 2026-09-05: added `verifiedModels`/`unverifiedModels` so a
    * caller can tell "we actually round-tripped the provider" apart from
    * "we skipped and trusted the catalog" — see `verified` on
    * `CapabilityValidationResult`. In production, where

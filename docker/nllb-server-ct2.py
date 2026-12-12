@@ -19,15 +19,33 @@ Key differences from PyTorch version:
 - Passes target_prefix to translate_batch() (NOT forced_bos_token_id)
 - beam_size=1 for minimum latency
 """
+import hmac
 import logging
 import os
 import time
 import ctranslate2
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 app = FastAPI(title="NLLB-200 Translation Server (CTranslate2)")
 logger = logging.getLogger(__name__)
+
+# Bearer token for every route except /health. The api sends the same value as
+# LOCAL_NLLB_TOKEN. Without it the server refuses to start, unless
+# NLLB_ALLOW_UNAUTHENTICATED=true (local use only).
+AUTH_TOKEN_ENV = "NLLB_AUTH_TOKEN"
+AUTH_TOKEN_FILE_ENV = "NLLB_AUTH_TOKEN_FILE"
+ALLOW_UNAUTHENTICATED_ENV = "NLLB_ALLOW_UNAUTHENTICATED"
+OPEN_PATHS = frozenset({"/health"})
+MAX_BATCH_TEXTS = int(os.environ.get("NLLB_MAX_BATCH_TEXTS", "64"))
+MAX_TEXT_CHARS = int(os.environ.get("NLLB_MAX_TEXT_CHARS", "20000"))
+
+AUTH_TOKEN = ""
+# Set when the model failed to load or the warm-up translation failed: /health
+# answers 503 (the container healthcheck goes red) and translation routes answer
+# 503 instead of pretending to work.
+load_error = None
 
 # Model path: pre-converted int8 from HuggingFace or local mount
 MODEL_DIR = os.environ.get("CT2_MODEL_DIR", "/models/nllb-200-distilled-600M-ct2-int8")
@@ -57,6 +75,68 @@ LANG_NAMES = {
     "el": "Greek", "he": "Hebrew", "cs": "Czech", "ro": "Romanian",
     "hu": "Hungarian", "bg": "Bulgarian", "hr": "Croatian", "sk": "Slovak",
 }
+
+
+def resolve_auth_token():
+    token = os.environ.get(AUTH_TOKEN_ENV, "").strip()
+    path = os.environ.get(AUTH_TOKEN_FILE_ENV, "").strip()
+    if not token and path:
+        with open(path, encoding="utf-8") as handle:
+            token = handle.read().strip()
+    if token:
+        return token
+    if os.environ.get(ALLOW_UNAUTHENTICATED_ENV, "").strip().lower() == "true":
+        logger.warning("NLLB server running WITHOUT auth (%s=true)", ALLOW_UNAUTHENTICATED_ENV)
+        return ""
+    raise RuntimeError(
+        "%s is empty: refusing to start. Set it (or %s), or %s=true for local use."
+        % (AUTH_TOKEN_ENV, AUTH_TOKEN_FILE_ENV, ALLOW_UNAUTHENTICATED_ENV)
+    )
+
+
+def is_authorized(authorization, token):
+    if not token:
+        return True
+    if not authorization:
+        return False
+    parts = authorization.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    return hmac.compare_digest(parts[1].strip().encode(), token.encode())
+
+
+@app.middleware("http")
+async def require_bearer(request, call_next):
+    if request.url.path not in OPEN_PATHS and not is_authorized(
+        request.headers.get("authorization"), AUTH_TOKEN
+    ):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+def model_ready():
+    return load_error is None and translator_obj is not None and tokenizer_obj is not None
+
+
+def unavailable():
+    return JSONResponse({"error": "model_unavailable"}, status_code=503)
+
+
+def start_model():
+    """Load the model and warm it up; record the failure instead of serving fakes."""
+    global load_error
+    try:
+        load_model()
+        warmup_start = time.perf_counter()
+        result, _ = translate("Hello", "en", "pt")
+        if not result.strip():
+            raise RuntimeError("warm-up translation returned empty text")
+        warmup_ms = round((time.perf_counter() - warmup_start) * 1000, 1)
+        print(f"Warm-up translation: 'Hello' -> '{result}' ({warmup_ms}ms)")
+        load_error = None
+    except Exception as exc:  # noqa: BLE001 — any load failure makes the sidecar unhealthy
+        load_error = "%s: %s" % (type(exc).__name__, exc)
+        logger.error("NLLB model unavailable: %s", load_error)
 
 
 def load_model():
@@ -94,19 +174,36 @@ def load_model():
     print(f"NLLB CTranslate2 model loaded: int8, beam_size=1")
 
 
+MAX_SOURCE_TOKENS = 256
+MAX_DECODING_LENGTH = 256
+
+
 def resolve_lang(code: str) -> str:
     """Resolve ISO 639-1 code to NLLB Flores-200 code."""
-    code = code.lower().strip()
-    if code in LANG_MAP:
-        return LANG_MAP[code]
-    # Accept full Flores codes directly (e.g., "eng_Latn")
+    code = code.strip()
+    key = code.lower()
+    if key in LANG_MAP:
+        return LANG_MAP[key]
+    # Accept full Flores codes directly (e.g., "eng_Latn"). They are case
+    # sensitive: lowercasing "eng_Latn" yields a token the model does not have.
     if "_" in code and len(code) >= 7:
         return code
     raise ValueError(f"Unsupported language: {code}")
 
 
-def translate(text: str, source_lang: str, target_lang: str) -> str:
-    """Translate text using CTranslate2 with correct tokenizer configuration."""
+def source_was_truncated(text: str) -> bool:
+    """True when the text has more tokens than the model reads (the rest is cut off)."""
+    full = tokenizer_obj(text, return_tensors=None, truncation=False)
+    return len(full["input_ids"]) > MAX_SOURCE_TOKENS
+
+
+def translate(text: str, source_lang: str, target_lang: str) -> tuple:
+    """Translate text using CTranslate2 with correct tokenizer configuration.
+
+    Returns (translated_text, truncated). `truncated` is True when the source
+    was longer than the model reads or the output hit the decoding limit, so
+    the caller must not present the text as a complete translation.
+    """
     load_model()
 
     src_code = resolve_lang(source_lang)
@@ -115,12 +212,13 @@ def translate(text: str, source_lang: str, target_lang: str) -> str:
     # CRITICAL: Set src_lang BEFORE tokenizing
     # This ensures the source language token is prepended correctly.
     tokenizer_obj.src_lang = src_code
+    truncated = source_was_truncated(text)
 
     # Tokenize the source text
     source_tokens = tokenizer_obj(
         text,
         return_tensors=None,
-        max_length=256,
+        max_length=MAX_SOURCE_TOKENS,
         truncation=True,
     )
     # Convert token IDs to token strings for CTranslate2
@@ -133,7 +231,7 @@ def translate(text: str, source_lang: str, target_lang: str) -> str:
         [source],
         target_prefix=[[tgt_code]],
         beam_size=1,            # Greedy decoding for minimum latency
-        max_decoding_length=256,
+        max_decoding_length=MAX_DECODING_LENGTH,
         replace_unknowns=True,
     )
 
@@ -143,11 +241,16 @@ def translate(text: str, source_lang: str, target_lang: str) -> str:
         tokenizer_obj.convert_tokens_to_ids(target_tokens),
         skip_special_tokens=True,
     )
-    return translated
+    if len(target_tokens) >= MAX_DECODING_LENGTH:
+        truncated = True
+    return translated, truncated
 
 
 def translate_batch_texts(texts: list, source_lang: str, target_lang: str) -> list:
-    """Batch translate multiple texts efficiently."""
+    """Batch translate multiple texts efficiently.
+
+    Returns a list of (translated_text, truncated) pairs, one per input text.
+    """
     load_model()
 
     src_code = resolve_lang(source_lang)
@@ -157,8 +260,12 @@ def translate_batch_texts(texts: list, source_lang: str, target_lang: str) -> li
 
     # Tokenize all texts
     all_sources = []
+    truncated_flags = []
     for text in texts:
-        tokens = tokenizer_obj(text, return_tensors=None, max_length=256, truncation=True)
+        truncated_flags.append(source_was_truncated(text))
+        tokens = tokenizer_obj(
+            text, return_tensors=None, max_length=MAX_SOURCE_TOKENS, truncation=True
+        )
         source = tokenizer_obj.convert_ids_to_tokens(tokens["input_ids"])
         all_sources.append(source)
 
@@ -167,19 +274,19 @@ def translate_batch_texts(texts: list, source_lang: str, target_lang: str) -> li
         all_sources,
         target_prefix=[[tgt_code]] * len(texts),
         beam_size=1,
-        max_decoding_length=256,
+        max_decoding_length=MAX_DECODING_LENGTH,
         replace_unknowns=True,
     )
 
     # Decode all results
     translated = []
-    for r in results:
+    for r, source_truncated in zip(results, truncated_flags):
         target_tokens = r.hypotheses[0]
         text = tokenizer_obj.decode(
             tokenizer_obj.convert_tokens_to_ids(target_tokens),
             skip_special_tokens=True,
         )
-        translated.append(text)
+        translated.append((text, source_truncated or len(target_tokens) >= MAX_DECODING_LENGTH))
     return translated
 
 
@@ -188,6 +295,8 @@ def translate_batch_texts(texts: list, source_lang: str, target_lang: str) -> li
 
 @app.get("/health")
 async def health():
+    if not model_ready():
+        return JSONResponse({"status": "unhealthy", "error": "model_unavailable"}, status_code=503)
     return {"status": "healthy", "model": "nllb-200-distilled-600M", "engine": "ctranslate2-int8"}
 
 
@@ -213,12 +322,16 @@ async def translate_text(request: Request):
     src = body.get("source_lang", "en")
     tgt = body.get("target_lang", "pt")
 
-    if not text.strip():
+    if not isinstance(text, str) or not text.strip():
         return JSONResponse({"error": "Empty text"}, status_code=400)
+    if len(text) > MAX_TEXT_CHARS:
+        return JSONResponse({"error": "Text too long"}, status_code=413)
+    if not model_ready():
+        return unavailable()
 
     start = time.perf_counter()
     try:
-        translated = translate(text, src, tgt)
+        translated, truncated = await run_in_threadpool(translate, text, src, tgt)
     except ValueError as e:
         logger.warning("Invalid language code: %s", e)
         return JSONResponse({"error": "Invalid language code"}, status_code=400)
@@ -229,6 +342,7 @@ async def translate_text(request: Request):
     latency_ms = round((time.perf_counter() - start) * 1000, 1)
     return {
         "translated_text": translated,
+        "truncated": truncated,
         "source_lang": src,
         "target_lang": tgt,
         "model": "nllb-200-distilled-600M",
@@ -244,17 +358,26 @@ async def translate_batch(request: Request):
     src = body.get("source_lang", "en")
     tgt = body.get("target_lang", "pt")
 
-    if not texts:
+    if not isinstance(texts, list) or not texts:
         return JSONResponse({"error": "Empty texts"}, status_code=400)
+    if len(texts) > MAX_BATCH_TEXTS or any(
+        not isinstance(t, str) or len(t) > MAX_TEXT_CHARS for t in texts
+    ):
+        return JSONResponse({"error": "Batch too large"}, status_code=413)
+    if not model_ready():
+        return unavailable()
 
     start = time.perf_counter()
     try:
-        translated = translate_batch_texts(texts, src, tgt)
+        translated = await run_in_threadpool(translate_batch_texts, texts, src, tgt)
     except Exception:
         logger.exception("Batch translation failed")
         return JSONResponse({"error": "Batch translation failed"}, status_code=500)
 
-    results = [{"text": t, "translated_text": tr} for t, tr in zip(texts, translated)]
+    results = [
+        {"text": t, "translated_text": tr, "truncated": cut}
+        for t, (tr, cut) in zip(texts, translated)
+    ]
     return {
         "results": results,
         "latency_ms": round((time.perf_counter() - start) * 1000, 1),
@@ -276,13 +399,11 @@ if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", "8087"))
     print(f"Starting NLLB-200 CTranslate2 Translation Server on port {port}")
-    load_model()
-    # Warm-up: run a short translation to prime caches
-    try:
-        warmup_start = time.perf_counter()
-        result = translate("Hello", "en", "pt")
-        warmup_ms = round((time.perf_counter() - warmup_start) * 1000, 1)
-        print(f"Warm-up translation: 'Hello' -> '{result}' ({warmup_ms}ms)")
-    except Exception as e:
-        print(f"Warm-up failed: {e}")
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    AUTH_TOKEN = resolve_auth_token()
+    # A load or warm-up failure keeps the process up with /health at 503, so the
+    # orchestrator sees a red healthcheck and the api fails over, instead of a
+    # sidecar that answers translation requests it cannot serve.
+    start_model()
+    # Inside the container: reachable only over the overlay network (no port is
+    # published on the host).
+    uvicorn.run(app, host=os.environ.get("HOST", "0.0.0.0"), port=port)

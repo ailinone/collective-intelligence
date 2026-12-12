@@ -51,7 +51,7 @@ export function loadBenchmarkConfig(): BenchmarkConfig {
       (process.env.EVAL_API_BASE_URL
         ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
         : 'http://localhost:3000/v1/chat/completions'),
-    bearerToken: process.env.BOOTSTRAP_BEARER_TOKEN ?? process.env.EVAL_BEARER_TOKEN ?? '',
+    bearerToken: process.env.EVAL_BEARER_TOKEN ?? process.env.BOOTSTRAP_BEARER_TOKEN ?? '',
     delayBetweenCallsMs: parseInt(process.env.CI_BENCHMARK_HARNESS_DELAY_MS || '2000', 10),
     maxTasksPerRun: parseInt(process.env.CI_BENCHMARK_HARNESS_MAX_TASKS || '30', 10),
     enableRewardIntegrity: process.env.CI_BENCHMARK_REWARD_INTEGRITY !== 'false',

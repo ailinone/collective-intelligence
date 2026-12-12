@@ -113,7 +113,7 @@ export class GroqAdapter extends OpenAICompatibleHubAdapter {
    * payload.
    *
    * `reasoning_effort` additionally falls back to the canonical
-   * cross-provider `resolveReasoningEffort()` (LOTE AZ, `@/utils/reasoning-
+   * cross-provider `resolveReasoningEffort()` (`@/utils/reasoning-
    * effort`) when neither of the above supplied an explicit, valid value.
    * Without this, a request that opts into reasoning only via the bare
    * `ailin_constraints.enable_reasoning: true` boolean (no explicit

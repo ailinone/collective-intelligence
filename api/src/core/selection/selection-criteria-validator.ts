@@ -14,25 +14,16 @@
  */
 
 import type { SelectionCriteria } from './dynamic-model-selector';
-import { MODEL_CAPABILITIES, type TaskType, type ModelCapability } from '@/types';
+import { MODEL_CAPABILITIES, TASK_TYPES, type TaskType, type ModelCapability } from '@/types';
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'selection-criteria-validator' });
 
 /**
- * Valid task types
+ * Valid task types — consumed from the canonical TASK_TYPES const so the
+ * validator can never drift behind the TaskType union again.
  */
-const VALID_TASK_TYPES: TaskType[] = [
-  'code-generation',
-  'code-review',
-  'debugging',
-  'refactoring',
-  'documentation',
-  'testing',
-  'analysis',
-  'qa',
-  'general',
-];
+const VALID_TASK_TYPES: readonly TaskType[] = TASK_TYPES;
 
 /**
  * Valid complexity levels

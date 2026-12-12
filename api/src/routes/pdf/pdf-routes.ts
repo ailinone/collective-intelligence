@@ -26,8 +26,13 @@ import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-ga
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { PDFService } from '@/services/pdf-service';
 import { createOrchestrationContext } from '@/utils/orchestration-context';
+import { paidRouteGuard, settlePaidRequest } from '@/services/paid-route-admission';
+import { parseMaxCostUsd, tokensFromChars, unpricedWork } from '@/services/paid-route-estimates';
 
 const log = logger.child({ module: 'pdf-routes' });
+
+/** Analysis text pdf-service sends to the model at most. */
+const PDF_MAX_ANALYSIS_CHARS = 120_000;
 
 /**
  * Read a text field off a `@fastify/multipart` file part.
@@ -57,6 +62,11 @@ function readMultipartField(
 
 export async function registerPDFRoutes(server: FastifyInstance): Promise<void> {
   const pdfService = new PDFService();
+  // Multipart route: the hold is taken from the handler once the upload has been read.
+  const paid = paidRouteGuard({
+    endpoint: '/v1/pdf/analyze',
+    family: 'pdf',
+  });
 
   // POST /v1/pdf/analyze
   server.post('/v1/pdf/analyze', {
@@ -75,6 +85,12 @@ export async function registerPDFRoutes(server: FastifyInstance): Promise<void> 
         type: 'object',
         required: ['file'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           file: {
             type: 'string',
             format: 'binary',
@@ -224,6 +240,7 @@ export async function registerPDFRoutes(server: FastifyInstance): Promise<void> 
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
     ],
+    onResponse: paid.onResponse,
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const userContext = createOrchestrationContext(request, {
         taskType: 'analysis',
@@ -271,6 +288,12 @@ export async function registerPDFRoutes(server: FastifyInstance): Promise<void> 
         const maxPages = maxPagesRaw !== undefined ? Number(maxPagesRaw) : undefined;
         const forceOcr = readMultipartField(data.fields, 'force_ocr') === 'true';
 
+        // OCR has no catalog price: the analysis is bounded by the client's max_cost.
+        const maxCostUsd = parseMaxCostUsd(readMultipartField(data.fields, 'max_cost'));
+        if (!(await paid.admit(request, reply, unpricedWork(maxCostUsd)))) {
+          return reply;
+        }
+
         const result = await pdfService.analyzePDF({
           pdfBuffer,
           filename,
@@ -280,6 +303,24 @@ export async function registerPDFRoutes(server: FastifyInstance): Promise<void> 
           ...(forceOcr ? { forceOcr: true } : {}),
           userContext,
           requestId: request.id,
+        });
+
+        // Pure text extraction touches no provider and costs nothing. An analysis
+        // without OCR is billed at the analysis model's catalog price on its
+        // tokens; OCR pages have no catalog price, so a run that used OCR is
+        // billed at the max_cost the client authorised.
+        const ocrPages = result.extraction.ocrPages;
+        await settlePaidRequest(request, {
+          free: !result.modelUsed && ocrPages === 0,
+          ...(result.modelUsed && ocrPages === 0
+            ? {
+                model: result.modelUsed,
+                usage: {
+                  promptTokens: tokensFromChars(Math.min(result.text.length, PDF_MAX_ANALYSIS_CHARS)),
+                  completionTokens: tokensFromChars((result.answer ?? result.summary ?? '').length),
+                },
+              }
+            : {}),
         });
 
         // Response shaped to the route's declared 200 schema. The previous

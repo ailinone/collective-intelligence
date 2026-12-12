@@ -37,11 +37,9 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-<p align="center"><b><a href="https://ailin.chat/">Ailin¹ Chat</a> · <a href="https://ailin.dev/">Ailin¹ Dev</a> · <a href="https://ailin.guide/">Ailin¹ Guide</a></b></p>
+> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
 
-**El tamaño del catálogo representa identificadores descubiertos, no modelos ejecutados por solicitud.** La AI Decision Layer activa solo los participantes necesarios para la estrategia de cada tarea. El número evoluciona con el descubrimiento.
-
-> **TL;DR:** Ailin¹ indexa **más de 100.000 identificadores de modelos descubiertos** y activa dinámicamente los modelos y las estrategias colectivas adecuados para cada tarea. Su AI Decision Layer combina razonamiento independiente, verificación cuando corresponde y trazabilidad auditable mediante **31 estrategias registradas**. En tareas objetivamente verificables, su benchmark público registró **37 aciertos de 38 ejecuciones** ([consulta las evidencias](#probado-contra-la-frontera-en-abierto)).
+> **TL;DR:** Ailin¹ hace que **103,224 modelos de IA** colaboren dentro de un único modelo colectivo, coordinados mediante **32 estrategias** en lugar de enrutados a uno solo. Diversidad estructurada, razonamiento independiente y procedencia completa de las decisiones en cada solicitud: más confiable, resiliente y auditable que cualquier integración de modelo único, y [probado contra la frontera, en abierto (en corrección; véase el aviso de estado)](#probado-contra-la-frontera-en-abierto).
 >
 > **→ [Inicio rápido](#inicio-rápido) · [Ver la evidencia](#probado-contra-la-frontera-en-abierto) · [Docs](https://ailin.guide)**
 
@@ -61,8 +59,8 @@ Esta es la capa donde trabajan juntos. Documentación completa:
 [![Contributor Covenant 2.1](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
 [![Estado de CodeQL, haz clic para ver los hallazgos actuales](https://github.com/ailinone/collective-intelligence/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/ailinone/collective-intelligence/security/code-scanning)
 [![~90 integraciones de proveedores](https://img.shields.io/badge/provider_integrations-~90-8A2BE2)](https://ailin.guide/architecture/provider-ecosystem)
-[![100,000+ modelos indexados](https://img.shields.io/badge/models_indexed-100k%2B-blueviolet)](#decenas-de-miles-de-modelos-siempre-en-la-frontera)
-[![31 estrategias colectivas registradas](https://img.shields.io/badge/collective_strategies-31_registered-6A5ACD)](#cómo-fluye-una-solicitud)
+[![103,224 modelos indexados](https://img.shields.io/badge/models_indexed-103%2C224-blueviolet)](#decenas-de-miles-de-modelos-siempre-en-la-frontera)
+[![32 estrategias colectivas registradas](https://img.shields.io/badge/collective_strategies-32_registered-6A5ACD)](#cómo-fluye-una-solicitud)
 [![GitHub stars](https://img.shields.io/github/stars/ailinone/collective-intelligence?style=social)](https://github.com/ailinone/collective-intelligence/stargazers)
 [![Discusiones de GitHub: abiertas](https://img.shields.io/badge/discussions-open-2ea44f?logo=github)](https://github.com/ailinone/collective-intelligence/discussions)
 
@@ -76,10 +74,9 @@ Esta es la capa donde trabajan juntos. Documentación completa:
 ## Inteligencia colectiva: la próxima frontera de la IA
 
 La industria de la IA se ha concentrado en construir modelos individuales
-cada vez más grandes. Ailin¹ adopta un enfoque complementario: indexa **más de 100.000
-identificadores de modelos** y selecciona, para cada solicitud, los
-participantes adecuados para colaborar, debatir, criticar y sintetizar,
-aplicando
+cada vez más grandes. Ailin¹ adopta un enfoque complementario: un colectivo
+de **103,224 modelos de IA** (conteo de producción en vivo, 2026-08) que
+pueden colaborar, debatir, criticar y sintetizar juntos, aplicando
 [diversidad estructurada](https://ailin.guide/architecture/cognitive-diversity) a problemas donde un
 modelo único es un punto único de entrenamiento, de arquitectura, de sesgo
 y de fallo.
@@ -97,7 +94,7 @@ supera a la habilidad» ("diversity trumps ability") y el trabajo de
 Woolley et al. sobre desempeño colectivo (ver la
 [Bibliografía](https://ailin.guide/reference/bibliography) pública). Ailin¹ aplica
 ese principio como plataforma de ingeniería: un motor de descubrimiento que
-indexa más de 100.000 identificadores de modelos, docenas de estrategias de coordinación, un
+indexa 103,224 modelos, docenas de estrategias de coordinación, un
 [sustrato de auditoría](https://ailin.guide/architecture/collective-intelligence) que
 registra cada decisión de coordinación y un pipeline de entrenamiento de
 ciclo cerrado. Algunas de estas capas son de grado de producción hoy y
@@ -129,8 +126,7 @@ seis facetas de una única decisión estructural: coordina bien muchos
 modelos, y el resultado es más confiable, más gobernable, más duradero y,
 en el conjunto creciente de tareas donde la corrección puede verificarse
 objetivamente, **más preciso, de forma medible, que todos los buques
-insignia de frontera que probamos** (97% vs 68–82%; los recibos, más
-abajo).
+insignia de frontera que probamos** (97% vs 68–82% en un benchmark ahora en corrección; véase el aviso de estado al inicio).
 
 ---
 
@@ -144,8 +140,7 @@ ejecución versionados en este repositorio
 [CSVs crudos + scripts](reports/experiments/) ·
 [regenera tú mismo cada tabla](docs/experiments/REPRODUCING_THE_BENCHMARK.md)).
 
-**✅ Validado: el colectivo supera a todos los buques insignia de frontera
-en tareas verificables.**
+**⚠ En corrección: esta comparación NO está validada (véase el aviso de estado al inicio).**
 - **97% de precisión objetiva (37/38)** frente a **68–82%** agregado de
   GPT-5.5-pro, Claude Opus 4.8, Gemini 3.1 Pro y Grok 4.3, a lo largo de
   las tres ejecuciones
@@ -160,7 +155,7 @@ de ruta:
 
 | Eje | Hoy | Qué estamos haciendo al respecto |
 |---|---|---|
-| Corrección verificable | ✅ **El colectivo gana** (97% vs 68–82%) | Ampliando la cobertura del verificador a más formas de tarea (campaña de tool-calling completada el 2026-07-18) |
+| Corrección verificable | ⚠ **No establecido** (97% vs 68–82% en corrección) | Ampliando la cobertura del verificador a más formas de tarea (campaña de tool-calling completada el 2026-07-18) |
 | Prosa abierta | Los modelos individuales aún ganan en escritura creativa y refactorización | La selección del decisor separa de forma medible las ejecuciones ganadoras de las perdedoras: una palanca aprendible ([selección del decisor, §7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) |
 | Costo | Prima del colectivo tal como quedó registrada, **excepto** el short-circuit del verificador, que la colapsa ~100× cuando se activa ([desglose de costos, §5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) | Ensanchando la ruta del short-circuit; `ailin-auto` usa por defecto la estrategia viable más barata |
 | Latencia | Arbitraje multi-ronda, con cada estrategia transmitiendo el progreso en tiempo real desde el primer token | `ailin-auto` reserva las estrategias más profundas para cuando la compuerta de calidad realmente lo exige; el tráfico crítico en latencia se enruta a `single` por diseño |
@@ -179,7 +174,7 @@ integraciones manuales de proveedores. Un motor de descubrimiento continuo
 escanea el ecosistema global de IA y absorbe automáticamente los nuevos
 modelos a medida que se lanzan.
 
-El resultado: un catálogo vivo de **más de 100.000 identificadores de modelos** a través de [~90
+El resultado: un colectivo vivo de **103,224 modelos** a través de [~90
 integraciones de proveedores](https://ailin.guide/architecture/provider-ecosystem) que se mantiene al día con el ecosistema. Cuando
 una fuente descubierta publica un nuevo modelo, el motor de descubrimiento
 lo absorbe sin cambios de código, sin configuración y sin downtime.
@@ -223,7 +218,7 @@ coordinador de producción son el frente en desarrollo**
 
 ### Estrategias colectivas como hipótesis falsables
 
-31 estrategias registradas (consenso con pisos de convergencia, debate
+32 estrategias registradas (consenso con pisos de convergencia, debate
 ciego, paneles de expertos, consenso con abogado del diablo, cascada de
 costos, best-of-N con verificación objetiva), cada una etiquetada con su
 alcanzabilidad honesta (auto-seleccionable / solo-explícita / hoja de
@@ -296,7 +291,7 @@ flowchart LR
     A[OpenAI-compatible request] --> B{Strategy resolution<br/>ailin-auto cascade}
     B -->|simple| C[Single model<br/>cheapest viable]
     B -->|declared answer_check| D[Consensus + verifier]
-    B -->|explicit| E[1 of 31 strategies]
+    B -->|explicit| E[1 of 32 strategies]
     C --> F[Execution + fallback chains]
     D --> F
     E --> F
@@ -309,7 +304,7 @@ solicitud por uno de tres caminos. Una solicitud simple va a un único
 modelo, el más barato viable. Una solicitud que declara
 `ailin_constraints.answer_check` va a consenso más el verificador
 determinista. Una solicitud que nombra una estrategia de forma explícita
-usa esa estrategia, una entre las 31 registradas. Los tres caminos
+usa esa estrategia, una entre las 32 registradas. Los tres caminos
 convergen en la ejecución y sus cadenas de fallback, luego en el arbitraje
 y su compuerta de calidad, y producen la respuesta final con procedencia
 completa vía `ailin_metadata`.*
@@ -429,7 +424,7 @@ Siguiente: [cómo elegir una estrategia](docs/guides/strategy-selection.md) ·
 | Se entrega hoy | En desarrollo |
 |---|---|
 | API compatible con OpenAI (chat, responses, embeddings, imágenes, archivos) | Pesos de coordinador entrenados (el diseño + el sustrato de auditoría se entregan ya) |
-| 31 estrategias de orquestación (incl. líneas base de modelo único) + cascada `ailin-auto` | Pesos de producción de la familia de modelos propia (flywheel de entrenamiento construido) |
+| 32 estrategias de orquestación (incl. líneas base de modelo único) + cascada `ailin-auto` | Pesos de producción de la familia de modelos propia (flywheel de entrenamiento construido) |
 | Motor de descubrimiento, enrutamiento con compuertas de salud, cadenas de fallback | Campaña de benchmark ampliada con contabilidad de costos totalmente auditada |
 | Procedencia completa de decisiones (`ailin_metadata`) | Guía paso a paso de campañas para evaluaciones independientes |
 | Generación multimodal + determinista de archivos (DOCX/XLSX/PDF/PPTX/ZIP/código) | |

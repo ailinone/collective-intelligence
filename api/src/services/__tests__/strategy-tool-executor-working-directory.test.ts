@@ -31,11 +31,17 @@
  * `workingDirectory` it received) rather than reaching into the unexported
  * `parseStrategyToolCall()` helper.
  */
-import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { toolRegistry } from '@/core/tools/tool-registry';
 import { executeToolForStrategy } from '../strategy-tool-executor';
 import type { ToolCall } from '@/types';
+
+// Tool-argument moderation reads the tenant policy from the database; these cases are not about
+// moderation (strategy-tool-executor-moderation.test.ts is), so it admits everything here.
+vi.mock('@/services/inline-moderation-service', () => ({
+  inlineModerationService: { screen: async () => ({ allowed: true }) },
+}));
 
 const PROBE_TOOL = 'test_working_directory_probe_tool';
 
@@ -45,6 +51,9 @@ function call(name: string, args: string = '{}', id = 'call_1'): ToolCall {
 
 const ORIGINAL_TOOLS_BASE_DIR = process.env.TOOLS_BASE_DIR;
 let observedWorkingDirectory: string | undefined;
+
+// Strategy tool calls run only for a tenant (R1-31); "no context" below means no workingDirectory.
+const TENANT = { organizationId: 'org-1', userId: 'user-1' };
 
 describe('executeToolForStrategy() default workingDirectory', () => {
   beforeAll(() => {
@@ -59,6 +68,9 @@ describe('executeToolForStrategy() default workingDirectory', () => {
       description: 'test-only probe reporting the workingDirectory it received',
       category: 'general',
       safeForStrategies: true,
+      // Opted in to the tenant allowlist (S0-07) so this suite keeps testing
+      // the working directory, not the gate.
+      tenantAutoExecute: true,
       handler: async (_args, toolCallId, context) => {
         observedWorkingDirectory = context.workingDirectory;
         return { tool_call_id: toolCallId, success: true, output: 'ok' };
@@ -77,7 +89,7 @@ describe('executeToolForStrategy() default workingDirectory', () => {
     const configuredBase = path.resolve('/tmp/ci-strategy-tools-base-test');
     process.env.TOOLS_BASE_DIR = configuredBase;
 
-    const result = await executeToolForStrategy(call(PROBE_TOOL), console as never);
+    const result = await executeToolForStrategy(call(PROBE_TOOL), console as never, TENANT);
 
     expect(result.success).toBe(true);
     // Pre-fix this was `path.resolve(process.cwd())`, NOT the configured base.
@@ -88,7 +100,7 @@ describe('executeToolForStrategy() default workingDirectory', () => {
   it('falls back to process.cwd() when TOOLS_BASE_DIR is unset (no regression for today\'s default deployment)', async () => {
     delete process.env.TOOLS_BASE_DIR;
 
-    const result = await executeToolForStrategy(call(PROBE_TOOL), console as never);
+    const result = await executeToolForStrategy(call(PROBE_TOOL), console as never, TENANT);
 
     expect(result.success).toBe(true);
     expect(observedWorkingDirectory).toBe(path.resolve(process.cwd()));
@@ -99,6 +111,7 @@ describe('executeToolForStrategy() default workingDirectory', () => {
     const explicitDir = path.resolve('/tmp/ci-strategy-explicit-dir-test');
 
     const result = await executeToolForStrategy(call(PROBE_TOOL), console as never, {
+      ...TENANT,
       workingDirectory: explicitDir,
     });
 

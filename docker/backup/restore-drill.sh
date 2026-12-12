@@ -47,6 +47,13 @@
 #   DRILL_USER    DB user inside the container      (default: app_user)
 #   DRILL_TABLES  Space-separated tables to check   (default: organizations api_keys request_logs invoices)
 #   READY_TIMEOUT Seconds to wait for Postgres      (default: 60)
+#   DRILL_METRICS_FILE  When set, a Prometheus text file written at the end of every run
+#                 (pass or fail): the result, the time it took (the measured RTO of a
+#                 restore from this backup) and the time of the last pass. Point it at
+#                 <db-backups volume>/.restore-drill.prom and the db-backup service
+#                 publishes it with its own metrics (RestoreDrill* alerts).
+#
+# Weekly schedule: docker/backup/install-restore-drill-cron.sh.
 #
 # Exit status: 0 on PASS, 1 on FAIL (or setup error).
 
@@ -70,6 +77,10 @@ DRILL_PASSWORD="drill_$(date +%s)_$$"
 # Unique container name so concurrent/leftover drills never collide.
 CONTAINER="ci-restore-drill-$$-${RANDOM}"
 
+DRILL_METRICS_FILE="${DRILL_METRICS_FILE:-}"
+DRILL_STARTED_AT="$(date +%s)"
+DRILL_RESULT=""
+
 log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 fail() { printf '\n[FAIL] %s\n' "$*" >&2; exit 1; }
 
@@ -82,7 +93,41 @@ cleanup() {
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   fi
 }
-trap cleanup EXIT
+# Metrics of this run, written whatever the outcome. The time of the last pass is kept
+# from the previous file when this run fails, so a failing week shows as a stale pass.
+write_drill_metrics() {
+  [ -n "$DRILL_METRICS_FILE" ] || return 0
+  local now success last_success duration
+  now="$(date +%s)"
+  success=0
+  [ "$DRILL_RESULT" = "pass" ] && success=1
+  last_success="$(awk '$1 == "ailin_restore_drill_last_success_timestamp_seconds" {print $2}' "$DRILL_METRICS_FILE" 2>/dev/null | tail -n 1)"
+  printf '%s' "$last_success" | grep -Eq '^[0-9]+$' || last_success=0
+  [ "$success" -eq 1 ] && last_success="$now"
+  duration=$(( now - DRILL_STARTED_AT ))
+  {
+    echo "# HELP ailin_restore_drill_success 1 when the last restore drill passed, 0 when it failed."
+    echo "# TYPE ailin_restore_drill_success gauge"
+    echo "ailin_restore_drill_success ${success}"
+    echo "# HELP ailin_restore_drill_last_run_timestamp_seconds Unix time the last restore drill ended."
+    echo "# TYPE ailin_restore_drill_last_run_timestamp_seconds gauge"
+    echo "ailin_restore_drill_last_run_timestamp_seconds ${now}"
+    echo "# HELP ailin_restore_drill_last_success_timestamp_seconds Unix time of the last restore drill that passed. 0 = none."
+    echo "# TYPE ailin_restore_drill_last_success_timestamp_seconds gauge"
+    echo "ailin_restore_drill_last_success_timestamp_seconds ${last_success}"
+    echo "# HELP ailin_restore_drill_duration_seconds Wall time of the last drill, from the backup check to the verified restore (the RTO measured on a pass)."
+    echo "# TYPE ailin_restore_drill_duration_seconds gauge"
+    echo "ailin_restore_drill_duration_seconds ${duration}"
+  } > "${DRILL_METRICS_FILE}.tmp" && mv "${DRILL_METRICS_FILE}.tmp" "$DRILL_METRICS_FILE"
+}
+
+on_exit() {
+  local rc=$?
+  cleanup
+  write_drill_metrics || printf 'WARNING: could not write %s\n' "$DRILL_METRICS_FILE" >&2
+  exit "$rc"
+}
+trap on_exit EXIT
 
 # ---------------------------------------------------------------------------
 # Pre-flight checks
@@ -202,7 +247,8 @@ if [ "$overall_ok" -eq 1 ]; then
   if [ "$restore_rc" -ne 0 ]; then
     log "Note: pg_restore reported non-fatal errors (rc=${restore_rc}); all key tables restored."
   fi
-  printf '[PASS] Restore drill succeeded — all key tables restored with queryable data.\n'
+  DRILL_RESULT=pass
+  printf '[PASS] Restore drill succeeded — all key tables restored with queryable data (%ss).\n' "$(( $(date +%s) - DRILL_STARTED_AT ))"
   exit 0
 else
   printf '[FAIL] Restore drill FAILED: one or more key tables missing, unqueryable or empty.\n' >&2

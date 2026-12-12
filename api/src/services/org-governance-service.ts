@@ -31,6 +31,7 @@
  */
 
 import { prisma } from '@/database/client';
+import { admissionRead, invalidateAdmissionRead } from '@/services/admission/admission-fast-path';
 import { Prisma } from '@/generated/prisma/index.js';
 import { logger } from '@/utils/logger';
 
@@ -215,6 +216,7 @@ async function mergeGovernance(
     where: { id: organizationId },
     data: { settings: mergedSettings as Prisma.InputJsonValue },
   });
+  invalidateAdmissionRead('governance', organizationId);
 
   return parseGovernanceFromSettings(mergedSettings);
 }
@@ -295,7 +297,10 @@ export async function getCurrentMonthlyCost(
   const { start, end } = getCurrentBillingPeriod(now);
   try {
     const agg = await prisma.requestLog.aggregate({
-      where: { organizationId, createdAt: { gte: start, lt: end } },
+      // A cost row only ever adds spend: a negative or zero row (a refund
+      // written to the wrong table, a corrupted import) never lowers the
+      // month-to-date total the budget cap compares against.
+      where: { organizationId, createdAt: { gte: start, lt: end }, costUsd: { gt: 0 } },
       _sum: { costUsd: true },
     });
     const raw = agg._sum.costUsd;
@@ -423,6 +428,43 @@ export function evaluateBudget(
   return ALLOW;
 }
 
+// ─── Budget snapshot (for the atomic reservation) ────────────────────────────
+
+const BUDGET_SNAPSHOT_TTL_MS = 60_000;
+const BUDGET_SNAPSHOT_MAX_ENTRIES = 10_000;
+
+export interface BudgetSnapshot {
+  /** The organization's monthly cap, or null when it has none. */
+  capUsd: number | null;
+  /** Month-to-date spend when the cap was evaluated (0 without a cap). */
+  spentUsd: number;
+  observedAt: number;
+}
+
+const budgetSnapshots = new Map<string, BudgetSnapshot>();
+
+function rememberBudget(organizationId: string, capUsd: number | null, spentUsd: number): void {
+  if (budgetSnapshots.size >= BUDGET_SNAPSHOT_MAX_ENTRIES) budgetSnapshots.clear();
+  budgetSnapshots.set(organizationId, { capUsd, spentUsd, observedAt: Date.now() });
+}
+
+/**
+ * What the last governance evaluation of this organization saw of its budget,
+ * when it is recent. The monthly budget reservation reads this instead of
+ * querying again: the admission gates evaluate governance before any wallet
+ * hold. Undefined when no recent evaluation exists.
+ */
+export function recentBudgetSnapshot(organizationId: string): BudgetSnapshot | undefined {
+  const snapshot = budgetSnapshots.get(organizationId);
+  if (!snapshot || Date.now() - snapshot.observedAt > BUDGET_SNAPSHOT_TTL_MS) return undefined;
+  return snapshot;
+}
+
+/** Test hook. */
+export function clearBudgetSnapshots(): void {
+  budgetSnapshots.clear();
+}
+
 /**
  * Top-level enforcement entrypoint for the request path. Loads governance
  * config, evaluates policy first (cheap, no spend query), then budget (queries
@@ -435,7 +477,10 @@ export async function evaluateGovernance(
   now: Date = new Date()
 ): Promise<GovernanceDecision> {
   try {
-    const config = await getGovernanceConfig(organizationId);
+    const config = await admissionRead('governance', organizationId, () => getGovernanceConfig(organizationId), {
+      io: ['postgres'],
+    });
+    if (!config?.budget) rememberBudget(organizationId, null, 0);
     if (!config || (!config.budget && !config.policy)) {
       return ALLOW;
     }
@@ -446,7 +491,14 @@ export async function evaluateGovernance(
 
     // Budget — only query spend when a cap is actually configured.
     if (config.budget) {
-      const currentMonthlyCostUsd = await getCurrentMonthlyCost(organizationId, now);
+      const period = `${organizationId}:${getCurrentBillingPeriod(now).start.toISOString()}`;
+      const currentMonthlyCostUsd = await admissionRead(
+        'monthly-spend',
+        period,
+        () => getCurrentMonthlyCost(organizationId, now),
+        { io: ['postgres'] }
+      );
+      rememberBudget(organizationId, config.budget.maxMonthlyCostUsd, currentMonthlyCostUsd);
       const budgetDecision = evaluateBudget(config.budget, currentMonthlyCostUsd);
       if (!budgetDecision.allowed) return budgetDecision;
     }

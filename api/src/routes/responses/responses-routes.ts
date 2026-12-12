@@ -30,6 +30,8 @@ import {
   getErrorMessage,
 } from '@/utils/type-guards';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
+import { orgLessPrincipalTotal } from '@/observability/ci-metrics';
+import { degradedHttpStatus } from '../chat/degraded-response-status';
 import type {
   ChatRequest,
   ChatMessage,
@@ -45,22 +47,32 @@ import {
 } from '@/core/orchestration/orchestration-engine';
 import { nanoid } from 'nanoid';
 import { trackChatUsage } from '@/services/billing-usage-tracker';
+import { getRequestLogger } from '@/services/request-logger';
 import { evaluateOrchestrationGate } from '@/services/orchestration-gate';
 import { withIdempotency } from '@/middleware/idempotency-middleware';
 import { setupSSEHeaders } from '@/utils/sse';
 import { anonymousGuestApiKeyId } from '@/services/anonymous-quota-gate';
+import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
+import { requireTenantContext } from '@/api/middleware/tenant-isolation-middleware';
 import { executeRouteWithRetry } from '@/utils/route-retry';
 import { sanitizeToolSchemas } from '@/utils/tool-schema-sanitizer';
 import type { ChatResponse } from '@/types';
 import { prisma } from '@/database/client';
 import { Prisma } from '@/generated/prisma/index.js';
+import { resolveAilinVirtualModelAlias } from '@/services/ailin-virtual-model-service';
+import { gateChatRequest, releaseChatHold } from '@/services/prepaid-wallet-gate';
 import {
-  resolveAilinVirtualModelAlias,
-  resolveTierCarrier,
-} from '@/services/ailin-virtual-model-service';
-import { gateChatRequest } from '@/services/prepaid-wallet-gate';
+  bindResponsesDecisionBilling,
+  responsesBillingCarrier,
+  type ResponsesBillingCarrier,
+} from '@/services/responses-decision-billing';
 import { prepaidWalletResponses } from '@/services/prepaid-wallet-openapi';
-import { checkExplicitModelExists, unknownModelErrorBody } from '@/services/explicit-model-guard';
+import {
+  checkExplicitModelExists,
+  getPinnedModelId,
+  unknownModelErrorBody,
+} from '@/services/explicit-model-guard';
+import { applyResponsesBranding, type BrandingOptions } from '@/utils/branding';
 import {
   STRATEGY_INPUT_VALUES,
   canonicalizeStrategyInput,
@@ -68,7 +80,18 @@ import {
   mapExecutionToCanonical,
   resolveExecutionStrategy,
 } from '@/core/orchestration/strategy-contract';
+import { evaluateCollectiveStrategyGate } from '@/core/coordination/collective-strategy-gate';
+import { attachCollectiveStrategyBillingCarrier } from '@/services/collective-strategy-billing';
 import { normalizeOutboundResponse } from '@/utils/outbound-content-normalizer';
+import {
+  ModerationRejectedError,
+  StreamOutputModerator,
+  chatResponseText,
+  moderateChunkStream,
+  screenInferenceInput,
+  screenInferenceOutput,
+} from '@/services/inference-moderation-gate';
+import { checkRequestLimits, requestLimitBody } from '@/config/request-limits';
 
 const log = logger.child({ module: 'responses-routes' });
 
@@ -198,6 +221,8 @@ interface ResponseObject {
     fallback_chain?: string[];
     total_cost: number;
     total_duration_ms: number;
+    degraded?: boolean;
+    degraded_reason?: string;
   };
 }
 
@@ -352,6 +377,12 @@ export interface StreamResponseParams {
   responseId: string;
   requestedModel: string;
   metadata?: Record<string, string>;
+  /**
+   * Branding applied to the model identity that goes on the wire (the
+   * `ailin.metadata` frame and the terminal envelope). The `onComplete`
+   * summary below is NOT branded: billing and persistence need the real ids.
+   */
+  brandingOptions?: BrandingOptions;
   /** Wall-clock start (ms) for duration accounting. */
   startTime: number;
   /**
@@ -383,7 +414,16 @@ export interface StreamResponseParams {
  * so the connection always terminates cleanly with a final frame + sentinel.
  */
 export async function streamResponse(params: StreamResponseParams): Promise<void> {
-  const { source, sink, responseId, requestedModel, metadata, startTime, onComplete } = params;
+  const {
+    source,
+    sink,
+    responseId,
+    requestedModel,
+    metadata,
+    startTime,
+    onComplete,
+    brandingOptions,
+  } = params;
 
   const itemId = `msg_${nanoid(16)}`;
   const createdAt = Math.floor(Date.now() / 1000);
@@ -498,7 +538,10 @@ export async function streamResponse(params: StreamResponseParams): Promise<void
   }
 
   const durationMs = Date.now() - startTime;
-  const ailinMetadata = buildStreamingAilinMetadata({
+  // Wire copy: real ids are replaced under AILIN_HIDE_MODELS (a pinned model
+  // that answered keeps its name). `modelsUsed` and friends stay raw for the
+  // onComplete summary below.
+  const rawAilinMetadata = buildStreamingAilinMetadata({
     modelsUsed,
     strategyUsed,
     resolvedModel,
@@ -506,6 +549,9 @@ export async function streamResponse(params: StreamResponseParams): Promise<void
     totalCost,
     totalDurationMs: durationMs,
   });
+  const ailinMetadata =
+    applyResponsesBranding({ ailin_metadata: rawAilinMetadata }, brandingOptions).ailin_metadata ??
+    rawAilinMetadata;
 
   // Ailin provenance frame (always emitted before the terminal event).
   emit({ type: 'ailin.metadata', ailin_metadata: ailinMetadata });
@@ -561,10 +607,24 @@ export async function streamResponse(params: StreamResponseParams): Promise<void
 }
 
 // ============================================
+// Billing carrier
+// ============================================
+
+/**
+ * The debit must be priced by the SAME carrier the wallet gate held against.
+ * It lives on the built chat request (alias cell, or the cell derived from a
+ * collective `strategy`). Rebuilding it from the model string loses the derived
+ * one: nothing was charged and the hold stayed reserved until its TTL.
+ */
+function billingCarrierOf(chatRequest: ChatRequest): ResponsesBillingCarrier {
+  return responsesBillingCarrier(chatRequest);
+}
+
+// ============================================
 // Responses Service
 // ============================================
 
-class ResponsesService {
+export class ResponsesService {
   /**
    * Create a response using the orchestration engine
    * REAL IMPLEMENTATION - Persists response to database
@@ -608,6 +668,32 @@ class ResponsesService {
     const result = await engine.execute(chatRequest, context.organizationId, context.userId);
     result.finalResponse = normalizeOutboundResponse(result.finalResponse);
 
+    // Output moderation (R0-22): a response the policy withholds is never returned.
+    const outputModeration = await screenInferenceOutput({
+      organizationId: context.organizationId,
+      requestId: context.requestId,
+      route: 'responses',
+      responseText: chatResponseText(result.finalResponse),
+    });
+    if (outputModeration) throw new ModerationRejectedError(outputModeration);
+
+    // Systems trace (2026-10-20): the non-streaming /v1/responses path was a
+    // blind spot — the streaming path traces via the engine's universal hook,
+    // but this one never produced a request_logs row or a vault entry. Mirror
+    // the main completion path's fire-and-forget logOrchestration.
+    getRequestLogger()
+      .logOrchestration(
+        result,
+        context.organizationId,
+        context.userId,
+        '/v1/responses',
+        'POST',
+        chatRequest
+      )
+      .catch((error: unknown) => {
+        log.error({ error, requestId: context.requestId }, 'Failed to log /v1/responses trace');
+      });
+
     // Step 5: Convert response to Responses API format
     const output = this.convertToOutputItems(result.finalResponse, responseId);
 
@@ -645,13 +731,22 @@ class ResponsesService {
       typeof result.metadata?.final_decider_role === 'string'
         ? result.metadata.final_decider_role
         : undefined;
+    const degraded =
+      typeof result.metadata?.degraded === 'boolean' && result.metadata.degraded;
+    const degradedReason =
+      typeof result.metadata?.degraded_reason === 'string'
+        ? result.metadata.degraded_reason
+        : undefined;
 
     const responseObject: ResponseObject = {
       id: responseId,
       object: 'response',
       created_at: Math.floor(Date.now() / 1000),
       model: finalDeciderModelId ?? request.model ?? 'auto',
-      status: 'completed',
+      status: degraded ? 'failed' : 'completed',
+      ...(degraded
+        ? { status_details: { type: 'degraded', reason: degradedReason } }
+        : {}),
       output,
       usage: {
         input_tokens: result.finalResponse.usage?.prompt_tokens ?? 0,
@@ -674,6 +769,7 @@ class ResponsesService {
           : undefined,
         total_cost: result.totalCost,
         total_duration_ms: durationMs,
+        ...(degraded ? { degraded: true, degraded_reason: degradedReason } : {}),
       },
     };
 
@@ -764,7 +860,7 @@ class ResponsesService {
       });
     }
 
-    return {
+    const chatRequest: ChatRequest = {
       model: aliasResolution ? aliasResolution.model : request.model,
       messages,
       tools: tools.length > 0 ? tools : undefined,
@@ -797,6 +893,15 @@ class ResponsesService {
       webSearch: request.tools?.some((t) => t.type === 'web_search'),
       webSearchOptions: this.extractWebSearchOptions(request.tools),
     };
+
+    // A collective strategy requested by `strategy` (not by a sold alias) has no
+    // carrier above, so the wallet gate would place no hold and nothing would be
+    // debited (audit 2026-11-27). Derive the carrier from the strategy, exactly as
+    // /v1/chat/completions does. Never overrides a carrier an alias already set.
+    // The gate shape and the executed request both come from here, so the buffered
+    // and the streaming path are priced identically.
+    attachCollectiveStrategyBillingCarrier(chatRequest);
+    return chatRequest;
   }
 
   /**
@@ -810,7 +915,14 @@ class ResponsesService {
   async createStreamingResponse(
     request: ResponseCreateRequest,
     context: OrchestrationContext,
-    sink: SSESink
+    sink: SSESink,
+    walletHoldId?: string,
+    /**
+     * The server-set billing fields the route's wallet gate held this request
+     * under (`responsesBillingCarrier`), applied to the rebuilt request so the
+     * engine budgets and the debit charges against that same hold.
+     */
+    billing?: ResponsesBillingCarrier
   ): Promise<{ responseId: string }> {
     const startTime = Date.now();
     const responseId = `resp_${nanoid(24)}`;
@@ -829,6 +941,7 @@ class ResponsesService {
     // BEFORE any SSE header/frame is written, so the route can still emit a
     // proper JSON 4xx.
     const chatRequest = this.buildChatRequest(request, true);
+    if (billing) Object.assign(chatRequest, billing);
 
     if (!isOrchestrationEngineInitialized()) {
       throw new Error('OrchestrationEngine not initialized');
@@ -836,11 +949,18 @@ class ResponsesService {
     const engine = getOrchestrationEngine();
 
     await streamResponse({
-      source: engine.executeStream(chatRequest, context.organizationId, context.userId),
+      source: moderateChunkStream(
+        engine.executeStream(chatRequest, context.organizationId, context.userId),
+        new StreamOutputModerator({
+          organizationId: context.organizationId,
+          requestId: context.requestId,
+        })
+      ),
       sink,
       responseId,
       requestedModel: request.model ?? 'auto',
       metadata: request.metadata,
+      brandingOptions: { explicitModel: getPinnedModelId(chatRequest) ?? undefined },
       startTime,
       onComplete: async (summary) => {
         // Persist a lightweight RequestLog row and track usage for billing.
@@ -902,7 +1022,7 @@ class ResponsesService {
               request: {
                 model: request.model ?? 'auto',
                 messages: [],
-                ...resolveTierCarrier(request.model),
+                ...billingCarrierOf(chatRequest),
               },
               cacheHit: false,
               strategyOverride: summary.strategyUsed || 'single-streaming',
@@ -912,6 +1032,10 @@ class ResponsesService {
                 promptTokens: summary.usage.input_tokens ?? 0,
                 completionTokens: summary.usage.output_tokens ?? 0,
               },
+              // ci#751 hold lifecycle: settle the pre-execution hold taken by
+              // the route's wallet gate instead of letting it sit reserved
+              // until its family TTL (P1-1 of the wallet review 2026-10-23).
+              holdId: walletHoldId,
             });
           } catch (error) {
             log.warn(
@@ -919,6 +1043,15 @@ class ResponsesService {
               'Failed to track streaming response usage'
             );
           }
+        } else if (walletHoldId && context.organizationId) {
+          // Nothing billable completed: give the reservation back now instead of
+          // leaving it to block the balance until its TTL.
+          await releaseChatHold({
+            organizationId: context.organizationId,
+            request: chatRequest,
+            requestId: responseId,
+            holdId: walletHoldId,
+          });
         }
       },
     });
@@ -960,12 +1093,16 @@ class ResponsesService {
   }
 
   /**
-   * Delete a response by ID
-   * REAL IMPLEMENTATION - Removes from database
+   * Delete a response by ID.
+   *
+   * Erases the stored CONTENT (request/response payloads) and retires the
+   * row from retrieval, but keeps the cost/token columns: the same row feeds
+   * the organization's monthly spend (org-governance-service) and deleting it
+   * would let any member erase their own spend from the budget cap.
    */
   async deleteResponse(responseId: string, organizationId: string): Promise<boolean> {
     try {
-      await prisma.requestLog.deleteMany({
+      await prisma.requestLog.updateMany({
         where: {
           requestId: responseId,
           organizationId: organizationId,
@@ -973,6 +1110,15 @@ class ResponsesService {
             path: ['type'],
             equals: 'response_object',
           },
+        },
+        data: {
+          request: {} as Prisma.InputJsonValue,
+          response: {} as Prisma.InputJsonValue,
+          metadata: {
+            type: 'response_deleted',
+            responseId,
+            deletedAt: new Date().toISOString(),
+          } as Prisma.InputJsonValue,
         },
       });
       return true;
@@ -1298,6 +1444,8 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
   server.post<{ Body: ResponseCreateRequest }>(
     '/v1/responses',
     {
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): wallet hold (gateChatRequest) before execution, trackChatUsage after.
+      config: { paidGate: 'chat-wallet' },
       schema: {
         tags: ['Responses'],
         summary: 'Create a response',
@@ -1535,11 +1683,23 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
           },
         },
       },
-      preHandler: authenticateRequest,
+      // S0-04: the same admission preconditions every other paid route has. The
+      // shared chat-free-tier key has no business here (it would skip the
+      // per-key quota and strategy cap that only chat-routes applies; the
+      // anonymous guest key is already refused inline below), and a principal
+      // with no organization cannot be gated, metered or billed.
+      preHandler: [authenticateRequest, rejectChatFreeTierKeyPreHandler, requireTenantContext()],
     },
     async (request: FastifyRequest<{ Body: ResponseCreateRequest }>, reply: FastifyReply) => {
       const extendedRequest = request as ExtendedFastifyRequest;
       const responsesRequest = request.body;
+
+      // Pre-flip readiness counter for the TENANT-CONTEXT ESCAPE (see the
+      // long comment further down this handler) — observational only,
+      // no behavior change.
+      if (!extendedRequest.organizationId) {
+        orgLessPrincipalTotal.inc({ route: '/v1/responses' });
+      }
 
       // The dedicated anonymous-chat-guest M2M key (see
       // anonymous-quota-gate.ts) exists for exactly one purpose:
@@ -1559,6 +1719,14 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
               'This API key is restricted to POST /v1/chat/completions with model "ailin-economy" and the X-Anonymous-Visitor-Id header set.',
           },
         });
+      }
+
+      // Server ceilings on what one request may ask for (R0-09).
+      const limitViolation = checkRequestLimits(responsesRequest, {
+        tier: extendedRequest.tenantContext?.tier,
+      });
+      if (limitViolation) {
+        return reply.status(400).send(requestLimitBody(limitViolation));
       }
 
       // Create orchestration context
@@ -1620,6 +1788,13 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
         // Placed on the shared shape so streaming and non-streaming behave
         // identically, and before any SSE header is written so the 404 keeps
         // a proper JSON body.
+        // Billing markers (collective cell, automatic decision), server-set as on
+        // chat, before any admission gate reads them.
+        const billingBinding = bindResponsesDecisionBilling(gateChatShape);
+        if (billingBinding.kind === 'rejected') {
+          return reply.status(billingBinding.status).send(billingBinding.body);
+        }
+
         const explicitModelCheck = await checkExplicitModelExists(gateChatShape);
         if (!explicitModelCheck.exists && explicitModelCheck.requestedModel) {
           log.info(
@@ -1627,6 +1802,19 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
             'Rejecting responses request: pinned model does not exist in any provider'
           );
           return reply.status(404).send(unknownModelErrorBody(explicitModelCheck.requestedModel));
+        }
+
+        // Inline input moderation (R0-22): the same gate as /v1/chat/completions,
+        // over the chat-shaped request (every role, every content part), before
+        // any hold or provider call. Streaming and non-streaming alike.
+        const inputModeration = await screenInferenceInput({
+          organizationId: userContext.organizationId,
+          requestId,
+          route: 'responses',
+          messages: gateChatShape.messages ?? [],
+        });
+        if (inputModeration) {
+          return reply.status(inputModeration.status).send(inputModeration.body);
         }
 
         // Admission gate. This route runs the same orchestration engine as
@@ -1638,17 +1826,11 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
         // double-counted. Both already run at the default `full` accounting
         // mode; this route has ALWAYS incremented `usage_quotas`.
         //
-        // TENANT-CONTEXT ESCAPE, and it applies to this route even though this
-        // is the flagship fix of the three: the preHandler
-        // is `authenticateRequest` alone — `requireTenantContext` appears in 14
-        // other route files but not this one — so any principal whose token
-        // resolves to an empty organizationId is allowed through the gate
-        // unconditionally. Not fixed here on purpose: adding the preHandler would
-        // start 401ing callers who succeed today. The operational consequence is
-        // that the shadow-denial rate for this endpoint reads clean for org-less
-        // traffic whether or not it would have been denied, so the pre-flip
-        // readiness check must be paired with a count of org-less principals.
-        // See the PR body's pre-deploy queries.
+        // TENANT CONTEXT IS NOW REQUIRED (S0-04): the preHandler chain includes
+        // `requireTenantContext`, so an org-less principal is refused with 403
+        // before it reaches this gate and the gate's `organizationId === ''`
+        // allow-through can no longer be used to skip quota, governance or
+        // metering on this route.
         //
         // NOT hoisted above the stream/non-stream split, deliberately. On the
         // non-streaming path the gate belongs INSIDE `withIdempotency`'s handler
@@ -1689,12 +1871,32 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
             return reply.status(streamGate.status).send(streamGate.body);
           }
 
+          // SOTA wave 3 — per-family runtime gate, same discipline as
+          // /v1/chat/completions: a sold collective cell executes nothing
+          // while its flag is off (env default-OFF + per-org canary),
+          // fail-closed BEFORE the wallet hold so a denial never leaves a
+          // hold behind. Streams have no idempotent replay, so this runs
+          // exactly once per execution.
+          const streamStrategyGate = await evaluateCollectiveStrategyGate(
+            userContext.organizationId,
+            gateChatShape,
+            (s) => resolveExecutionStrategy(s)
+          );
+          if (streamStrategyGate.applied && !streamStrategyGate.allowed) {
+            log.warn(
+              { requestId, organizationId: userContext.organizationId, family: streamStrategyGate.family },
+              'Responses stream denied: collective strategy runtime gate disabled'
+            );
+            return reply.status(streamStrategyGate.status).send({ error: streamStrategyGate.body });
+          }
+
           // Prepaid wallet gate — same placement semantics as runGate above
           // (before any SSE header, so a 402 keeps a proper JSON body) and
           // the same carrier chat-routes gates on. gateChatShape already
           // resolves the alias and carries ailin_tier/ailin_tier_rate.
           // Org-less principals (see the TENANT-CONTEXT ESCAPE note above)
           // are not gated: reserving on an empty org id is meaningless.
+          let walletHoldId: string | undefined;
           if (userContext.organizationId) {
             const walletGate = await gateChatRequest(
               userContext.organizationId,
@@ -1703,6 +1905,7 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
             if (!walletGate.allowed) {
               return reply.status(walletGate.status ?? 402).send(walletGate.body);
             }
+            walletHoldId = walletGate.holdId;
           }
 
           // Commit to SSE: set headers, then stream events to the raw socket.
@@ -1711,7 +1914,9 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
             await responsesService.createStreamingResponse(
               responsesRequest,
               userContext,
-              reply.raw
+              reply.raw,
+              walletHoldId,
+              billingCarrierOf(gateChatShape)
             );
           } catch (streamError) {
             // Engine bootstrap / pre-iteration failure (e.g. engine not
@@ -1761,9 +1966,27 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
               return { httpStatus: gate.status, body: gate.body };
             }
 
+            // SOTA wave 3 — per-family runtime gate (see chat-routes and the
+            // streaming site above): gated BEFORE the wallet hold, first
+            // execution only — an idempotent replay never re-enters this
+            // handler, so it is never re-gated.
+            const strategyGate = await evaluateCollectiveStrategyGate(
+              userContext.organizationId,
+              gateChatShape,
+              (s) => resolveExecutionStrategy(s)
+            );
+            if (strategyGate.applied && !strategyGate.allowed) {
+              log.warn(
+                { requestId, organizationId: userContext.organizationId, family: strategyGate.family },
+                'Responses request denied: collective strategy runtime gate disabled'
+              );
+              return { httpStatus: strategyGate.status, body: { error: strategyGate.body } };
+            }
+
             // Prepaid wallet gate — inside the idempotency handler for the
             // same reason as runGate: a replay of already-executed-and-billed
             // work must not be re-admitted (nor re-held).
+            let walletHoldId: string | undefined;
             if (userContext.organizationId) {
               const walletGate = await gateChatRequest(
                 userContext.organizationId,
@@ -1772,6 +1995,7 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
               if (!walletGate.allowed) {
                 return { httpStatus: walletGate.status ?? 402, body: walletGate.body };
               }
+              walletHoldId = walletGate.holdId;
             }
 
             // Create response. `gateChatShape` is handed through so the request
@@ -1779,29 +2003,44 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
             // `.trim()`s every text part (`:1078`), which for a large prompt
             // means a full extra copy per request. It was already built above to
             // resolve the post-alias model/strategy the gate evaluates.
-            const response = await executeRouteWithRetry(
-              () => responsesService.createResponse(responsesRequest, userContext, gateChatShape),
-              {
-                operationName: 'POST /v1/responses',
+            let response: Awaited<ReturnType<ResponsesService['createResponse']>>;
+            try {
+              response = await executeRouteWithRetry(
+                () => responsesService.createResponse(responsesRequest, userContext, gateChatShape),
+                {
+                  operationName: 'POST /v1/responses',
+                  requestId,
+                  log,
+                  isIdempotent: true,
+                  maxAttempts: 3,
+                  baseDelayMs: 200,
+                  maxDelayMs: 1200,
+                }
+              );
+            } catch (executionError) {
+              // No response, no charge: return the reservation now.
+              await releaseChatHold({
+                organizationId: userContext.organizationId,
+                request: gateChatShape,
                 requestId,
-                log,
-                isIdempotent: true,
-                maxAttempts: 3,
-                baseDelayMs: 200,
-                maxDelayMs: 1200,
-              }
-            );
+                holdId: walletHoldId,
+              });
+              throw executionError;
+            }
 
             // Track usage for billing
             if (response.usage && userContext.organizationId) {
               await trackChatUsage({
                 organizationId: userContext.organizationId,
                 userId: userContext.userId ?? '',
-                requestId,
+                // Billing idempotency key: the server-generated response id
+                // (as on the streaming path), never `request.id`, which a
+                // client can pin via x-request-id to dedupe away its charges.
+                requestId: response.id,
                 request: {
                   model: response.model,
                   messages: [],
-                  ...resolveTierCarrier(responsesRequest.model),
+                  ...billingCarrierOf(gateChatShape),
                 },
                 cacheHit: false,
                 totalCostOverride: response.ailin_metadata?.total_cost ?? 0,
@@ -1810,10 +2049,35 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
                   promptTokens: response.usage.input_tokens ?? 0,
                   completionTokens: response.usage.output_tokens ?? 0,
                 },
+                // Settle the pre-execution hold instead of letting it eat the
+                // available balance until TTL (wallet review 2026-10-23, P1-1).
+                holdId: walletHoldId,
               });
             }
 
-            return { httpStatus: 200, body: response };
+            // Degraded (fallback-failed) responses must not masquerade as
+            // success (issue #967 item 1): explicit 503 + `x-degraded`
+            // header, body preserved with `status: 'failed'`. Non-2xx is not
+            // cached by the idempotency layer, so retries re-execute.
+            const degradedSurface = degradedHttpStatus(response.ailin_metadata);
+            for (const [header, value] of Object.entries(degradedSurface.headers)) {
+              reply.header(header, value);
+            }
+            if (degradedSurface.status !== 200) {
+              log.warn(
+                { requestId, degraded_reason: response.ailin_metadata?.degraded_reason },
+                'Responses request delivered the degraded placeholder: 503 + x-degraded'
+              );
+            }
+            // Wire copy only: usage tracking above and the persisted row keep
+            // the real ids; the client (and the idempotency replay cache) gets
+            // the branded object.
+            return {
+              httpStatus: degradedSurface.status,
+              body: applyResponsesBranding(response, {
+                explicitModel: getPinnedModelId(gateChatShape) ?? undefined,
+              }),
+            };
           },
         });
       } catch (error) {
@@ -1911,7 +2175,9 @@ export async function registerResponsesRoutes(server: FastifyInstance): Promise<
         });
       }
 
-      return reply.send(response);
+      // The stored row keeps the real ids (internal analytics). The pin that
+      // produced it is not recorded, so retrieval is fail-closed: always branded.
+      return reply.send(applyResponsesBranding(response));
     }
   );
 

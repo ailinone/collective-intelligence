@@ -18,7 +18,10 @@
  * Covers the contract of the caller:
  *  * disabled by default (BILLING_USAGE_REPORT_ENABLED unset -> no fetch)
  *  * success posts the right payload shape (tenant_id/idempotency_key/reports)
- *  * 409 (race lost / replay under the same key) is SUCCESS for this caller
+ *  * 409 `idempotency_retry` (same-payload insert race) is SUCCESS for this caller
+ *  * 409 `idempotency_key_conflict` (different payload under the key) is FAILURE —
+ *    billing's idempotency wall is globally unique, so a namespaced key per batch
+ *    kind is mandatory (mirror vs. plan counters, P0-1 of the 2026-10-23 review)
  *  * non-2xx and network failure return false and never throw
  *  * unconfigured URL/secret is a silent no-op
  */
@@ -34,10 +37,11 @@ vi.mock('@/services/billing-tenant-resolver', () => ({
 }));
 
 const mockBuildAuthHeader = vi.fn();
+const mockInvalidate = vi.fn();
 const mockCreateProvider = vi.fn(() => ({
   getToken: vi.fn().mockResolvedValue('mock-actor-token'),
   buildAuthHeader: mockBuildAuthHeader,
-  invalidate: vi.fn(),
+  invalidate: mockInvalidate,
 }));
 
 vi.mock('@/providers/_shared/oauth2-client-credentials', () => ({
@@ -73,6 +77,11 @@ beforeEach(() => {
   process.env.BILLING_SERVICE_URL = 'http://billing-api:8000';
   process.env.BILLING_API_SECRET_KEY = 'test-secret';
   __resetBillingActorTokenForTests();
+  // Hermetic even under configs WITHOUT clearMocks (Quality Gates' unit
+  // suite): recorded calls from a previous test must not leak into the
+  // next assertion.
+  mockInvalidate.mockClear();
+  mockBuildAuthHeader.mockReset();
   vi.unstubAllGlobals();
 });
 
@@ -122,15 +131,46 @@ describe('reportUsageToBilling', () => {
     expect(headers['billing-api-secret-key']).toBe('test-secret');
   });
 
-  it('treats 409 as success (batch already applied under the same key)', async () => {
+  it('treats 409 idempotency_retry as success (same-payload insert race, batch IS applied)', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
-      fakeResponse(409, { status: 'error', message: 'idempotency conflict' })
+      fakeResponse(409, { success: false, error_code: 'idempotency_retry', error: 'reenvie o mesmo lote' })
     );
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
       reportUsageToBilling('org-1', 'req-1', [{ resourceType: 'api_requests', amount: 1 }])
     ).resolves.toBe(true);
+  });
+
+  it('treats 409 idempotency_key_conflict as FAILURE (different payload under this key — nothing applied)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      fakeResponse(409, {
+        success: false,
+        error_code: 'idempotency_key_conflict',
+        error: 'idempotency_key já usada para payload diferente',
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      reportUsageToBilling('org-1', 'req-1', [{ resourceType: 'wallet_debit_usd_micros', amount: 2_400_000 }])
+    ).resolves.toBe(false);
+  });
+
+  it('treats an unreadable 409 body as failure (fail-closed — no faked success)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => {
+        throw new Error('invalid json');
+      },
+      text: async () => 'not json',
+    } as unknown as Response);
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      reportUsageToBilling('org-1', 'req-1', [{ resourceType: 'api_requests', amount: 1 }])
+    ).resolves.toBe(false);
   });
 
   it('returns false on non-2xx without throwing', async () => {
@@ -142,6 +182,38 @@ describe('reportUsageToBilling', () => {
     await expect(
       reportUsageToBilling('org-1', 'req-1', [{ resourceType: 'gibberish', amount: 1 }])
     ).resolves.toBe(false);
+  });
+
+  it('invalidates the cached actor token on 401/403 so the next call re-mints', async () => {
+    process.env.CI_BILLING_CLIENT_OIDC_CLIENT_SECRET = 's3cr3t';
+    mockBuildAuthHeader.mockResolvedValue({ Authorization: 'Bearer stale-token' });
+    const fetchMock = vi.fn().mockResolvedValue(
+      fakeResponse(403, { status: 'error', message: 'token rejected' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      reportUsageToBilling('org-1', 'req-1', [{ resourceType: 'api_requests', amount: 1 }])
+    ).resolves.toBe(false);
+    // The minted Bearer was rejected (rotated audience/allowlist/JWKS):
+    // without dropping the cache the SAME stale token would 403 every
+    // future call — permanent on one-shot surfaces like the first-spend
+    // notifier (P2, wallet review 2026-10-23).
+    expect(mockInvalidate).toHaveBeenCalled();
+  });
+
+  it('does not invalidate the actor token on ordinary non-2xx', async () => {
+    process.env.CI_BILLING_CLIENT_OIDC_CLIENT_SECRET = 's3cr3t';
+    mockBuildAuthHeader.mockResolvedValue({ Authorization: 'Bearer good-token' });
+    const fetchMock = vi.fn().mockResolvedValue(
+      fakeResponse(422, { status: 'error', message: 'unknown resource_type' })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      reportUsageToBilling('org-1', 'req-1', [{ resourceType: 'gibberish', amount: 1 }])
+    ).resolves.toBe(false);
+    expect(mockInvalidate).not.toHaveBeenCalled();
   });
 
   it('returns false on network failure without throwing', async () => {

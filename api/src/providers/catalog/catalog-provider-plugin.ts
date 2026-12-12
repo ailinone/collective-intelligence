@@ -179,7 +179,7 @@ export class CatalogProviderPlugin implements ProviderPlugin {
     // header contract; only the unused discovery fetcher was ever
     // misconfigured. Skip building it in that case.
     //
-    // 2026-09-04 (LOTE AK): the gate used to require a populated
+    // 2026-09-04: the gate used to require a populated
     // `pinnedFallback`, which silently excluded the rows that declare
     // `discoveryStatus: 'unavailable-upstream'` — execution-only rows that
     // deliberately ship ZERO inventory because the vendor exposes no
@@ -247,7 +247,7 @@ export class CatalogProviderPlugin implements ProviderPlugin {
         chatCompletionsPath: this.entry.paths?.chatCompletions,
         embeddingsPath: this.entry.paths?.embeddings,
         moderationsPath: this.entry.paths?.moderation,
-        // Rerank is the one path with no blind default (LOTE AP). It is
+        // Rerank is the one path with no blind default. It is
         // populated ONLY when the entry declares `supports.rerank` — the
         // docs-verified operator assertion — so a hub that never claimed
         // rerank fails closed instead of POSTing into a 404. When the
@@ -258,6 +258,9 @@ export class CatalogProviderPlugin implements ProviderPlugin {
         videosPath: this.entry.paths?.videoGenerate,
         videoPollPath: this.entry.paths?.videoPoll,
         videoRequestStyle: this.entry.videoRequestStyle,
+        // Usage reporting on streams (2026-11): drives
+        // `stream_options.include_usage` in chatCompletionStream.
+        streamUsage: this.entry.streamUsage,
         imagesPath: this.entry.paths?.imagesGenerate,
         imagesEditsPath: this.entry.paths?.imagesEdit,
         audioSpeechPath: this.entry.paths?.audioSpeech,
@@ -314,7 +317,7 @@ export class CatalogProviderPlugin implements ProviderPlugin {
     // `initialize()` intentionally skips constructing the fetcher when this
     // branch is guaranteed to be taken (see `servedWithoutDiscovery` there).
     //
-    // 2026-09-04 (LOTE AK): execution-only rows WITHOUT a pinned list are the
+    // 2026-09-04: execution-only rows WITHOUT a pinned list are the
     // `discoveryStatus: 'unavailable-upstream'` case — the vendor publishes no
     // machine-readable inventory, so the honest answer is an empty list, not
     // an invented one and not a crash. Previously these fell through to the
@@ -431,7 +434,7 @@ export class CatalogProviderPlugin implements ProviderPlugin {
    *   2. process.env[entry.baseUrlEnvVar] (catalog-declared FULL-STRING override)
    *   3. entry.baseUrl (catalog default), with `{placeholder}` template
    *      substitution applied if the entry declares `baseUrlTemplateVars`
-   *      (GAP-A11, LOTE AM 2026-09-05).
+   *      (GAP-A11, 2026-09-05).
    *
    * Steps 1-2 return their value verbatim, untouched by templating — a full
    * override is a full override. This keeps the change purely ADDITIVE: none
@@ -453,7 +456,7 @@ export class CatalogProviderPlugin implements ProviderPlugin {
   }
 
   /**
-   * GAP-A11 (LOTE AM, 2026-09-05): generic `{placeholder}` substitution for
+   * GAP-A11 (2026-09-05): generic `{placeholder}` substitution for
    * product/account/workspace-scoped base URLs (Infomaniak's
    * `.../ai/{product_id}/openai/v1` being the motivating case — previously
    * the literal `{product_id}` shipped straight into every request unless

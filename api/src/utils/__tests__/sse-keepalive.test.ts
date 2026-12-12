@@ -87,6 +87,9 @@ describe('startSSEKeepalive onTick + buildMediaProgressChunk', () => {
       message: 'Generating image',
       step: 30,
       total: 0,
+      key: 'Generating {{modality}}',
+      params: { modality: 'image' },
+      models: ['ailin-auto'],
     });
     // Unknown consumers must render nothing from it.
     expect(chunk.choices[0].delta?.content).toBe('');

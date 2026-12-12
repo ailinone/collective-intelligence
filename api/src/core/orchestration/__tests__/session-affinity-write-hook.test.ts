@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Session affinity write hook — "never keep retrying a dead pin" (LOTE AW).
+ * Session affinity write hook — "never keep retrying a dead pin" (2026-09).
  *
  * `pickSessionAffinityExecution` is the pure decision extracted from
  * `OrchestrationEngine.recordSessionAffinityOutcome()`, unit-tested here in

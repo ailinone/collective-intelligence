@@ -44,8 +44,7 @@
  *    with every column, scoring, up to 25 live provider probes on validator
  *    cache miss) every 4 minutes in every process, with no traffic.
  *
- * Capacity-scaling plan (docs/CAPACITY-SCALING-PLAN-10K-USERS.md, Track 1
- * §2.3): this timer used to call refreshCatalogCacheAhead() directly, which
+ * This timer used to call refreshCatalogCacheAhead() directly, which
  * ran the real full-catalog Postgres query (all non-disabled models — 111k+
  * rows and growing, no static cap). Since this timer runs unconditionally
  * in EVERY `ci_api` replica AND `ci_worker` (index.ts, workers/queue-runner.ts),

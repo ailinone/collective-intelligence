@@ -200,7 +200,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   inflection:
     '2026-09-10: reverted execution-only (2026-06-15 promotion) back to catalog-only — live-re-probed the entire api.inflection.ai host with a real, locally-provisioned INFLECTION_API_KEY and found every path/method/auth combination (including the confirmed /v1/chat/completions) returns an identical generic nginx 404; developers.inflection.ai fails DNS. Not a credentials gap — the vendor host itself is unreachable. See consolidation-matrix.ts defunct-unreachable bucket.',
   relace:
-    'LOTE AT (2026-09-09): promoted catalog-only -> discovery+execution (real GET /models on models.relace.ai, official OpenAPI spec); creds-missing in local env (no RELACE_API_KEY), expected to materialise in prod via GCP',
+    '2026-09-09: promoted catalog-only -> discovery+execution (real GET /models on models.relace.ai, official OpenAPI spec); creds-missing in local env (no RELACE_API_KEY), expected to materialise in prod via GCP',
   recraft:
     'image-only specialty, pinnedFallback — live-probed 2026-08-01 (real key, POST /images/generations 200 + fetched image confirmed genuine png); postdates this frozen snapshot',
   runwayml:
@@ -208,7 +208,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   bfl: 'image-only specialty, pinnedFallback — live-probed 2026-08-01 (real key, auth accepted); blocked on billing (402 insufficient credits), not credentials; postdates this frozen snapshot',
   'azure-openai': 'per-deployment, no list endpoint, pinnedFallback',
   'aws-bedrock':
-    'LOTE AN (2026-09-05, GAP-AK-6): promoted to discovery+execution — ListFoundationModels is wired via the aws-bedrock-hub source and the 13 pins were removed. It cannot materialise in this snapshot because no AWS credential exists in the local env (the fetcher returns [] rather than a fabricated roster, by design). Expected to materialise in prod once AWS_ACCESS_KEY_ID/SECRET or a role is provisioned; NOT live-validated.',
+    '2026-09-05 (GAP-AK-6): promoted to discovery+execution — ListFoundationModels is wired via the aws-bedrock-hub source and the 13 pins were removed. It cannot materialise in this snapshot because no AWS credential exists in the local env (the fetcher returns [] rather than a fabricated roster, by design). Expected to materialise in prod once AWS_ACCESS_KEY_ID/SECRET or a role is provisioned; NOT live-validated.',
   // Credentials missing in local .env — expected to materialise in prod with GCP
   nscale:
     'creds-missing in local env; live-probed 2026-08-01 from GCP secret — GET /v1/models 200 (23 models) + POST /v1/chat/completions 200; postdates this frozen snapshot',
@@ -243,7 +243,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   voyage: 'creds-revoked; needs operator rotation',
   replicate: 'API not enabled in current GCP project',
   qianfan: 'creds-format mismatch; needs operator',
-  // LOTE O (2026-07-10/11) — catalog row + full secret wiring landed
+  // 2026-07-10/11 — catalog row + full secret wiring landed
   // 2026-07-10; live-probed successfully 2026-07-11 (real /v1/models 200 +
   // /v1/chat/completions 200 for both — see consolidation-matrix.ts
   // `live-validation` bucket for evidence). Absent from the frozen
@@ -253,32 +253,32 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
     'live-probed 2026-07-11 (200 on /v1/models + /v1/chat/completions); postdates the 2026-04-28 DB snapshot',
   inception:
     'live-probed 2026-07-11 (200 on /v1/models + /v1/chat/completions); postdates the 2026-04-28 DB snapshot',
-  // LOTE P (2026-07-11) — same-day onboarding, same reasoning as apertis/inception.
+  // 2026-07-11 — same-day onboarding, same reasoning as apertis/inception.
   empiriolabs:
     'live-probed 2026-07-11 (200 on /v1/models + /v1/chat/completions); postdates the 2026-04-28 DB snapshot',
-  // LOTE Q (2026-07-12) — full live probe completed same day (discovery
+  // 2026-07-12 — full live probe completed same day (discovery
   // unauthenticated, then chat/completions once gcloud was re-authenticated).
   concentrate:
     'live-probed 2026-07-12 (200 on /v1/models/ + /v1/chat/completions/); postdates the 2026-04-28 DB snapshot',
-  // LOTE R (2026-07-13/15) — full live probe completed once gcloud was
+  // 2026-07-13/15 — full live probe completed once gcloud was
   // re-authenticated a third time.
   fastrouter:
     'live-probed 2026-07-15 (200 on /api/v1/providers + /api/v1/models + /api/v1/chat/completions); postdates the 2026-04-28 DB snapshot',
-  // LOTE S (2026-07-13) — full live probe same day (discovery authenticated,
+  // 2026-07-13 — full live probe same day (discovery authenticated,
   // execution confirmed for 6 of 7 requested vendors).
   'perplexity-agent':
     'live-probed 2026-07-13 (200 on /v1/models + /v1/agent for anthropic/openai/google/xai/z.ai/nvidia); postdates the 2026-04-28 DB snapshot',
-  // LOTE T (2026-07-13) — ailin. Unlike LOTE O-S, NOT live-probed this
-  // session (no provisioned AILIN_API_KEY available). Wiring verified
+  // ailin (2026-07-13). Unlike the live-probed onboardings above, NOT
+  // live-probed this (no provisioned AILIN_API_KEY available). Wiring verified
   // contract-only against api.ailin.one's own openapi-spec.yaml: chat/
   // embeddings/images/audio confirmed OpenAI-compatible request/response
   // shape at the generic hub's default paths; GET /v1/models confirmed to
   // return a richer native shape the generic fetcher only partly
   // understands (documented as a follow-up in the catalog entry itself).
-  // Postdates the 2026-04-28 DB snapshot, same as LOTE O-S.
+  // Postdates the 2026-04-28 DB snapshot, same as the onboardings above.
   ailin:
     'not live-probed (no AILIN_API_KEY provisioned this session); contract-verified against openapi-spec.yaml only — see catalog entry notes for the discovery-shape gap',
-  // LOTE U (2026-07-29) — sakana-ai. Discovery live-probed successfully
+  // sakana-ai (2026-07-29). Discovery live-probed successfully
   // (200 on /v1/models, real 5-model list) same day as catalog onboarding.
   // chat/completions execution was blocked at first probe (429
   // usage_limit_reached — account had no active subscription/PAYG
@@ -292,11 +292,11 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   // gap.
   'sakana-ai':
     'live-probed 2026-07-29 (200 on /v1/models + /v1/chat/completions, including streaming/tools/jsonMode/vision, after same-day billing activation); postdates the 2026-04-28 DB snapshot',
-  // LOTE W (2026-07-30) — togetherai, siliconflow, stepfun. All three were
+  // 2026-07-30 — togetherai, siliconflow, stepfun. All three were
   // credentials-missing at the 2026-04-28 snapshot; the operator gathered
   // fresh live evidence today directly against the real APIs with
   // regenerated/corrected keys, confirming real chat completions on all
-  // three (see consolidation-matrix.ts `live-validation` bucket [LOTE W]
+  // three (see consolidation-matrix.ts `live-validation` bucket
   // and the catalog entry notes for the full per-provider writeup,
   // including the siliconflow/.cn→.com and stepfun/.com→.ai baseUrl
   // corrections). Absent from RUNTIME_MATERIALIZED_2026_04_28 simply
@@ -307,7 +307,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
     'live-probed 2026-07-30 (200 on /v1/models + /v1/chat/completions against api.siliconflow.com after correcting the wrong-regional .cn baseUrl); postdates the 2026-04-28 DB snapshot',
   stepfun:
     'live-probed 2026-07-30 (200 on /v1/models + /v1/chat/completions against api.stepfun.ai after correcting the wrong-regional .com baseUrl); postdates the 2026-04-28 DB snapshot',
-  // LOTE V (2026-08-01) — maritaca-ai. Discovery live-probed successfully
+  // maritaca-ai (2026-08-01). Discovery live-probed successfully
   // (200 on /v1/models, real 6-model list) same day as catalog onboarding.
   // chat/completions execution could NOT be live-confirmed: every model
   // returns 403 insufficient_funds (zero credits on this GCP-sourced key)
@@ -316,7 +316,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   // that capture predates this onboarding, same as sakana-ai above.
   'maritaca-ai':
     'live-probed 2026-08-01 (200 on /v1/models; chat/completions blocked by 403 insufficient_funds — zero credits on this key, not an integration defect); postdates the 2026-04-28 DB snapshot',
-  // LOTE AB (2026-08-10) — digitalocean. Full end-to-end live verification
+  // digitalocean (2026-08-10). Full end-to-end live verification
   // the same day as catalog onboarding: /v1/models (74 models), chat,
   // streaming, tools, jsonMode, and /v1/embeddings all real HTTP 200s with
   // correct content (see consolidation-matrix.ts `live-validation` bucket
@@ -325,7 +325,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   // sakana-ai/maritaca-ai above — not a gap.
   digitalocean:
     'live-probed 2026-08-10 (200 on /v1/models + /v1/chat/completions, including streaming/tools/jsonMode/embeddings); postdates the 2026-04-28 DB snapshot',
-  // LOTE AC (2026-08-21) — wafer. Onboarded from docs with NO live probe:
+  // wafer (2026-08-21). Onboarded from docs with NO live probe:
   // gcloud ADC expired before the <prefix>-waferai-key secret could be
   // fetched, so neither discovery nor execution was confirmed this
   // session (see consolidation-matrix.ts `no-live-validation`). Absent
@@ -334,7 +334,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   // above — not a gap.
   wafer:
     'not yet live-probed (docs-only onboarding 2026-08-21; gcloud ADC expired — see consolidation-matrix no-live-validation); postdates the 2026-04-28 DB snapshot',
-  // LOTE AD-AG (2026-08-21) — vivgrid / unorouter / umans / trustedrouter.
+  // vivgrid / unorouter / umans / trustedrouter (2026-08-21).
   // None executed with a real key this session (gcloud ADC locked — see
   // consolidation-matrix no-live-validation). Unauthenticated discovery
   // evidence: umans + trustedrouter /v1/models 200 (live-proven),
@@ -348,7 +348,7 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
     'discovery live-probed 2026-08-21 (unauthenticated 200 on /v1/models, 7 models); chat/completions not probed (gcloud ADC expired); postdates the 2026-04-28 DB snapshot',
   trustedrouter:
     'discovery live-probed 2026-08-21 (unauthenticated 200 on /v1/models, 559 models, OpenRouter shape); chat/completions not probed (gcloud ADC expired); postdates the 2026-04-28 DB snapshot',
-  // LOTE AH (2026-09-03) — 25 docs-onboarded providers (baseten, kilo-
+  // 2026-09-03 — 25 docs-onboarded providers (baseten, kilo-
   // gateway, llama, longcat, iflow, modelscope, near-ai, ollama-cloud,
   // regolo, sarvam, stackit, tinfoil, vultr, ovhcloud, crusoe, hetzner,
   // io-intelligence, lilac, kimi-coding, alibaba-cn, moonshot-cn,
@@ -358,273 +358,273 @@ const DOCUMENTED_MISSING_2026_04_28: Record<string, string> = {
   // `no-live-validation`). All postdate the 2026-04-28 DB snapshot, same
   // as wafer above — not a gap.
   baseten:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'kilo-gateway':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   llama:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   longcat:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   iflow:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   modelscope:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'near-ai':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'ollama-cloud':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   regolo:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   sarvam:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   stackit:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   tinfoil:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   vultr:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   ovhcloud:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   crusoe:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   hetzner:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'io-intelligence':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   lilac:
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'kimi-coding':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'alibaba-cn':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'moonshot-cn':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'siliconflow-cn':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'stepfun-cn':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'minimax-cn':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'xiaomi-token-plan':
-    'onboarded 2026-09-03 (LOTE AH); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
-  // LOTE AI (2026-09-03) — 95 docs-onboarded rows (92 hosted + 3
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+  // 2026-09-03 — 95 docs-onboarded rows (92 hosted + 3
   // self-hosted localhost runtimes). None probed this session (no
   // credentials provisioned; self-hosted rows have no reachable local
   // runtime from CI — see consolidation-matrix no-live-validation). All
-  // postdate the 2026-04-28 DB snapshot, same as LOTE AH above — not a gap.
+  // postdate the 2026-04-28 DB snapshot, same as the 25 providers above — not a gap.
   abacus:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   abliteration:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   abovedev:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   agentrouter:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   agnes:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'ai-router':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   aiand:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   aixy:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   aki:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   berget:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   blueclaw:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   bothub:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'charm-hyper':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   claudin:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   sherlock:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   coralbricks:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   cortecs:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   crofai:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   crossmodel:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   drun:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   daoxe:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   dinference:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   echo:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   evroc:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   freemodel:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   frogbot:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   greenpt:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   hpcai:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   impossibl:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   inceptron:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'inference-net':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   inferx:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   iteracompute:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   jalapeno:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   jieko:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   kenari:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   klok:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   kosmik:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   llmtech:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   llmtr:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   lucidquery:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   meganova:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   mixlayer:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   moark:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   modeloracle:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   modelis:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   neosmith:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   neuralwatt:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   nova:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   ofox:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   openreason:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   opper:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   orcarouter:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   pendra:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   pioneer:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   poolside:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   qihang:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   qiniu:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   routingrun:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   runinfra:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   scx:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   sensenova:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   standardcompute:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   subconscious:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   submodel:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   tensorx:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   thegrid:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   tokengo:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   tokenrouter:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   vancine:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   xpersona:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   zeldoc:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   zenifra:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   zenmux:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   clarifai:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'opencode-zen':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'opencode-go':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   kuae:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   scnet:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   clinepass:
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'tencent-coding':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'tencent-plan':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'tencent-tokenhub':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'alibaba-coding':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'alibaba-coding-cn':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'alibaba-token-plan':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'alibaba-token-plan-cn':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'zai-coding':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'zai-coding-cn':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'volcano-coding':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'stepfun-step-plan':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'stepfun-step-plan-cn':
-    'onboarded 2026-09-03 (LOTE AI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'atomic-chat':
-    'onboarded 2026-09-03 (LOTE AI); self-hosted local runtime (opt-in URL env); postdates the 2026-04-28 DB snapshot; not yet live-probed',
+    'onboarded 2026-09-03; self-hosted local runtime (opt-in URL env); postdates the 2026-04-28 DB snapshot; not yet live-probed',
   lynkr:
-    'onboarded 2026-09-03 (LOTE AI); self-hosted local runtime (opt-in URL env); postdates the 2026-04-28 DB snapshot; not yet live-probed',
+    'onboarded 2026-09-03; self-hosted local runtime (opt-in URL env); postdates the 2026-04-28 DB snapshot; not yet live-probed',
   privatemode:
-    'onboarded 2026-09-03 (LOTE AI); self-hosted local runtime (opt-in URL env); postdates the 2026-04-28 DB snapshot; not yet live-probed',
+    'onboarded 2026-09-03; self-hosted local runtime (opt-in URL env); postdates the 2026-04-28 DB snapshot; not yet live-probed',
   merge:
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   infomaniak:
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'minimax-token-plan':
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   'minimax-token-plan-cn':
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   llmgateway:
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   auriko:
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   saladcloud:
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   ebcloud:
-    'onboarded 2026-09-03 (LOTE AJ); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-03; postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   ambient:
-    'onboarded 2026-09-05 (LOTE AL, reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
-  amd: 'onboarded 2026-09-05 (LOTE AL, reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-05 (reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+  amd: 'onboarded 2026-09-05 (reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   anyapi:
-    'onboarded 2026-09-05 (LOTE AL, reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-05 (reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
   bailing:
-    'onboarded 2026-09-05 (LOTE AL, reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
+    'onboarded 2026-09-05 (reopened false-NPI); postdates the 2026-04-28 DB snapshot; not yet live-probed (docs-only onboarding — see consolidation-matrix no-live-validation)',
 };
 
 // ──────────────────────────────────────────────────────────────────────────

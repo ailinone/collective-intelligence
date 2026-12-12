@@ -19,7 +19,7 @@ Total operations: 3
 
 Create a chat completion.
 
-Create a chat completion with intelligent multi-model orchestration. Supports streaming and non-streaming modes. Automatically selects the best model based on requirements, cost, and quality targets.
+Create a chat completion with intelligent multi-model orchestration. Supports streaming and non-streaming modes. Automatically selects the best model based on requirements, cost, and quality targets. Send an Idempotency-Key header to retry a non-streaming request without running (or billing) it twice. On non-streaming requests, when every provider attempt fails the response is 503 with an x-degraded header, never a 200 carrying placeholder text.
 
 ### Authentication
 
@@ -27,7 +27,9 @@ Requires: Bearer token or API key.
 
 ### Parameters
 
-This operation does not declare explicit parameters.
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | no | string | Makes a non-streaming request safe to retry. The same key with the same body within 24 hours returns the original 2xx response again, marked with the Idempotency-Replayed: true response header, without running or billing the request a second time. The same key with a different body is rejected with 409 idempotency_key_reuse, and a retry that arrives while the first request is still running is rejected with 409 idempotency_in_progress. Keys are scoped to the authenticated organization, trimmed of surrounding whitespace, and limited to 255 characters (a longer key gets 400 idempotency_key_invalid). X-Idempotency-Key is accepted as an alias. Only 2xx results are cached, so a failed or 503 attempt can be retried with the same key. Streaming requests (stream true) and requests without the header are not affected. If the idempotency store is unavailable the request is refused with a retryable 503 idempotency_store_unavailable instead of running unprotected. |
 
 ### Request Body
 
@@ -69,7 +71,15 @@ This operation does not declare explicit parameters.
   "strategy": "single",
   "max_cost": 1,
   "quality_target": 1,
-  "task_type": "string"
+  "task_type": "string",
+  "rag_config": {
+    "vector_store_ids": [
+      "string"
+    ],
+    "top_k": 5,
+    "max_chunks": 8,
+    "score_threshold": 1
+  }
 }
 ```
 
@@ -83,10 +93,11 @@ This operation does not declare explicit parameters.
 | `401` | #/components/responses/Unauthorized |
 | `403` | #/components/responses/Forbidden |
 | `404` | #/components/responses/NotFound |
-| `409` | #/components/responses/Conflict |
+| `409` | #/components/responses/IdempotencyConflict |
 | `422` | #/components/responses/UnprocessableEntity |
 | `429` | #/components/responses/TooManyRequests |
 | `500` | #/components/responses/InternalServerError |
+| `503` | #/components/responses/ServiceUnavailable |
 
 ### Error Handling
 
@@ -107,7 +118,7 @@ curl -X POST "https://api.ailin.one/v1/chat/completions" \
   -H "Authorization: Bearer $AILIN_TOKEN" \
   -H "X-API-Key: $AILIN_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"string","messages":[{"role":"system","content":{},"name":"string","tool_calls":[{}],"tool_call_id":"string"}],"temperature":1,"max_tokens":1,"top_p":1,"frequency_penalty":0,"presence_penalty":0,"stop":"string","stream":false,"tools":[{"type":"function","function":{"name":{},"description":{},"parameters":{}}}],"tool_choice":"none","response_format":{"type":"json_object"},"strategy":"single","max_cost":1,"quality_target":1,"task_type":"string"}'
+  -d '{"model":"string","messages":[{"role":"system","content":{},"name":"string","tool_calls":[{}],"tool_call_id":"string"}],"temperature":1,"max_tokens":1,"top_p":1,"frequency_penalty":0,"presence_penalty":0,"stop":"string","stream":false,"tools":[{"type":"function","function":{"name":{},"description":{},"parameters":{}}}],"tool_choice":"none","response_format":{"type":"json_object"},"strategy":"single","max_cost":1,"quality_target":1,"task_type":"string","rag_config":{"vector_store_ids":["string"],"top_k":5,"max_chunks":8,"score_threshold":1}}'
 ```
 
 ```ts
@@ -155,7 +166,15 @@ const response = await fetch("https://api.ailin.one/v1/chat/completions", {
   "strategy": "single",
   "max_cost": 1,
   "quality_target": 1,
-  "task_type": "string"
+  "task_type": "string",
+  "rag_config": {
+    "vector_store_ids": [
+      "string"
+    ],
+    "top_k": 5,
+    "max_chunks": 8,
+    "score_threshold": 1
+  }
 }),
 });
 const data = await response.json();
@@ -210,7 +229,15 @@ response = requests.request(
     "strategy": "single",
     "max_cost": 1,
     "quality_target": 1,
-    "task_type": "string"
+    "task_type": "string",
+    "rag_config": {
+        "vector_store_ids": [
+            "string"
+        ],
+        "top_k": 5,
+        "max_chunks": 8,
+        "score_threshold": 1
+    }
 },
 )
 print(response.status_code)

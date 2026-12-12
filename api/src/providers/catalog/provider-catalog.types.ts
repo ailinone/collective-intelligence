@@ -238,7 +238,7 @@ export function pinnedModelIds(entries: readonly PinnedModelEntry[]): string[] {
 }
 
 /**
- * LOTE AS (2026-09-06): real, vendor-documented (or code-verified) media
+ * Added 2026-09-06: real, vendor-documented (or code-verified) media
  * limits for a provider's video-generation surface. Every field is a
  * PLAUSIBILITY ceiling/set, not a validator — the adapter still owns exact
  * request-shape validation (see byteplus-adapter.ts's RATIOS/RESOLUTIONS sets
@@ -253,7 +253,7 @@ export function pinnedModelIds(entries: readonly PinnedModelEntry[]): string[] {
  * vary per underlying upstream model — or are simply undocumented — leave
  * this field entirely unset rather than inventing a provider-wide number.
  * Populating every field from real vendor docs/code, live-verified 2026-09-06
- * (LOTE AS research): byteplus, zai, venice, runwayml, siliconflow.
+ * research): byteplus, zai, venice, runwayml, siliconflow.
  */
 export interface VideoCapabilityAttributes {
   /** Real documented ceiling in seconds, e.g. Venice=30, Runway=10, Z.AI=10.
@@ -299,7 +299,7 @@ export interface VideoCapabilityAttributes {
    *  can tell a live-verified row from a stale one. */
   readonly attributesVerifiedAt?: string;
   /**
-   * Trust tier (LOTE AZ, 2026-09-23 — 3-tier discovery). `'human'` covers the
+   * Trust tier (added 2026-09-23 — 3-tier discovery). `'human'` covers the
    * 6 pre-existing hand-authored rows (byteplus, zai, venice, runwayml,
    * siliconflow, aivideoapi) migrated in this same change — they were
    * live-verified against vendor docs, which IS the human tier's bar.
@@ -345,6 +345,24 @@ export type CapabilityAttributes =
   | DocumentCapabilityAttributes;
 
 /**
+ * How a provider reports token usage on STREAMED chat completions. Consumed
+ * by the OpenAI-compatible hub adapter only (audit 2026-11-06, P0 billing:
+ * a stream without `usage` is billed from the estimate, never the count).
+ * - `include_usage`: usage arrives only when the request carries
+ *   `stream_options: { include_usage: true }` (OpenAI semantics: one extra
+ *   trailing chunk with `choices: []`). The hub sends the field and folds
+ *   the trailer into the terminal chunk.
+ * - `native`: the provider puts usage on the final chunk without being
+ *   asked. The hub sends nothing extra.
+ * - `unsupported`: the stream never carries usage. Documents that the
+ *   estimate is the best available and silences the missing-usage warning.
+ * Absent = not reviewed: same wire as `native`, plus the warning. The env
+ * overrides HUB_STREAM_INCLUDE_USAGE_PROVIDERS / _EXCLUDE (comma lists of
+ * provider ids, or `*`) take precedence over the row.
+ */
+export type ProviderStreamUsageMode = 'include_usage' | 'native' | 'unsupported';
+
+/**
  * Provider catalog entry — the source of truth for one provider integration.
  */
 export interface ProviderCatalogEntry {
@@ -384,6 +402,13 @@ export interface ProviderCatalogEntry {
    *   "validation failed for field 'payload': expected required".
    */
   readonly videoRequestStyle?: 'flat' | 'payload-wrap';
+  /**
+   * Usage reporting on streamed chat completions. See
+   * `ProviderStreamUsageMode`; docs-verified per row (date in the row's
+   * trailing comment). Only meaningful with `supports.chat` and
+   * `supports.streaming` (schema Rule 7).
+   */
+  readonly streamUsage?: ProviderStreamUsageMode;
 
   // ─── Configuration via environment ───────────────────────────────────────
   /** Primary env var for the API key. Convention: `<PROVIDER_ID_UPPER>_API_KEY`. */
@@ -406,7 +431,7 @@ export interface ProviderCatalogEntry {
    *  `baseUrlTemplateVars` below for per-placeholder substitution instead. */
   readonly baseUrlEnvVar?: string;
   /**
-   * GAP-A11 (LOTE AM, 2026-09-05): generic `{placeholder}` substitution for
+   * GAP-A11 (2026-09-05): generic `{placeholder}` substitution for
    * `baseUrl`. Maps each placeholder name — as it appears literally in
    * `baseUrl`, e.g. `product_id` for
    * `https://api.infomaniak.com/2/ai/{product_id}/openai/v1` — to the env
@@ -428,7 +453,7 @@ export interface ProviderCatalogEntry {
   /**
    * High-level modality flags. These are CATALOG-LEVEL — feed HCRA as hints.
    *
-   * Relationship to the capability ontology (LOTE AO, 2026-09-05): this is a
+   * Relationship to the capability ontology (2026-09-05): this is a
    * deliberately coarser, PROVIDER-level vocabulary — "this provider's API
    * exposes a speech-to-text surface" — while `ModelCapability` /
    * `capabilityOntology` describe an individual MODEL. The two are NOT
@@ -488,7 +513,7 @@ export interface ProviderCatalogEntry {
   // ─── Discovery tuning ────────────────────────────────────────────────────
   /** Model IDs to exclude from discovery. Also honored via `<PROVIDER>_MODEL_DENYLIST` env. */
   readonly modelDenylist?: readonly string[];
-  /** LOTE AJ (2026-09-03, SOTA §16): the provider exposes NO machine-readable
+  /** Added 2026-09-03 (SOTA §16): the provider exposes NO machine-readable
    *  model listing and the row deliberately ships ZERO inventory. Models enter
    *  only via operator-validated or execution-observed discovery. */
   readonly discoveryStatus?: 'unavailable-upstream';
@@ -578,7 +603,7 @@ export interface ProviderCatalogEntry {
   /** ISO date string — when the catalog entry was last reviewed. Used in audits. */
   readonly lastReviewedAt?: string;
   /**
-   * GAP-A10 (LOTE AM, 2026-09-05): the `providerId` of the catalog entry this
+   * GAP-A10 (2026-09-05): the `providerId` of the catalog entry this
    * row was derived from via `deriveFromCatalogEntry()`. AUTHORING-TIME ONLY
    * — by the time this entry sits in the exported `PROVIDER_CATALOG` array it
    * is already a complete, ordinary `ProviderCatalogEntry`; nothing at
@@ -594,7 +619,7 @@ export interface ProviderCatalogEntry {
 }
 
 /**
- * GAP-A10 (LOTE AM, 2026-09-05): derive a new catalog entry from an existing
+ * GAP-A10 (2026-09-05): derive a new catalog entry from an existing
  * one, overriding only the given fields. Use this for plan/token-plan
  * profile rows (same vendor protocol + `supports` surface, different host
  * and plan-bound credential) INSTEAD of copy-pasting the parent's

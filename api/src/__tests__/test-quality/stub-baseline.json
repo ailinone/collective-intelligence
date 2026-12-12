@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "files": {
+    "src/__tests__/security/input-validation.test.ts": {
+      "no-assertion": 1
+    },
+    "src/core/contribution/__tests__/contribution-no-provider-call.test.ts": {
+      "tautology": 2
+    },
+    "src/core/experiment/__tests__/operator-oracle-ladder.test.ts": {
+      "no-assertion": 1
+    },
+    "src/core/operability/__tests__/prometheus-bridge.test.ts": {
+      "tautology": 1
+    },
+    "src/core/orchestration/prompts/__tests__/identity-leak-guard.test.ts": {
+      "skipped": 1
+    },
+    "src/core/pareto/__tests__/pareto-no-provider-call.test.ts": {
+      "tautology": 1
+    },
+    "src/core/pareto/calibration/__tests__/ensemble-calibration-no-provider-call.test.ts": {
+      "tautology": 1
+    },
+    "src/core/replay/__tests__/calibration-no-provider-call.test.ts": {
+      "tautology": 2
+    },
+    "src/core/routing-config/__tests__/routing-config-no-provider-call.test.ts": {
+      "tautology": 1
+    },
+    "src/jobs/__tests__/ttft-probe-job.test.ts": {
+      "no-assertion": 1
+    },
+    "src/providers/catalog/__tests__/matrix-promotion-regression.test.ts": {
+      "skipped": 1
+    },
+    "src/providers/catalog/__tests__/provider-catalog.schema.test.ts": {
+      "tautology": 1
+    },
+    "src/tests/redact-production-log.test.ts": {
+      "no-assertion": 1
+    },
+    "tests/benchmarks/selection-cap-benchmark.test.ts": {
+      "tautology": 1
+    },
+    "tests/integration/live-capability-validation.integration.test.ts": {
+      "tautology": 1
+    }
+  }
+}

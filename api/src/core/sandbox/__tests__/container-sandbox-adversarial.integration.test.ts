@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * ADVERSARIAL sandbox tests (ADR-024, LOTE AQ, 2026-09-05).
+ * ADVERSARIAL sandbox tests (ADR-024, 2026-09-05).
  *
  * These are NOT happy-path tests. Each one attempts a real attack against a
  * real container and passes only because the attack was actually contained.

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Session affinity — core behavior (LOTE AW, 2026-09).
+ * Session affinity — core behavior (2026-09).
  * See session-affinity-service.multi-tenant-isolation.test.ts for the
  * (separate, most important) cross-tenant isolation proof.
  */

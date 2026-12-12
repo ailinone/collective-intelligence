@@ -31,6 +31,8 @@ import click
 import jsonlines
 from pydantic import BaseModel, Field
 
+from data.feedback.provenance import ProvenanceError, build_provenance
+
 logger = logging.getLogger(__name__)
 
 
@@ -73,13 +75,34 @@ class ShadowRecord(BaseModel):
 
 
 class ExtractionManifest(BaseModel):
-    """Manifest produced by the API extraction job."""
+    """Manifest produced by the API extraction job.
+
+    `collective` is optional because older manifests (before the ci/api
+    export job started emitting collective coordination runs/signals,
+    `api/src/jobs/training-data-export-job.ts`) do not have it. Without this
+    field, pydantic's default `extra="ignore"` behavior silently drops the
+    key instead of raising, so manifests parsed fine but the collective
+    runs/signals checksums and row counts were unreachable from here. This
+    only restores the field on the manifest model; parsing/validating the
+    underlying collective JSONL rows (an equivalent to `parse_outcomes` /
+    `parse_shadow`) is a separate, larger change and is not done here.
+    """
 
     extraction_id: str
     extracted_at: str
     outcomes: dict[str, Any]
     shadow: dict[str, Any]
+    collective: dict[str, Any] | None = None
+    # The v2 traces (prompt, candidates, labels). Read and checksum-verified by
+    # `dataset_builder.py`, which is the consumer of this file.
+    traces_v2: dict[str, Any] | None = None
+    backlog: dict[str, bool] | None = None
     watermarks: dict[str, Any]
+    # Written by exports made under the opt-in policy (R0-33). Absent in older manifests, which
+    # `build_provenance` refuses: their rows carry no tenant key and no proof of consent.
+    consent: dict[str, Any] | None = None
+    pii: dict[str, Any] | None = None
+    erasures: list[dict[str, Any]] | None = None
 
 
 # ─── Validation ───────────────────────────────────────────────────────────────
@@ -156,7 +179,16 @@ def main(manifest: str, output: str) -> None:
 
     # Load manifest
     with open(manifest_path) as f:
-        mf = ExtractionManifest(**json.load(f))
+        raw_manifest = json.load(f)
+    mf = ExtractionManifest(**raw_manifest)
+
+    # An export that does not prove opt-in does not enter the training path (R0-33).
+    try:
+        provenance = build_provenance(raw_manifest)
+    except ProvenanceError as exc:
+        raise click.ClickException(str(exc)) from exc
+    with open(output_dir / "provenance.json", "w") as f:
+        json.dump(provenance, f, indent=2)
 
     base_dir = manifest_path.parent
     logger.info(f"Extraction ID: {mf.extraction_id}, extracted at: {mf.extracted_at}")

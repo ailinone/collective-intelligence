@@ -17,7 +17,7 @@
  * MUST be run from /app inside the ci_api container. Logic must stay in
  * lockstep with the .ts source of truth in the repo.
  */
-const { createHash, randomBytes } = require('node:crypto');
+const { constants, createHash, createPublicKey, publicEncrypt, randomBytes } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const bcrypt = require('bcrypt');
 const { Pool } = require('pg');
@@ -76,7 +76,36 @@ async function ensureOrgAndUser(tx) {
   return { organizationId: org.id, userId: user.id };
 }
 
+/**
+ * The plaintext key is never printed: it is sealed (RSA-OAEP, SHA-256) to the
+ * operator's public key from PROVISION_RECIPIENT_PUBLIC_KEY_B64 (base64 PEM),
+ * so the Actions log only ever carries ciphertext. Decrypt locally with:
+ *   base64 -d | openssl pkeyutl -decrypt -inkey operator.key \
+ *     -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256
+ */
+function loadOperatorPublicKey() {
+  const encoded = (process.env.PROVISION_RECIPIENT_PUBLIC_KEY_B64 || '').trim();
+  if (!encoded) {
+    throw new Error(
+      'PROVISION_RECIPIENT_PUBLIC_KEY_B64 is required: the key is only emitted encrypted to the operator public key'
+    );
+  }
+  const key = createPublicKey(Buffer.from(encoded, 'base64').toString('utf8'));
+  if (key.asymmetricKeyType !== 'rsa') {
+    throw new Error('PROVISION_RECIPIENT_PUBLIC_KEY_B64 must hold an RSA public key (PEM)');
+  }
+  return key;
+}
+
+function sealForOperator(publicKey, plaintext) {
+  return publicEncrypt(
+    { key: publicKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' },
+    Buffer.from(plaintext, 'utf8')
+  ).toString('base64');
+}
+
 async function provision(tx) {
+  const operatorKey = loadOperatorPublicKey();
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${PROVISIONING_LOCK_KEY}))`;
 
   const { organizationId, userId } = await ensureOrgAndUser(tx);
@@ -119,7 +148,7 @@ async function provision(tx) {
   console.log(`     organization_id    = ${organizationId}`);
   console.log(`     user_id            = ${userId}`);
   console.log('');
-  console.log('     PLAINTEXT_KEY=' + plaintext);
+  console.log('     SEALED_KEY=' + sealForOperator(operatorKey, plaintext));
   console.log('     KEY_ID=' + apiKey.id);
 }
 

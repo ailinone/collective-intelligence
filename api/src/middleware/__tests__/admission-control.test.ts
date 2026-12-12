@@ -8,9 +8,8 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Regression coverage for inbound admission control (Track 1 §2.1,
- * CAPACITY-SCALING-PLAN-10K-USERS.md). Verifies the four properties the
- * plan's own safety requirement hinges on:
+ * Regression coverage for inbound admission control. Verifies the four
+ * properties its safety guarantee hinges on:
  *
  *  1. Shadow mode (the default) NEVER rejects a request, no matter how far
  *     over a resource-pressure threshold the process is — it only logs and

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Provider re-validation — dimension classifier (LOTE AK, 2026-09-04).
+ * Provider re-validation — dimension classifier (2026-09-04).
  *
  * Pure, I/O-free scoring logic, split out of `revalidate-providers.mjs` for
  * two reasons:

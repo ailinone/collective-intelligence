@@ -28,6 +28,12 @@
  *   rate = ceil(paretoAnchor × (1 − thesisDiscount)).
  */
 
+// COGS-ceiling calibration reader. This module stays dependency-pure for
+// its RATE-CARD math — the reader imports prisma lazily inside its
+// functions, so importing it here opens no DB client (and no cycle) at
+// module-eval time.
+import { getCachedCogsCalibratedP95 } from '@/services/cogs-calibration';
+
 export type TierId = 'tiny' | 'small' | 'base' | 'medium' | 'large' | 'extra';
 
 export interface PricingTier {
@@ -142,9 +148,10 @@ export interface StrategyPolicy {
 }
 
 /**
- * strategy → policy. Names match the canonical `strategy-contract.ts`. Only the
- * `executionReady` set behaves distinctly today; the rest are recognised but
- * shadow-wired — keep them gated until each lands a distinct execution.
+ * strategy → policy. Names match the canonical `strategy-contract.ts`. Every
+ * entry since SOTA wave 3 (2026-10-22) has a distinct execution and is
+ * executionReady; exposure of the collectives is policed at RUNTIME by the
+ * per-family gate (collective-strategy-gate.ts), not by hiding cells here.
  */
 export const STRATEGY_POLICY: Record<string, StrategyPolicy> = {
   // Presets (intent)
@@ -221,48 +228,87 @@ export const STRATEGY_POLICY: Record<string, StrategyPolicy> = {
     fanoutFactor: 6,
     executionReady: true,
   },
-  // Shadow-wired (recognised; behaviour maturing — gate before selling)
+  // SOTA wave-3 exposure (2026-10-22): the 6 former shadow-wired collectives
+  // plus the 2 wave-2 executions are now OFFERED cells (executionReady:true —
+  // each has a genuinely distinct, tested execution). Exposure is gated at
+  // RUNTIME per family (collective-strategy-gate.ts: env default-OFF + per-org
+  // canary, checked pre-hold in the chat gate chain) — a sold cell still
+  // executes nothing while its flag is off. Tier windows keep the
+  // deliberative/consensus sizing these policies already carried.
   debate: {
     cogsClass: 'deliberative',
     minTier: 'large',
     maxTier: 'extra',
     fanoutFactor: 6,
-    executionReady: false,
+    executionReady: true,
   },
   'blind-debate': {
     cogsClass: 'deliberative',
     minTier: 'large',
     maxTier: 'extra',
     fanoutFactor: 6,
-    executionReady: false,
+    executionReady: true,
   },
   'devil-advocate-consensus': {
     cogsClass: 'consensus',
     minTier: 'medium',
     maxTier: 'extra',
     fanoutFactor: 5,
-    executionReady: false,
+    executionReady: true,
   },
   'safety-quorum': {
     cogsClass: 'consensus',
     minTier: 'medium',
     maxTier: 'extra',
     fanoutFactor: 5,
-    executionReady: false,
+    executionReady: true,
   },
   'war-room': {
     cogsClass: 'deliberative',
     minTier: 'large',
     maxTier: 'extra',
     fanoutFactor: 8,
-    executionReady: false,
+    executionReady: true,
   },
   'persona-exploration': {
     cogsClass: 'deliberative',
     minTier: 'medium',
     maxTier: 'extra',
     fanoutFactor: 6,
-    executionReady: false,
+    executionReady: true,
+  },
+  // hierarchical (SOTA wave 2): REAL manager→worker delegation — decompose
+  // (2-6 sub-tasks, topological dispatch) + manager synthesis; fan-out is
+  // bounded (≤5 workers + plan/synthesis on the manager), so it sits below
+  // expert-panel's 6× but above parallel's 2.5×. Runtime-gated per family.
+  hierarchical: {
+    cogsClass: 'deliberative',
+    minTier: 'base',
+    maxTier: 'extra',
+    fanoutFactor: 3,
+    executionReady: true,
+  },
+  // compositor (SOTA wave 2): pipeline/DAG over up to MAX_STAGES=6 registered
+  // strategies — the heaviest fan-out on the menu (6 × per-strategy fan-out),
+  // war-room class. Runtime-gated per family.
+  compositor: {
+    cogsClass: 'deliberative',
+    minTier: 'large',
+    maxTier: 'extra',
+    fanoutFactor: 8,
+    executionReady: true,
+  },
+  // verified-code: N=3 candidates (VERIFIED_CODE_CANDIDATES) + up to 2 repair
+  // rounds of 2 (VERIFIED_CODE_REPAIR_ROUNDS/_WIDTH) + 2 test-generation calls
+  // when the client sends no tests: up to ~9 model calls, typically 3-5, so
+  // persona-exploration's class and window (deliberative, medium..extra, 6x).
+  // Sandbox runs are not in the token rate. Tier window is an owner decision.
+  'verified-code': {
+    cogsClass: 'deliberative',
+    minTier: 'medium',
+    maxTier: 'extra',
+    fanoutFactor: 6,
+    executionReady: true,
   },
 };
 
@@ -348,16 +394,69 @@ export function tierBilledCostUsd(
  * credit-governor. The collective may spend UP TO this on the fan-out; if a task
  * cannot hit the quality target within it, the strategy degrades (fewer models)
  * rather than eating the margin.
+ *
+ * `fanout` scales the allowance for sum-semantics strategies that bill (and
+ * spend) per invoked model — the sold `<strategy>:<tier>` cells price the
+ * fanout (e.g. consensus bills fanoutFactor 5), so the margin guard must allow
+ * fanout × single-unit COGS. Without this, the guard compared a 5-model
+ * estimate against a single-model allowance and hard-400'd every consensus
+ * request (#1024). Defaults to 1 (exact legacy behavior).
  */
 export function cogsBudgetUsd(
   tier: TierId,
   userPromptTokens: number,
   expectedCompletionTokens: number,
-  rates: TierRateCard = STATIC_RATE_CARD
+  rates: TierRateCard = STATIC_RATE_CARD,
+  fanout = 1
 ): number {
   const t = TIERS[tier];
   const revenue = tierBilledCostUsd(tier, userPromptTokens, expectedCompletionTokens, rates);
-  return revenue * (1 - t.marginTarget);
+  return revenue * (1 - t.marginTarget) * (Number.isFinite(fanout) && fanout > 1 ? fanout : 1);
+}
+
+/** SOTA wave-4: house completion estimate for pre-execution budget math —
+ *  base-strategy's cost scoring uses the same 1k-output assumption. */
+export const COGS_EXPECTED_COMPLETION_TOKENS = 1000;
+
+/**
+ * COGS cap for a tiered request, computed at context-build time (before any
+ * execution exists). Undefined when the request is not a `<strategy>:<tier>`
+ * composite (no tier ⇒ no rate card ⇒ no margin to guard). Pure so the engine
+ * call site stays trivial and the math is unit-testable in isolation.
+ *
+ * When the caller can name the strategy and complexity (engine derives the
+ * requested family from `ailin_alias`/explicit `strategy` and the house
+ * estimateComplexity heuristic), a CALIBRATED p95
+ * ceiling from the daily cogs-calibration job (services/cogs-calibration.ts,
+ * 7d of real execution costs) tightens the cap to
+ * min(static budget, calibrated p95). Cold calibration / missing cell /
+ * reader failure → null → the static per-family budget stands unchanged
+ * (exact legacy behavior), and the reader never throws into this path.
+ *
+ * `fanout` scales ONLY the static component (see cogsBudgetUsd #1024): the
+ * calibrated p95 observes real per-request costs — fanout already included —
+ * so it must NOT be multiplied.
+ */
+export function resolveRequestCogsBudgetUsd(
+  ailinTier: TierId | undefined,
+  contextSize: number,
+  rates: TierRateCard = STATIC_RATE_CARD,
+  calibration?: { strategy?: string; complexity?: string },
+  fanout = 1
+): number | undefined {
+  if (!ailinTier) return undefined;
+  const staticBudget = cogsBudgetUsd(
+    ailinTier,
+    Math.max(contextSize, 0),
+    COGS_EXPECTED_COMPLETION_TOKENS,
+    rates,
+    fanout
+  );
+  const p95 =
+    calibration?.strategy && calibration.complexity
+      ? getCachedCogsCalibratedP95(calibration.strategy, calibration.complexity)
+      : null;
+  return p95 !== null ? Math.min(staticBudget, p95) : staticBudget;
 }
 
 /** Whether a `<strategy>:<tier>` cell is offered (strategy known, tier in range, execution distinct). */

@@ -254,6 +254,8 @@ export class SearchOrchestrationService {
           response: modelResult,
           model: selectedModel,
           provider: (selectedModel.provider || '').toLowerCase(),
+          modality: 'search',
+          units: [{ unit: 'request', quantity: 1 }],
         });
         log.info(
           {

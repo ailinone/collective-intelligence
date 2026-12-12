@@ -1,0 +1,811 @@
+{
+  "kind": "parity-check",
+  "checkedAt": "2026-10-23T11:39:29.531047+00:00",
+  "backend": "numpy",
+  "checkpoint": "smoke-run/checkpoint",
+  "checkpointB": null,
+  "dtypes": {
+    "float32": {
+      "checkpoint": {
+        "dtype": "float32",
+        "failures": [],
+        "checks": {
+          "uniform_l1": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l4": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l64": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "const_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "descending_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "ops_probe_l8": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          }
+        },
+        "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+        "checkpoint": {
+          "path": "smoke-run/checkpoint",
+          "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+          "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd"
+        },
+        "golden_checkpoint": {
+          "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+          "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd",
+          "config_fingerprint": {
+            "vocab_size": 256,
+            "hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 1,
+            "head_dim": 16,
+            "intermediate_size": 64,
+            "rms_norm_eps": 1e-05,
+            "rope_theta": 10000.0,
+            "max_position_embeddings": 64,
+            "tie_word_embeddings": true
+          }
+        },
+        "determinism": "bitwise",
+        "ops": {
+          "embed": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "logits": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.attn_probs": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.attn_scores": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.k_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.ln1": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.ln2": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_act": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_down": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_gate": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_up": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.o_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.q_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.resid_attn": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.resid_mlp": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.rope_q": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.v_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "norm": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          }
+        },
+        "passed": true
+      }
+    },
+    "float16": {
+      "checkpoint": {
+        "dtype": "float16",
+        "failures": [],
+        "checks": {
+          "uniform_l1": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l4": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l64": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "const_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "descending_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "ops_probe_l8": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier3-fp16bf16",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          }
+        },
+        "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+        "checkpoint": {
+          "path": "smoke-run/checkpoint",
+          "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+          "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd"
+        },
+        "golden_checkpoint": {
+          "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+          "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd",
+          "config_fingerprint": {
+            "vocab_size": 256,
+            "hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 1,
+            "head_dim": 16,
+            "intermediate_size": 64,
+            "rms_norm_eps": 1e-05,
+            "rope_theta": 10000.0,
+            "max_position_embeddings": 64,
+            "tie_word_embeddings": true
+          }
+        },
+        "determinism": "bitwise",
+        "ops": {
+          "embed": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "logits": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.attn_probs": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.attn_scores": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.k_proj": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.ln1": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.ln2": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_act": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_down": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_gate": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_up": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.o_proj": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.q_proj": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.resid_attn": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.resid_mlp": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.rope_q": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.v_proj": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "norm": {
+            "tier": "tier3-fp16bf16",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          }
+        },
+        "passed": true
+      }
+    },
+    "bfloat16": {
+      "checkpoint": {
+        "dtype": "bfloat16",
+        "failures": [],
+        "checks": {
+          "uniform_l1": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l4": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "uniform_l64": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "const_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "descending_l16": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          },
+          "ops_probe_l8": {
+            "argmax_identity": true,
+            "logits": {
+              "tier": "tier2-fp32",
+              "worst_ratio": 0.0,
+              "worst_display": "0.00x tol",
+              "max_abs": 0.0,
+              "max_rel": 0.0,
+              "bitwise_identical": true,
+              "passed": true,
+              "argmax_flips": [],
+              "mean_top10_overlap": 1.0,
+              "pearson_correlation": 1.0
+            }
+          }
+        },
+        "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+        "checkpoint": {
+          "path": "smoke-run/checkpoint",
+          "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+          "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd"
+        },
+        "golden_checkpoint": {
+          "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+          "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd",
+          "config_fingerprint": {
+            "vocab_size": 256,
+            "hidden_size": 32,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+            "num_key_value_heads": 1,
+            "head_dim": 16,
+            "intermediate_size": 64,
+            "rms_norm_eps": 1e-05,
+            "rope_theta": 10000.0,
+            "max_position_embeddings": 64,
+            "tie_word_embeddings": true
+          }
+        },
+        "determinism": "bitwise",
+        "ops": {
+          "embed": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "logits": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.attn_probs": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.attn_scores": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.k_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.ln1": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.ln2": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_act": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_down": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_gate": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.mlp_up": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.o_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.q_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.resid_attn": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.resid_mlp": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.rope_q": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "model.layers.0.v_proj": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          },
+          "norm": {
+            "tier": "tier2-fp32",
+            "worst_ratio": 0.0,
+            "worst_display": "0.00x tol",
+            "bitwise_identical": true,
+            "passed": true
+          }
+        },
+        "notes": [
+          "bfloat16 mode stores emulated values in float32 arrays; the elementwise gate therefore uses the stricter float32 tier (conservative by design)"
+        ],
+        "passed": true
+      }
+    }
+  },
+  "passed": true
+}

@@ -54,6 +54,15 @@ export interface IOrganizationRepository {
   saveAggregate(aggregate: OrganizationAggregate): Promise<void>;
 
   /**
+   * Remove one member as a point operation (see the Prisma implementation for the guarantees).
+   */
+  removeMember(input: {
+    organizationId: string;
+    memberId: string;
+    expectedUpdatedAt?: Date;
+  }): Promise<RemoveMemberOutcome>;
+
+  /**
    * Delete organization
    */
   delete(organizationId: string): Promise<void>;
@@ -73,3 +82,5 @@ export interface IOrganizationRepository {
    */
   countByTier(): Promise<Record<string, number>>;
 }
+
+export type RemoveMemberOutcome = 'removed' | 'not_found' | 'conflict' | 'last_owner' | 'last_admin';

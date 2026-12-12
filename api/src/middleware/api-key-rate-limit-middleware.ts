@@ -26,10 +26,18 @@
  * - API_KEY_RATE_LIMIT_WINDOW_SECONDS: Time window for rate limiting (default: 60)
  * - API_KEY_RATE_LIMIT_MAX_REQUESTS: Max requests per window (default: 100)
  * - API_KEY_RATE_LIMIT_BURST_ALLOWANCE: Burst multiplier (default: 1.5)
+ * - API_KEY_RATE_LIMIT_ATOMIC: Run the sliding window as ONE Redis script (default: true; 'false' restores
+ *   the four separate commands, which admit a concurrent burst far above the limit)
  */
 
+import { randomUUID } from 'node:crypto';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { logger } from '@/utils/logger';
+import {
+  buildAuxRedisOptions,
+  failFastOnceConnected,
+  isAuxRedisClientUsable,
+} from '@/cache/aux-redis-client-options';
 import { config } from '@/config';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 
@@ -43,14 +51,27 @@ const RATE_LIMIT_ENABLED = process.env.API_KEY_RATE_LIMIT_ENABLED !== 'false';
 const WINDOW_SECONDS = parseInt(process.env.API_KEY_RATE_LIMIT_WINDOW_SECONDS || '60', 10);
 const RATE_LIMIT_PREFIX = 'api_key_rate_limit:';
 
-// Rate limits by tier (requests per minute)
+// Rate limits by tier (requests per minute).
+// `pro` is the REAL tier name (domain TierLevel / `organizations.tier` /
+// TIER_CONFIGS); `professional` is the legacy alias. `pro` used to be missing,
+// so a paying pro organization fell through to the FREE allowance below.
 const TIER_RATE_LIMITS: Record<string, number> = {
   free: 20,
   starter: 60,
+  pro: 120,
   professional: 120,
   business: 300,
   enterprise: 600,
 };
+
+/**
+ * Base per-minute allowance for a tier. Case-insensitive; an unknown or missing
+ * tier fails CLOSED to the free allowance (never to unlimited).
+ */
+function baseLimitForTier(tier: string | undefined): number {
+  const key = typeof tier === 'string' ? tier.trim().toLowerCase() : '';
+  return TIER_RATE_LIMITS[key] || TIER_RATE_LIMITS['free'];
+}
 
 // Burst allowance multiplier
 const BURST_MULTIPLIER = parseFloat(process.env.API_KEY_RATE_LIMIT_BURST_ALLOWANCE || '1.5');
@@ -78,7 +99,7 @@ function checkRateLimitLocal(
 ): { allowed: boolean; remaining: number; resetAt: Date; limit: number } {
   const now = Date.now();
   const windowStart = now - WINDOW_SECONDS * 1000;
-  const baseLimit = TIER_RATE_LIMITS[tier] || TIER_RATE_LIMITS['free'];
+  const baseLimit = baseLimitForTier(tier);
   const limit = Math.floor(baseLimit * BURST_MULTIPLIER);
 
   let timestamps = localFallbackWindows.get(apiKeyId);
@@ -120,7 +141,8 @@ function checkRateLimitLocal(
  * Initialize Redis client for rate limiting
  */
 async function getRedisClient(): Promise<typeof redisClient> {
-  if (redisClient) {
+  // A client that ended (explicit quit) never reconnects by itself: replace it.
+  if (isAuxRedisClientUsable(redisClient)) {
     return redisClient;
   }
 
@@ -130,15 +152,8 @@ async function getRedisClient(): Promise<typeof redisClient> {
       ? `redis://:${config.redis.password}@${config.redis.host}:${config.redis.port}/${config.redis.db}`
       : `redis://${config.redis.host}:${config.redis.port}/${config.redis.db}`;
 
-    redisClient = new Redis(redisUrl, {
-      maxRetriesPerRequest: 1,
-      retryStrategy: (times) => {
-        if (times > 3) return null;
-        return Math.min(times * 100, 1000);
-      },
-      enableReadyCheck: true,
-      connectTimeout: 5000,
-    });
+    redisClient = new Redis(redisUrl, buildAuxRedisOptions());
+    failFastOnceConnected(redisClient);
 
     redisClient.on('error', (err) => {
       log.error({ error: err.message }, 'Redis connection error in rate limit middleware');
@@ -159,6 +174,59 @@ async function getRedisClient(): Promise<typeof redisClient> {
 }
 
 /**
+ * The sliding window in ONE script: prune, count, add and expire run atomically on the Redis server,
+ * with the Redis clock. The four separate commands it replaces let every request of a concurrent burst
+ * read the count before any of them wrote it (measured on a real Redis: 875 of 1,000 concurrent
+ * requests admitted against a limit of 30).
+ */
+const SLIDING_WINDOW_SCRIPT = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local windowMs = tonumber(ARGV[1])
+local limit = tonumber(ARGV[2])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], 0, now - windowMs)
+local count = redis.call('ZCARD', KEYS[1])
+if count >= limit then
+  local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
+  local oldestScore = now
+  if oldest[2] then oldestScore = tonumber(oldest[2]) end
+  return {0, count, oldestScore, now}
+end
+redis.call('ZADD', KEYS[1], now, now .. '-' .. ARGV[3])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+return {1, count, now, now}
+`;
+
+/** On by default; `API_KEY_RATE_LIMIT_ATOMIC=false` restores the four-command window (rollback). */
+function atomicSlidingWindowEnabled(): boolean {
+  return process.env.API_KEY_RATE_LIMIT_ATOMIC !== 'false';
+}
+
+async function checkRateLimitAtomic(
+  redis: NonNullable<typeof redisClient>,
+  key: string,
+  limit: number
+): Promise<{ allowed: boolean; remaining: number; resetAt: Date; limit: number }> {
+  const windowMs = WINDOW_SECONDS * 1000;
+  const raw = (await redis.eval(
+    SLIDING_WINDOW_SCRIPT,
+    1,
+    key,
+    windowMs,
+    limit,
+    randomUUID(),
+    WINDOW_SECONDS * 2
+  )) as Array<number | string>;
+  const [allowed, count, oldestScore, redisNow] = raw.map((value) => Number(value));
+  // The reset time is measured on the Redis clock and moved onto this process's clock.
+  const resetAt = new Date(Date.now() + Math.max(0, oldestScore + windowMs - redisNow));
+  if (allowed !== 1) {
+    return { allowed: false, remaining: 0, resetAt, limit };
+  }
+  return { allowed: true, remaining: Math.max(0, limit - count - 1), resetAt, limit };
+}
+
+/**
  * Check rate limit for API key using sliding window algorithm
  * Returns { allowed: boolean, remaining: number, resetAt: Date }
  */
@@ -173,14 +241,21 @@ async function checkRateLimit(
   }
 
   try {
-    const now = Date.now();
-    const windowStart = now - WINDOW_SECONDS * 1000;
     const key = `${RATE_LIMIT_PREFIX}${apiKeyId}`;
 
     // Get rate limit for tier
-    const baseLimit = TIER_RATE_LIMITS[tier] || TIER_RATE_LIMITS['free'];
+    const baseLimit = baseLimitForTier(tier);
     const limit = Math.floor(baseLimit * BURST_MULTIPLIER);
 
+    if (atomicSlidingWindowEnabled()) {
+      return await checkRateLimitAtomic(redis, key, limit);
+    }
+
+    const now = Date.now();
+    const windowStart = now - WINDOW_SECONDS * 1000;
+
+    // Legacy path (API_KEY_RATE_LIMIT_ATOMIC=false): four separate commands, so concurrent requests
+    // all read the count before any of them writes it.
     // Sliding window: Remove old entries and count current window
     await redis.zremrangebyscore(key, 0, windowStart);
     const currentCount = await redis.zcard(key);
@@ -264,10 +339,27 @@ export async function enforceApiKeyRateLimit(
       'API key rate limit exceeded'
     );
 
+    // Canonical envelope (2026-11): every other 429 in this API ships
+    // `{ error: { code: 'rate_limit_exceeded', ... } }` (server.ts global
+    // limiter, token-bucket-rate-limit, route-rate-limit). This hook was the
+    // lone `error: 'Too Many Requests'` STRING, which any client reading
+    // `error.code` saw as `HTTP 429 [no_code] no message` (A07 Singles
+    // `86145643`, 2026-11-02: 185 of 240 rows) and which the experiment
+    // runner's transient classifier therefore never retried. `Retry-After`
+    // is the standard header the shared eval client already honors.
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((result.resetAt.getTime() - Date.now()) / 1000)
+    );
+    reply.header('Retry-After', retryAfterSeconds.toString());
     return reply.code(429).send({
-      error: 'Too Many Requests',
-      message: `Rate limit exceeded. Limit: ${result.limit} requests per ${WINDOW_SECONDS}s. Try again at ${result.resetAt.toISOString()}`,
-      retry_after: Math.ceil((result.resetAt.getTime() - Date.now()) / 1000),
+      error: {
+        code: 'rate_limit_exceeded',
+        message: `Rate limit exceeded. Limit: ${result.limit} requests per ${WINDOW_SECONDS}s. Try again at ${result.resetAt.toISOString()}`,
+        type: 'rate_limit_error',
+        retryAfter: retryAfterSeconds,
+        scope: 'api_key',
+      },
     });
   }
 

@@ -13,7 +13,6 @@
  * Enterprise-grade implementation with async writes and error handling
  */
 
-import { createHash } from 'node:crypto';
 
 import { prisma } from '@/database/client';
 import { Prisma } from '@/generated/prisma/index.js';
@@ -23,12 +22,13 @@ import { nanoid } from 'nanoid';
 import { shardingService } from './sharding-service';
 import { pushOperationalRequestBatch } from './systems-push';
 import { buildSystemsTrace, type SystemsTrace } from './systems-trace';
+import { ipPseudonym } from './privacy/ip-pseudonym';
 import { getCorrelationId } from '@/api/middleware/request-context';
 import { extractErrorCodeFromObject, serializeError } from '@/utils/type-guards';
 
 /**
  * Request identity for attribution (security monitoring / per-key usage).
- * ipAddress is RAW at the call sites and hashed once (ipPseudonymHash)
+ * ipAddress is RAW at the call sites and pseudonymized once (ipPseudonymHash)
  * before anything persists it — request_logs stores ip_hash, never the IP
  * (same policy as anonymous_chat_logs.ip_hash).
  */
@@ -37,10 +37,11 @@ export interface RequestIdentity {
   ipAddress?: string;
 }
 
-/** Single hash implementation shared by the DB write and the systems push,
- *  so the two can never drift. */
-export function ipPseudonymHash(ip: string): string {
-  return createHash('sha256').update(ip).digest('hex');
+/** Single pseudonym implementation shared by the DB write and the systems push,
+ *  so the two can never drift: HMAC under IP_HASH_PEPPER (see privacy/ip-pseudonym.ts);
+ *  undefined when no pseudonym may be produced. */
+export function ipPseudonymHash(ip: string): string | undefined {
+  return ipPseudonym(ip);
 }
 
 /**

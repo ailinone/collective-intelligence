@@ -9,7 +9,7 @@
 
 # MeloTTS — CPU TTS with OpenAI-compatible API
 # Based on https://github.com/myshell-ai/MeloTTS/blob/main/Dockerfile
-FROM python:3.9-slim
+FROM python:3.9-slim@sha256:2d97f6910b16bd338d3060f261f53f144965f755599aab1acda1e13cf1731b1b
 
 WORKDIR /app
 
@@ -17,9 +17,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential libsndfile1 git curl && \
     rm -rf /var/lib/apt/lists/*
 
+# Source pinned to a commit (resolved with git ls-remote on 2026-11-28), not a
+# moving default branch.
+ARG MELOTTS_COMMIT=209145371cff8fc3bd60d7be902ea69cbdb7965a
 RUN pip install --upgrade pip && \
-    git clone --depth 1 https://github.com/myshell-ai/MeloTTS.git /app/melotts && \
-    cd /app/melotts && pip install --no-cache-dir -e . && \
+    git init /app/melotts && cd /app/melotts && \
+    git fetch --depth 1 https://github.com/myshell-ai/MeloTTS.git "${MELOTTS_COMMIT}" && \
+    git checkout --detach FETCH_HEAD && \
+    pip install --no-cache-dir -e . && \
     python -m unidic download
 
 COPY <<'PYEOF' /app/server.py
@@ -65,6 +70,10 @@ if __name__ == '__main__':
 PYEOF
 
 RUN pip install --no-cache-dir flask gunicorn
+
+# Unprivileged runtime user (its home holds the model cache the first load writes).
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin melo
+USER 10001
 
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \

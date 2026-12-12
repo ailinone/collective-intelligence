@@ -41,7 +41,7 @@ import {
 import { TIERS, type OfferedCell } from '@/services/pricing-tiers';
 
 const GOLDEN_PATH = fileURLToPath(
-  new URL('./__golden__/strategy-descriptors.v1.json', import.meta.url)
+  new URL('./__golden__/strategy-descriptors.v2.json', import.meta.url)
 );
 const GOLDEN_TEXT = readFileSync(GOLDEN_PATH, 'utf8');
 const GOLDEN = JSON.parse(GOLDEN_TEXT) as {
@@ -70,10 +70,12 @@ const POSITIVE_FIXTURES: OfferedCell[] = [
   cell('best:medium', 'best', 'medium'), // streaming: true
   cell('consensus:large', 'consensus', 'large'), // streaming: FALSE
   cell('economy:base', 'economy', 'base'),
+  // Wave-3 collective: descriptor ships in the corpus (chat must parse it when
+  // its runtime flag flips); hidden from the LIVE catalog while the flag is off.
+  cell('war-room:large', 'war-room', 'large'),
 ];
 
 const FAIL_CLOSED_FIXTURES: OfferedCell[] = [
-  cell('war-room:large', 'war-room', 'large'),
   cell('no_viable_strategy:base', 'no_viable_strategy', 'base'),
 ];
 
@@ -109,12 +111,12 @@ describe('QA-001a — golden corpus matches a fresh rebuild (byte-for-byte)', ()
     expect(rebuilt).toBe(committed);
   });
 
-  it('covers the required fixture matrix (best/consensus/economy + fail-closed cases)', () => {
+  it('covers the required fixture matrix (best/consensus/economy/war-room + fail-closed case)', () => {
     expect(GOLDEN.descriptors.map((entry) => entry.given.id).sort()).toEqual(
-      ['best:medium', 'consensus:large', 'economy:base'].sort()
+      ['best:medium', 'consensus:large', 'economy:base', 'war-room:large'].sort()
     );
     expect(GOLDEN.failClosed.map((entry) => entry.given.id).sort()).toEqual(
-      ['no_viable_strategy:base', 'war-room:large'].sort()
+      ['no_viable_strategy:base'].sort()
     );
     // The load-bearing capability difference is IN the corpus:
     const byId = new Map(GOLDEN.descriptors.map((e) => [e.given.id, e.descriptor]));

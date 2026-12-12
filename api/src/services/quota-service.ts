@@ -8,6 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 import { Prisma, prisma } from '@/database/client';
+import { admissionRead, quotaRowUses } from '@/services/admission/admission-fast-path';
 import { logger } from '@/utils/logger';
 import { isUniqueConstraintError } from '@/utils/prisma-error-helpers';
 import type {
@@ -217,9 +218,15 @@ export async function checkQuota(
   const period = request.period ?? DEFAULT_PERIOD;
   const userId = normalizeScope(request.userId);
   const loadQuota = (scopeUserId: string | null) =>
-    options.createIfMissing === false
-      ? getCurrentQuotaOrUnlimited(organizationId, period, scopeUserId)
-      : getOrCreateCurrentQuota(organizationId, period, scopeUserId);
+    admissionRead(
+      'quota-row',
+      `${organizationId}:${scopeUserId ?? ''}:${period}:${options.createIfMissing === false ? 'read' : 'create'}`,
+      () =>
+        options.createIfMissing === false
+          ? getCurrentQuotaOrUnlimited(organizationId, period, scopeUserId)
+          : getOrCreateCurrentQuota(organizationId, period, scopeUserId),
+      { io: ['postgres'], keep: quotaRowUses }
+    );
 
   const requested = {
     requests: request.operation?.requests ?? 0,

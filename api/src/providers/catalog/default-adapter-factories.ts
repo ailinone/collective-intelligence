@@ -89,27 +89,27 @@ import { BflAdapter } from '../bfl/bfl-adapter';
 // so the legacy path was unreachable. Adding the catalog row + this factory
 // closes the gap (same pattern as Inworld/Writer/Upstage/Reka/Bfl).
 import { AWSBedrockAdapter } from '../aws-bedrock/aws-bedrock-adapter';
-// LOTE O (2026-07-10) — Apertis (gateway) + Inception Labs (first-party
+// 2026-07-10 — Apertis (gateway) + Inception Labs (first-party
 // dLLM). Both are thin hub extensions; the value-add is in the request/
 // response quirks each class encodes (see the adapter files themselves).
 import { ApertisAdapter } from '../apertis/apertis-adapter';
 import { InceptionAdapter } from '../inception/inception-adapter';
-// LOTE S (2026-07-13) — Perplexity Agent API. Genuinely non-OAI wire shape
+// 2026-07-13 — Perplexity Agent API. Genuinely non-OAI wire shape
 // (Responses-style input/output) requires overriding chatCompletion/
 // chatCompletionStream — see the adapter file for the full rationale.
 import { PerplexityAgentAdapter } from '../perplexity-agent/perplexity-agent-adapter';
-// LOTE Z (2026-08-02) — v0 (Vercel). Direct extension (stateful chat
+// 2026-08-02 — v0 (Vercel). Direct extension (stateful chat
 // resource, not OAI shape) replacing the wrong oai-compat-pure assumption
 // the catalog row previously carried — see v0-adapter.ts for the full
 // wire-contract rationale.
 import { V0Adapter } from '../v0/v0-adapter';
-// LOTE AA (2026-08-02) — BytePlus ModelArk. Direct ProviderAdapter
+// 2026-08-02 — BytePlus ModelArk. Direct ProviderAdapter
 // extension: ModelArk's media surfaces (JSON image-edit on the generate
 // route, submit→poll video with the result at `content.video_url`,
 // one-vector-per-request multimodal embeddings) diverge too far from the
 // OpenAI-compatible hub's defaults for hub inheritance to be a net win.
 import { BytePlusModelArkAdapter } from '../byteplus/byteplus-adapter';
-// LOTE AU (2026-09-08) — aivideoapi.com. Narrow { apiKey, baseUrl } shape,
+// 2026-09-08 — aivideoapi.com. Narrow { apiKey, baseUrl } shape,
 // same as RunwayML/BFL/Topaz above: a bespoke async-job REST API with no
 // OpenAI-compatible surface for the hub bridge to represent.
 import { AivideoapiAdapter } from '../aivideoapi/aivideoapi-adapter';
@@ -148,6 +148,7 @@ function buildHubConfig(ctx: AdapterFactoryContext) {
       videosPath: ctx.entry.paths?.videoGenerate,
       videoPollPath: ctx.entry.paths?.videoPoll,
       videoRequestStyle: ctx.entry.videoRequestStyle,
+      streamUsage: ctx.entry.streamUsage,
       imagesPath: ctx.entry.paths?.imagesGenerate,
       imagesEditsPath: ctx.entry.paths?.imagesEdit,
       audioSpeechPath: ctx.entry.paths?.audioSpeech,
@@ -349,6 +350,7 @@ const inworldFactory: AdapterFactory = (ctx) =>
   new InworldAdapter({
     apiKey: ctx.apiKey,
     baseUrl: ctx.baseUrl,
+    metadata: { streamUsage: ctx.entry.streamUsage },
   });
 
 // ── Orphan-closure Lot B (2026-04-23) ───────────────────────────────────
@@ -406,19 +408,19 @@ const awsBedrockFactory: AdapterFactory = (ctx) =>
     inferenceProfileArn: process.env.AWS_BEDROCK_INFERENCE_PROFILE_ARN,
   });
 
-// LOTE O (2026-07-10) — pure hub thin wrappers; each adapter's quirks live
+// 2026-07-10 — pure hub thin wrappers; each adapter's quirks live
 // in its own class (fallback-disable for Apertis, temperature-clamp +
 // diffusing-guard for Inception), so the factories are one-liners.
 const apertisFactory: AdapterFactory = (ctx) => new ApertisAdapter(buildHubConfig(ctx));
 const inceptionFactory: AdapterFactory = (ctx) => new InceptionAdapter(buildHubConfig(ctx));
 
-// LOTE S (2026-07-13) — also a hub thin wrapper at the config-construction
+// 2026-07-13 — also a hub thin wrapper at the config-construction
 // level (buildHubConfig covers auth/baseUrl/paths identically); the wire-
 // shape override lives entirely inside the adapter class itself.
 const perplexityAgentFactory: AdapterFactory = (ctx) =>
   new PerplexityAgentAdapter(buildHubConfig(ctx));
 
-// LOTE Z (2026-08-02) — v0 direct extension. Narrow { apiKey, baseUrl }
+// 2026-08-02 — v0 direct extension. Narrow { apiKey, baseUrl }
 // shape, same as Recraft/BFL/Triton — no extra env-var-sourced config
 // needed (unlike Watsonx's projectId or SAP's OAuth2 client pair).
 const v0Factory: AdapterFactory = (ctx) =>
@@ -427,7 +429,7 @@ const v0Factory: AdapterFactory = (ctx) =>
     baseUrl: ctx.baseUrl,
   });
 
-// LOTE AA (2026-08-02) — BytePlus ModelArk direct extension. Narrow
+// 2026-08-02 — BytePlus ModelArk direct extension. Narrow
 // { apiKey, baseUrl } shape (same as V0/Recraft/BFL/Triton); every
 // ModelArk-specific path is a constant inside the adapter class rather
 // than hub metadata, so buildHubConfig would carry nothing it uses.
@@ -437,7 +439,7 @@ const byteplusFactory: AdapterFactory = (ctx) =>
     baseUrl: ctx.baseUrl,
   });
 
-// LOTE AU (2026-09-08) — aivideoapi.com (Runway aggregator). Same narrow
+// 2026-09-08 — aivideoapi.com (Runway aggregator). Same narrow
 // { apiKey, baseUrl } shape as RunwayML/BFL/Topaz/BytePlus above.
 const aivideoapiFactory: AdapterFactory = (ctx) =>
   new AivideoapiAdapter({
@@ -523,25 +525,25 @@ export function registerDefaultAdapterFactories(): void {
   // adapter (the legacy switch-case path was unreachable).
   registerAdapterFactory('AwsBedrockAdapter', awsBedrockFactory);
 
-  // LOTE O (2026-07-10) — Apertis + Inception Labs onboarding.
+  // 2026-07-10 — Apertis + Inception Labs onboarding.
   registerAdapterFactory('ApertisAdapter', apertisFactory);
   registerAdapterFactory('InceptionAdapter', inceptionFactory);
 
-  // LOTE S (2026-07-13) — Perplexity Agent API.
+  // 2026-07-13 — Perplexity Agent API.
   registerAdapterFactory('PerplexityAgentAdapter', perplexityAgentFactory);
 
-  // LOTE Z (2026-08-02) — v0 (Vercel). Catalog row's adapterClass was
+  // 2026-08-02 — v0 (Vercel). Catalog row's adapterClass was
   // absent entirely and integrationClass wrongly assumed oai-compat-pure;
   // this closes both gaps.
   registerAdapterFactory('V0Adapter', v0Factory);
 
-  // LOTE AA (2026-08-02) — BytePlus ModelArk. New catalog row + dedicated
+  // 2026-08-02 — BytePlus ModelArk. New catalog row + dedicated
   // multimodal adapter (chat/streaming/tools/vision, image gen+edit, async
   // video, multimodal embeddings, chat-based STT). Distinct provider from
   // `volcano`; that row and its adapter are untouched.
   registerAdapterFactory('BytePlusModelArkAdapter', byteplusFactory);
 
-  // LOTE AU (2026-09-08) — aivideoapi.com. New catalog row + dedicated
+  // 2026-09-08 — aivideoapi.com. New catalog row + dedicated
   // async-job adapter (5 submit routes + shared poll), same pattern as the
   // RunwayML/BFL/Topaz media specialists above. Distinct provider/credential
   // from `runwayml` (that row's adapter is untouched).

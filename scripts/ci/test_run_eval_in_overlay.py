@@ -196,6 +196,42 @@ class RunEvalInOverlayTest(unittest.TestCase):
         self.assertNotIn("@@EVAL_RESULTS@@", r.stdout, "result frames must not reach the job log")
         self.assertEqual(_Api.seen, [f"Bearer {TOKEN}"])
 
+    def test_benchmark_can_import_staged_lib_helper(self):
+        # The benchmarks share lib/chat-client.mjs; the staging side must ship
+        # the helper modules alongside the entry script or the import dies with
+        # ERR_MODULE_NOT_FOUND before the benchmark runs at all.
+        lib_dir = os.path.join(self.tmp, "lib")
+        os.makedirs(lib_dir)
+        with open(os.path.join(lib_dir, "helper.mjs"), "w") as fh:
+            fh.write("export const answer = 41 + 1;\n")
+        stub = os.path.join(self.tmp, "stub-lib-eval.mjs")
+        with open(stub, "w") as fh:
+            fh.write(
+                "import { writeFileSync, mkdirSync } from 'fs';\n"
+                "import { join, dirname } from 'path';\n"
+                "import { fileURLToPath } from 'url';\n"
+                "import { answer } from './lib/helper.mjs';\n"
+                "const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');\n"
+                "mkdirSync(join(ROOT, 'eval-results'), { recursive: true });\n"
+                "writeFileSync(join(ROOT, 'eval-results', 'libstub.json'), JSON.stringify({ answer }));\n"
+                "process.stdout.write('lib stub done');\n"
+            )
+        r = self.run_script(stub, "--", "--ci")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(self.out, "libstub.json")) as fh:
+            self.assertEqual(json.load(fh), {"answer": 42})
+
+    def test_benchmark_that_fails_to_load_exits_2_not_1(self):
+        # A benchmark that never loaded measured nothing: ERR_MODULE_NOT_FOUND
+        # must surface as a harness error (2), never as a quality regression (1)
+        # — the live incident of 2026-10-24 read a staging bug as a 1.0 score.
+        stub = os.path.join(self.tmp, "stub-broken-import.mjs")
+        with open(stub, "w") as fh:
+            fh.write("import './lib/does-not-exist.mjs';\n")
+        r = self.run_script(stub, "--", "--ci")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ERR_MODULE_NOT_FOUND", r.stdout + r.stderr)
+
     def test_token_travels_on_stdin_only(self):
         r = self.run_script(self.stub, "--", "--ci")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

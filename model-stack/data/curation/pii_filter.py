@@ -10,12 +10,20 @@
 """
 PII detection and redaction pipeline.
 
-Detects common PII patterns (email, phone, SSN, credit card, IP address, etc.)
-using regex patterns, and optionally redacts, removes, or flags affected records.
+Detects common PII patterns (email, phone, SSN, credit card, IP address, Brazilian CPF/CNPJ,
+credentials and tokens) using regex patterns with validation, and optionally redacts, removes, or
+flags affected records. Records can carry the text in `text`, in chat `messages`, or in the
+`prompt`/`chosen`/`rejected` fields of a preference pair; all of them are scanned.
+
+What it is not: a name or address detector. That needs NER; `pii_detectors.py` puts this detector
+and Presidio behind one interface, and the filter takes either. Its recall on real data is not
+measured: `evaluate_detection` measures recall and precision on a labelled set, and
+`pii_eval/` holds a versioned synthetic set with a span-level measurement of it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -24,11 +32,14 @@ from collections import Counter
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import click
 import jsonlines
 from tqdm import tqdm
+
+if TYPE_CHECKING:
+    from data.curation.pii_detectors import PIIDetector
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +61,15 @@ class PIIType(str, Enum):
     DRIVERS_LICENSE = "DRIVERS_LICENSE"
     IBAN = "IBAN"
     URL_WITH_AUTH = "URL_WITH_AUTH"
+    CPF = "CPF"
+    CNPJ = "CNPJ"
+    PHONE_BR = "PHONE_BR"
+    API_KEY = "API_KEY"
+    JWT = "JWT"
+    SECRET_ASSIGNMENT = "SECRET_ASSIGNMENT"
+    # Only a named-entity recognizer (Presidio) produces these two; the regex detector does not.
+    PERSON = "PERSON"
+    LOCATION = "LOCATION"
 
 
 @dataclass
@@ -63,17 +83,21 @@ class PIIMatch:
 # Compiled regex patterns for each PII type
 PII_PATTERNS: dict[PIIType, re.Pattern[str]] = {
     PIIType.EMAIL: re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"),
+    # A bare 10-digit number is not a phone number (timestamps, ids, math), so a separator or
+    # parentheses is required between the groups.
     PIIType.PHONE_US: re.compile(
-        r"(?<!\d)"
-        r"(?:\+?1[\s\-.]?)?"
-        r"(?:\(?\d{3}\)?[\s\-.]?)"
-        r"\d{3}[\s\-.]?\d{4}"
+        r"(?<![\d.])"
+        # The country code needs its separator: "1993-764-2904" is an order number, not +1.
+        r"(?:\+?1[\s\-.])?"
+        r"(?:\(\d{3}\)\s?|\d{3}[\s\-.])"
+        r"\d{3}[\s\-.]\d{4}"
         r"(?!\d)"
     ),
     PIIType.PHONE_INTL: re.compile(
         r"\+\d{1,3}[\s\-.]?\(?\d{1,4}\)?[\s\-.]?\d{2,4}[\s\-.]?\d{2,4}(?:[\s\-.]?\d{2,4})?"
     ),
-    PIIType.SSN: re.compile(r"\b\d{3}[\-\s]?\d{2}[\-\s]?\d{4}\b"),
+    # Separators required: any bare 9-digit number used to match (and be destroyed) here.
+    PIIType.SSN: re.compile(r"\b\d{3}[\-\s]\d{2}[\-\s]\d{4}\b"),
     PIIType.CREDIT_CARD: re.compile(
         r"\b(?:"
         r"4\d{3}[\s\-]?\d{4}[\s\-]?\d{4}[\s\-]?\d{4}"  # Visa
@@ -85,14 +109,40 @@ PII_PATTERNS: dict[PIIType, re.Pattern[str]] = {
     PIIType.IP_ADDRESS: re.compile(
         r"\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\b"
     ),
+    # A date is a date of birth only next to words that say so: a meeting or a deadline is not
+    # PII, and every date used to be redacted as one. Day and month in either order (pt-BR and US).
     PIIType.DATE_OF_BIRTH: re.compile(
-        r"\b(?:0[1-9]|1[0-2])[/\-](?:0[1-9]|[12]\d|3[01])[/\-](?:19|20)\d{2}\b"
+        r"(?i)\b(?:born(?:\s+on)?|d\.?o\.?b\.?|date\s+of\s+birth|birth\s?date|birthday"
+        r"|nascid[oa](?:\s+em)?|nasci(?:\s+em)?|data\s+de\s+nascimento|nascimento"
+        r"|anivers[aá]rio)\b[:\s\-]*(?:em\s+|on\s+|é\s+|is\s+)?"
+        r"(?P<date>(?:0[1-9]|[12]\d|3[01])[/\-.](?:0[1-9]|[12]\d|3[01])[/\-.](?:19|20)\d{2})\b"
     ),
     PIIType.US_PASSPORT: re.compile(r"\b[A-Z]\d{8}\b"),
     PIIType.IBAN: re.compile(
         r"\b[A-Z]{2}\d{2}[\s]?[\dA-Z]{4}[\s]?(?:[\dA-Z]{4}[\s]?){1,7}[\dA-Z]{1,4}\b"
     ),
     PIIType.URL_WITH_AUTH: re.compile(r"https?://[^\s:]+:[^\s@]+@[^\s]+"),
+    PIIType.CPF: re.compile(r"(?<![\d.\-])\d{3}\.?\d{3}\.?\d{3}-?\d{2}(?![\d\-])"),
+    PIIType.CNPJ: re.compile(r"(?<![\d.\-/])\d{2}\.?\d{3}\.?\d{3}/?\d{4}-?\d{2}(?![\d\-/])"),
+    # With +55 or the area code in parentheses, or a bare area code (11 to 99) followed by a
+    # number whose halves are joined by a hyphen ("11 98765-4321"); a bare run of digits is not.
+    PIIType.PHONE_BR: re.compile(
+        r"(?:\+55\s?\(?\d{2}\)?|\(\d{2}\))\s?9?\d{4}[\s\-]?\d{4}(?!\d)"
+        r"|(?<![\d.\-/+])[1-9][1-9]\s9?\d{4}-\d{4}(?![\d\-])"
+    ),
+    PIIType.API_KEY: re.compile(
+        r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{20,}\b"
+        r"|\bgh[pousr]_[A-Za-z0-9]{30,}\b"
+        r"|\bgithub_pat_[A-Za-z0-9_]{40,}\b"
+        r"|\bxox[abprs]-[A-Za-z0-9\-]{10,}\b"
+        r"|\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}\b"
+        r"|\bAIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])"
+    ),
+    PIIType.JWT: re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}"),
+    PIIType.SECRET_ASSIGNMENT: re.compile(
+        r"(?i)\b(?:api[_\-]?key|secret|token|passw(?:or)?d|pwd|senha|chave(?:[_\-]?api)?)\b"
+        r"\s*[:=]\s*[\"']?[^\s\"',;]{8,}"
+    ),
 }
 
 # Replacement tokens per PII type
@@ -108,6 +158,14 @@ REDACTION_TOKENS: dict[PIIType, str] = {
     PIIType.DRIVERS_LICENSE: "[DL_REDACTED]",
     PIIType.IBAN: "[IBAN_REDACTED]",
     PIIType.URL_WITH_AUTH: "[URL_AUTH_REDACTED]",
+    PIIType.CPF: "[CPF_REDACTED]",
+    PIIType.CNPJ: "[CNPJ_REDACTED]",
+    PIIType.PHONE_BR: "[PHONE_REDACTED]",
+    PIIType.API_KEY: "[API_KEY_REDACTED]",
+    PIIType.JWT: "[JWT_REDACTED]",
+    PIIType.SECRET_ASSIGNMENT: "[SECRET_REDACTED]",
+    PIIType.PERSON: "[PERSON_REDACTED]",
+    PIIType.LOCATION: "[LOCATION_REDACTED]",
 }
 
 
@@ -132,6 +190,43 @@ def _luhn_check(number: str) -> bool:
     return checksum % 10 == 0
 
 
+def _digits(value: str) -> list[int]:
+    return [int(d) for d in value if d.isdigit()]
+
+
+def _cpf_valid(value: str) -> bool:
+    d = _digits(value)
+    if len(d) != 11 or len(set(d)) == 1:
+        return False
+    for length in (9, 10):
+        total = sum(d[i] * (length + 1 - i) for i in range(length))
+        check = (total * 10) % 11 % 10
+        if check != d[length]:
+            return False
+    return True
+
+
+def _cnpj_valid(value: str) -> bool:
+    d = _digits(value)
+    if len(d) != 14 or len(set(d)) == 1:
+        return False
+    for length, weights in (
+        (12, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]),
+        (13, [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]),
+    ):
+        total = sum(d[i] * weights[i] for i in range(length))
+        rest = total % 11
+        check = 0 if rest < 2 else 11 - rest
+        if check != d[length]:
+            return False
+    return True
+
+
+_VERSION_BEFORE_IP = re.compile(
+    r"(?i)(?:\bv|\bversion\s|\bver\.?\s|\bvers[aã]o\s|\brelease\s|\bbuild\s)\s*$"
+)
+
+
 def detect_pii(text: str, enabled_types: set[PIIType] | None = None) -> list[PIIMatch]:
     """Detect all PII matches in text."""
     matches: list[PIIMatch] = []
@@ -141,7 +236,9 @@ def detect_pii(text: str, enabled_types: set[PIIType] | None = None) -> list[PII
             continue
 
         for m in pattern.finditer(text):
-            matched_text = m.group()
+            # A pattern with a `date` group matches its context too; only the group is PII.
+            span = m.span("date") if "date" in pattern.groupindex else m.span()
+            matched_text = text[span[0] : span[1]]
 
             # Additional validation for credit cards (Luhn check)
             if pii_type == PIIType.CREDIT_CARD:
@@ -161,11 +258,23 @@ def detect_pii(text: str, enabled_types: set[PIIType] | None = None) -> list[PII
                 ):
                     continue
 
+            # Brazilian ids are accepted only when their check digits are valid.
+            if pii_type == PIIType.CPF and not _cpf_valid(matched_text):
+                continue
+            if pii_type == PIIType.CNPJ and not _cnpj_valid(matched_text):
+                continue
+
+            # "1.2.3.4" after "v" or "version" is a release number, not an address.
+            if pii_type == PIIType.IP_ADDRESS and _VERSION_BEFORE_IP.search(
+                text[max(0, m.start() - 12) : m.start()]
+            ):
+                continue
+
             matches.append(
                 PIIMatch(
                     pii_type=pii_type,
-                    start=m.start(),
-                    end=m.end(),
+                    start=span[0],
+                    end=span[1],
                     text=matched_text,
                 )
             )
@@ -203,6 +312,14 @@ def redact_text(text: str, matches: list[PIIMatch]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class PIIAction(str, Enum):
     REDACT = "redact"
     REMOVE = "remove"
@@ -221,6 +338,87 @@ class PIIStats:
     total_pii_matches: int = 0
 
 
+_PAIR_FIELDS = ("prompt", "chosen", "rejected")
+
+
+def scan_record(
+    record: dict[str, Any],
+    text_field: str = "text",
+    enabled_types: set[PIIType] | None = None,
+    redact: bool = False,
+    detector: PIIDetector | None = None,
+) -> list[PIIMatch]:
+    """Detect PII in every text field of a record, redacting in place when asked.
+
+    Scans `text_field`, the `content` of each chat message in `messages`, and the `prompt`,
+    `chosen` and `rejected` strings of a preference pair. A record in `messages` form has no
+    `text`, and used to pass as clean. `detector` replaces the regex detector (see
+    pii_detectors.py); `enabled_types` then filters what it reports.
+    """
+    found: list[PIIMatch] = []
+
+    def handle(container: Any, key: Any) -> None:
+        value = container[key]
+        if not isinstance(value, str):
+            return
+        if detector is None:
+            matches = detect_pii(value, enabled_types=enabled_types)
+        else:
+            matches = [
+                m
+                for m in detector.detect(value)
+                if enabled_types is None or m.pii_type in enabled_types
+            ]
+        found.extend(matches)
+        if redact and matches:
+            container[key] = redact_text(value, matches)
+
+    handle_keys = [k for k in (text_field, *_PAIR_FIELDS) if k in record]
+    for key in handle_keys:
+        handle(record, key)
+    messages = record.get("messages")
+    if isinstance(messages, list):
+        for message in messages:
+            if isinstance(message, dict) and "content" in message:
+                handle(message, "content")
+    return found
+
+
+def evaluate_detection(
+    labelled: list[tuple[str, set[PIIType]]],
+    enabled_types: set[PIIType] | None = None,
+) -> dict[str, Any]:
+    """Recall and precision of `detect_pii` on a labelled set, per type and overall.
+
+    `labelled` is [(text, {types that text contains})]. A type counts as found when detect_pii
+    reports at least one match of it in the text. This measures the detector on THAT set only; a
+    number from a set of invented samples says nothing about real traffic.
+    """
+    tp = fp = fn = 0
+    per_type: dict[str, dict[str, int]] = {}
+    for text, expected in labelled:
+        got = {m.pii_type for m in detect_pii(text, enabled_types=enabled_types)}
+        for kind in expected | got:
+            stats = per_type.setdefault(kind.value, {"tp": 0, "fp": 0, "fn": 0})
+            if kind in expected and kind in got:
+                tp += 1
+                stats["tp"] += 1
+            elif kind in got:
+                fp += 1
+                stats["fp"] += 1
+            else:
+                fn += 1
+                stats["fn"] += 1
+    return {
+        "recall": tp / (tp + fn) if tp + fn else 1.0,
+        "precision": tp / (tp + fp) if tp + fp else 1.0,
+        "true_positives": tp,
+        "false_positives": fp,
+        "false_negatives": fn,
+        "per_type": per_type,
+    }
+
+
 def run_pii_filter(
     input_path: Path,
     output_path: Path,
@@ -228,8 +426,15 @@ def run_pii_filter(
     action: PIIAction = PIIAction.REDACT,
     text_field: str = "text",
     enabled_types: set[PIIType] | None = None,
+    detector: PIIDetector | None = None,
 ) -> dict[str, Any]:
-    """Run PII detection and filtering pipeline."""
+    """Run PII detection and filtering pipeline.
+
+    The report records the detector, the SHA-256 of the file written and the `pii_status` that
+    file may carry: `clean` when nothing was found, `redacted` when every finding was redacted or
+    its record removed, `flagged` (not trainable) when records with PII were only marked. The mix
+    reads this report instead of a status typed into its config.
+    """
     start_time = time.time()
     stats = PIIStats()
 
@@ -239,9 +444,10 @@ def run_pii_filter(
     ):
         for record in tqdm(reader, desc="PII filtering", unit=" docs"):
             stats.total_records += 1
-            text = record.get(text_field, "")
 
-            matches = detect_pii(text, enabled_types=enabled_types)
+            matches = scan_record(
+                record, text_field, enabled_types, redact=False, detector=detector
+            )
 
             if not matches:
                 stats.records_clean += 1
@@ -260,7 +466,7 @@ def run_pii_filter(
                 continue
 
             elif action == PIIAction.REDACT:
-                record[text_field] = redact_text(text, matches)
+                scan_record(record, text_field, enabled_types, redact=True, detector=detector)
                 record.setdefault("metadata", {})["pii_redacted"] = True
                 record["metadata"]["pii_types_found"] = list({m.pii_type.value for m in matches})
                 stats.records_redacted += 1
@@ -275,9 +481,20 @@ def run_pii_filter(
 
     elapsed = time.time() - start_time
 
+    if stats.records_with_pii == 0:
+        pii_status = "clean"
+    elif action == PIIAction.FLAG:
+        pii_status = "flagged"
+    else:
+        pii_status = "redacted"
+
     report = {
         "input_file": str(input_path),
         "output_file": str(output_path),
+        "output_sha256": _sha256_file(output_path),
+        "detector": detector.name if detector is not None else "regex",
+        "pii_status": pii_status,
+        "enabled_types": sorted(t.value for t in enabled_types) if enabled_types else None,
         "action": action.value,
         "total_records": stats.total_records,
         "records_clean": stats.records_clean,
@@ -329,8 +546,19 @@ def run_pii_filter(
     default=None,
     help="Comma-separated PII types to detect (default: all). "
     "Options: EMAIL, PHONE_US, PHONE_INTL, SSN, CREDIT_CARD, IP_ADDRESS, "
-    "DATE_OF_BIRTH, US_PASSPORT, IBAN, URL_WITH_AUTH",
+    "DATE_OF_BIRTH, US_PASSPORT, IBAN, URL_WITH_AUTH, CPF, CNPJ, PHONE_BR, API_KEY, JWT, "
+    "SECRET_ASSIGNMENT, PERSON, LOCATION",
 )
+@click.option(
+    "--detector",
+    "detector_name",
+    type=click.Choice(["regex", "presidio", "regex+presidio"]),
+    default="regex",
+    help="regex: validated identifiers, contacts and credentials (no names). presidio and "
+    "regex+presidio add names and locations and need presidio-analyzer with a spaCy model; "
+    "the run fails rather than falling back when it is missing.",
+)
+@click.option("--language", default="en", help="Language passed to Presidio")
 @click.option(
     "--log-level",
     default="INFO",
@@ -343,6 +571,8 @@ def cli(
     action: str,
     text_field: str,
     pii_types: str | None,
+    detector_name: str,
+    language: str,
     log_level: str,
 ) -> None:
     """Detect and handle PII in a JSONL dataset."""
@@ -371,6 +601,13 @@ def cli(
 
     pii_action = PIIAction(action)
 
+    from data.curation.pii_detectors import PIIDetectorUnavailableError, build_detector
+
+    try:
+        detector = build_detector(detector_name, language=language)
+    except PIIDetectorUnavailableError as exc:
+        raise click.ClickException(str(exc)) from exc
+
     report = run_pii_filter(
         input_path=Path(input_path),
         output_path=output_p,
@@ -378,6 +615,7 @@ def cli(
         action=pii_action,
         text_field=text_field,
         enabled_types=enabled_types,
+        detector=detector,
     )
 
     click.echo("\n--- PII Filter Report ---")

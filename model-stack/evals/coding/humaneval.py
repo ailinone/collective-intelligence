@@ -11,24 +11,23 @@
 """HumanEval coding evaluation.
 
 Loads the OpenAI HumanEval benchmark, generates code completions,
-executes them in a sandboxed subprocess, and computes pass@k rates.
+executes them under evals.coding.code_sandbox (a throwaway container, or a
+hardened subprocess only when EVAL_CODE_SANDBOX=subprocess is set explicitly),
+and computes pass@k rates.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-import subprocess
-import sys
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 # 2026-10-18: mypy resolves `datasets` to the repo-local namespace package
 # (model-stack/datasets/, no __init__.py) instead of the pip library; at
 # runtime PEP 420 gives precedence to the regular package in site-packages.
 from datasets import load_dataset  # type: ignore[attr-defined]
+from evals.coding import code_sandbox
 
 if TYPE_CHECKING:
     from evals.runner import ModelClient
@@ -59,32 +58,14 @@ def pass_at_k(n: int, c: int, k: int) -> float:
 
 
 def execute_code(code: str, test_code: str, timeout: int = EXECUTION_TIMEOUT) -> tuple[bool, str]:
-    """Run generated code + unit tests in a subprocess with a timeout.
+    """Run generated code + unit tests under the code sandbox.
 
-    Returns (passed: bool, error_message: str).
+    Returns (passed: bool, error_message: str). A completion that fails, times
+    out or runs out of memory is (False, reason). A sandbox that cannot run
+    raises code_sandbox.SandboxUnavailableError instead: that is the harness
+    failing, not the model, and must not be scored as a failed completion.
     """
-    full_code = code + "\n" + test_code + "\n"
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
-        f.write(full_code)
-        tmp_path = f.name
-
-    try:
-        result = subprocess.run(
-            [sys.executable, tmp_path],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        if result.returncode == 0:
-            return True, ""
-        return False, (result.stderr or result.stdout)[:500]
-    except subprocess.TimeoutExpired:
-        return False, f"Execution timed out after {timeout}s"
-    except Exception as exc:
-        return False, str(exc)
-    finally:
-        Path(tmp_path).unlink(missing_ok=True)
+    return code_sandbox.execute(code + "\n" + test_code + "\n", timeout)
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +120,9 @@ def run(
     **_kwargs: Any,
 ) -> tuple[dict[str, float], list[dict[str, Any]]]:
     """Entry point called by the central eval runner."""
+    # Before the dataset download and before any model call: if the isolation
+    # asked for (EVAL_CODE_SANDBOX=docker in CI) is not there, stop now.
+    sandbox = code_sandbox.prepare()
     logger.info("Loading HumanEval dataset ...")
     ds = load_dataset("openai_humaneval", split="test")
 
@@ -216,6 +200,9 @@ def run(
         }
         for r in results
     ]
+    # Which isolation produced these numbers, for whoever reads the report. Last
+    # entry, after the per-problem ones, and the only one without a task_id.
+    details.append({"sandbox": sandbox})
 
     logger.info("HumanEval pass@1=%.4f  pass@5=%.4f  (%d problems)", pass_1, pass_5, total)
     return metrics, details

@@ -8,8 +8,8 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * LOTE AZ (2026-09) — regression coverage for the exact gap the audit found
- * with ZERO test coverage: `normalizeChatRequest` / `resolveAilinVirtualModelAlias`
+ * Regression coverage (2026-09) for a gap that previously had ZERO test
+ * coverage: `normalizeChatRequest` / `resolveAilinVirtualModelAlias`
  * silently dropping the caller's reasoning-effort intent during alias
  * resolution. `normalizeChatRequest` builds its result via
  * `{ ...chatRequest, model, strategy, messages, tools }` — a valid
@@ -33,7 +33,7 @@ function request(overrides: Partial<ChatRequest> = {}): ChatRequest {
   } as ChatRequest;
 }
 
-describe('normalizeChatRequest — reasoning_effort propagation (LOTE AZ)', () => {
+describe('normalizeChatRequest — reasoning_effort propagation', () => {
   it('survives untouched when no alias is involved', () => {
     const r = normalizeChatRequest(request({ model: 'openai/gpt-4o-mini', reasoning_effort: 'medium' }));
     expect(r.reasoning_effort).toBe('medium');

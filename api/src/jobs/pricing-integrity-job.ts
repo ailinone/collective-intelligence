@@ -19,7 +19,7 @@
  * day because of this gap (see vertex-ai-model-fetcher.ts and
  * openai-model-fetcher.ts for the fixes). This job is the missing safeguard.
  *
- * Two independent checks run on every tick:
+ * Four independent checks run on every tick:
  *
  *  1. STALENESS QUARANTINE — a model whose `lastSyncedAt` predates
  *     PRICING_STALENESS_THRESHOLD_MS (or is NULL) has not been reconfirmed by
@@ -124,6 +124,24 @@
  *     separate look if their disabled counts do not shrink after this fix
  *     ships and discovery has had a few days to run.
  *
+ *  4. ZERO-PRICE PROVENANCE CLASSIFICATION (2026-10 pricing backfill) — the
+ *     catalog has ~70k active rows priced at exactly 0 whose
+ *     `metadata.pricingSource` is unset, which read-time provenance (see
+ *     services/catalog-effective-cost.ts, Task 1 of the pricing backfill)
+ *     cannot distinguish from genuinely free: a huggingface inference row
+ *     and an ollama row look identical. This sweep classifies them IN the
+ *     DB using the same taxonomy: self-hosted provider →
+ *     `metadata.pricingSource = 'genuinely-free'` (PRICING_SOURCE_FREE,
+ *     imported from catalog-effective-cost so reader and writer can never
+ *     drift), everything else zero-priced without evidence → 'unknown'.
+ *     Like sweep 1 it is additive metadata-only: price NUMBERS are never
+ *     touched, priced rows are never selected, and rows already carrying a
+ *     known tag ('genuinely-free' / 'unknown' / 'stale-unverified') are
+ *     left alone, which also makes it idempotent and self-draining — after
+ *     the initial backfill tick, only newly-landed untagged rows match.
+ *     Unknown classifications are counted per provider and exported as the
+ *     ci_pricing_unknown_classified_total counter (ci-metrics.ts).
+ *
  * Why a cron and not just a one-time backfill: new rows land wrong tomorrow
  * the same way they did on 2026-09-04 unless something keeps checking. See
  * metadata-backfill-job.ts for the identical idempotent-sweep argument.
@@ -139,6 +157,12 @@ import {
 } from '@/services/pricing-integrity/cross-tier-pricing-check';
 import { getCentralModelDiscoveryService } from '@/services/central-model-discovery-service';
 import type { AutoDisableDiscoverySignal } from '@/services/discovery-fleet-health';
+import { PRICING_SOURCE_FREE } from '@/services/catalog-effective-cost';
+import { getProviderOperabilityHub } from '@/core/provider-operability-hub';
+import {
+  pricingUnknownClassifiedTotal,
+  pricingUnknownStock,
+} from '@/observability/ci-metrics';
 
 const log = logger.child({ component: 'pricing-integrity-job' });
 
@@ -238,11 +262,28 @@ export interface PricingIntegrityStats {
   autoDisableSkippedUnhealthySource: number;
   /** Auto-disable candidates held back because no fresh discovery verdict existed. */
   autoDisableSkippedNoDiscoverySignal: number;
+  /** Sweep 4 — zero-price provenance classification results (2026-10 pricing backfill). */
+  classifiedPricing: ClassifiedPricingStats;
   elapsedMs: number;
 }
 
 const STALE_PRICING_SOURCE = 'stale-unverified';
 const AUTO_DISABLE_REASON = 'delisted-unconfirmed';
+
+/**
+ * Every pricingSource value the taxonomy already owns. Rows carrying any of
+ * these are settled — the classify sweep (sweep 4) must never re-judge them,
+ * which is what makes it idempotent and lets sweep 1's 'stale-unverified'
+ * verdict win over a blind classification on the same tick.
+ */
+const KNOWN_PRICING_SOURCES = [PRICING_SOURCE_FREE, 'unknown', STALE_PRICING_SOURCE] as const;
+
+export interface ClassifiedPricingStats {
+  found: number;
+  classified: number;
+  /** Rows tagged 'unknown' in this run, by provider — the counter's source. */
+  classifiedUnknownByProvider: Record<string, number>;
+}
 
 /**
  * Sweep 1 — quarantine rows discovery hasn't reconfirmed within the
@@ -677,6 +718,167 @@ async function checkCrossTierPricing(): Promise<CrossTierViolation[]> {
   return violations;
 }
 
+/**
+ * Self-hosted classification with the same fail-safe catalog-effective-cost
+ * (Task 1) uses at read time: an unavailable hub must never hand out a
+ * "free" verdict — the row falls through to 'unknown', which is billed
+ * conservatively, exactly like an unclassified zero price.
+ */
+function isSelfHostedProviderFailSafe(providerId: string): boolean {
+  try {
+    return getProviderOperabilityHub().isSelfHostedProvider(providerId);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Sweep 4 — classify zero-priced active rows into the pricing-provenance
+ * taxonomy (see the file header, item 4, and services/catalog-effective-
+ * cost.ts). Self-hosted provider → 'genuinely-free'; anything else
+ * zero-priced without evidence → 'unknown'. Metadata-only and idempotent:
+ * priced rows, non-active rows, and rows already carrying a known
+ * pricingSource tag are never selected. Cursor-paginated on `uid` for the
+ * same reason as quarantineStaleModels (sweep 1); the per-row UPDATE keeps
+ * sweep 1's try/catch so one locked row cannot abort the batch.
+ *
+ * Runs AFTER quarantineStaleModels in the tick, so a zero-priced stale row
+ * gets sweep 1's 'stale-unverified' verdict first and is then excluded
+ * here by KNOWN_PRICING_SOURCES — staleness is the stronger signal and
+ * must not be silently overwritten with a provenance guess.
+ */
+/**
+ * Refresh ci_pricing_unknown_stock from the ACTUAL current stock. Runs on
+ * BOTH exits of classifyCatalogPricing — including the found===0 early
+ * return, otherwise the gauge would freeze at its last non-zero value
+ * precisely when the stock drains to zero (the interesting state).
+ */
+async function refreshPricingUnknownStockGauge(): Promise<void> {
+  pricingUnknownStock.reset();
+  const stockRows = await prisma.$queryRaw<Array<{ provider_id: string; n: bigint }>>`
+    SELECT provider_id, COUNT(*)::bigint AS n
+    FROM models
+    WHERE status = 'active'
+      AND metadata->>'pricingSource' = 'unknown'
+    GROUP BY provider_id
+  `;
+  for (const row of stockRows) {
+    pricingUnknownStock.set({ provider: row.provider_id }, Number(row.n));
+  }
+}
+
+export async function classifyCatalogPricing(): Promise<ClassifiedPricingStats> {
+  const totalRow = await prisma.$queryRaw<[{ count: bigint }]>`
+    SELECT COUNT(*)::bigint AS count
+    FROM models
+    WHERE status = 'active'
+      AND input_cost_per_1k = 0
+      AND output_cost_per_1k = 0
+      AND (
+        (metadata->>'pricingSource') IS NULL
+        OR (metadata->>'pricingSource') NOT IN (${KNOWN_PRICING_SOURCES[0]}, ${KNOWN_PRICING_SOURCES[1]}, ${KNOWN_PRICING_SOURCES[2]})
+      )
+  `;
+  const found = Number(totalRow[0]?.count ?? 0n);
+
+  if (found === 0) {
+    await refreshPricingUnknownStockGauge();
+    return { found: 0, classified: 0, classifiedUnknownByProvider: {} };
+  }
+
+  log.warn(
+    { found },
+    'Pricing integrity: found zero-priced active rows with no pricingSource provenance — classifying (self-hosted → genuinely-free, rest → unknown)'
+  );
+
+  let classified = 0;
+  let cursor: string | null = null;
+  const classifiedUnknownByProvider: Record<string, number> = {};
+
+  // eslint-disable-next-line no-constant-condition -- exits via `break` on empty batch.
+  while (true) {
+    const batch: Array<{ uid: string; id: string; provider_id: string; metadata: unknown }> =
+      await prisma.$queryRawUnsafe(
+        `SELECT uid, id, provider_id, metadata
+           FROM models
+          WHERE status = 'active'
+            AND input_cost_per_1k = 0
+            AND output_cost_per_1k = 0
+            AND ((metadata->>'pricingSource') IS NULL OR (metadata->>'pricingSource') NOT IN ($1, $2, $3))
+            ${cursor ? 'AND uid > $4' : ''}
+          ORDER BY uid ASC
+          LIMIT ${BATCH_SIZE}`,
+        ...(cursor
+          ? [...KNOWN_PRICING_SOURCES, cursor]
+          : [...KNOWN_PRICING_SOURCES])
+      );
+
+    if (batch.length === 0) break;
+
+    for (const row of batch) {
+      const meta =
+        row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+
+      const tag = isSelfHostedProviderFailSafe(row.provider_id)
+        ? PRICING_SOURCE_FREE
+        : 'unknown';
+
+      const newMeta: Record<string, unknown> = {
+        ...meta,
+        pricingSource: tag,
+        pricingClassifiedAt: new Date().toISOString(),
+        // Preserve a pre-existing non-null value (e.g. a legacy fetcher
+        // guess outside the taxonomy) so reconciliation can tell what the
+        // row claimed before this sweep judged it — same contract as sweep
+        // 1's priorPricingSource.
+        priorPricingSource: meta.pricingSource ?? null,
+      };
+
+      try {
+        await prisma.model.update({
+          where: { uid: row.uid },
+          data: { metadata: newMeta as Prisma.InputJsonValue },
+        });
+        classified++;
+        if (tag === 'unknown') {
+          classifiedUnknownByProvider[row.provider_id] =
+            (classifiedUnknownByProvider[row.provider_id] ?? 0) + 1;
+        }
+      } catch (error) {
+        log.warn(
+          { uid: row.uid, id: row.id, providerId: row.provider_id, error },
+          'Pricing integrity: failed to classify one zero-priced model row'
+        );
+      }
+    }
+
+    cursor = batch[batch.length - 1].uid;
+    if (batch.length < BATCH_SIZE) break;
+  }
+
+  for (const [provider, count] of Object.entries(classifiedUnknownByProvider)) {
+    pricingUnknownClassifiedTotal.inc({ provider }, count);
+  }
+
+  await refreshPricingUnknownStockGauge();
+
+  log.info(
+    {
+      found,
+      classified,
+      unknownProviderCount: Object.keys(classifiedUnknownByProvider).length,
+      // Capped inline sample so a catalog-wide first tick doesn't flood the
+      // log; the counter carries the full per-provider totals.
+      unknownByProviderSample: Object.entries(classifiedUnknownByProvider).slice(0, 20),
+    },
+    'Pricing integrity: zero-price provenance classification sweep complete'
+  );
+
+  return { found, classified, classifiedUnknownByProvider };
+}
+
 export async function runPricingIntegrityCheckNow(): Promise<PricingIntegrityStats> {
   const startedAt = Date.now();
 
@@ -691,6 +893,7 @@ export async function runPricingIntegrityCheckNow(): Promise<PricingIntegritySta
       modelsAutoDisabled: 0,
       autoDisableSkippedUnhealthySource: 0,
       autoDisableSkippedNoDiscoverySignal: 0,
+      classifiedPricing: { found: 0, classified: 0, classifiedUnknownByProvider: {} },
       elapsedMs: Date.now() - startedAt,
     };
   }
@@ -703,6 +906,7 @@ export async function runPricingIntegrityCheckNow(): Promise<PricingIntegritySta
     skippedNoDiscoverySignal,
   } = await autoDisableDelistedModels();
   const violations = await checkCrossTierPricing();
+  const classifiedPricing = await classifyCatalogPricing();
 
   const stats: PricingIntegrityStats = {
     staleCandidatesFound: found,
@@ -713,6 +917,7 @@ export async function runPricingIntegrityCheckNow(): Promise<PricingIntegritySta
     modelsAutoDisabled: autoDisabled,
     autoDisableSkippedUnhealthySource: skippedUnhealthySource,
     autoDisableSkippedNoDiscoverySignal: skippedNoDiscoverySignal,
+    classifiedPricing,
     elapsedMs: Date.now() - startedAt,
   };
 
@@ -725,6 +930,8 @@ export async function runPricingIntegrityCheckNow(): Promise<PricingIntegritySta
       modelsAutoDisabled: stats.modelsAutoDisabled,
       autoDisableSkippedUnhealthySource: stats.autoDisableSkippedUnhealthySource,
       autoDisableSkippedNoDiscoverySignal: stats.autoDisableSkippedNoDiscoverySignal,
+      classifiedPricingFound: stats.classifiedPricing.found,
+      classifiedPricingClassified: stats.classifiedPricing.classified,
       elapsedMs: stats.elapsedMs,
     },
     'Pricing integrity tick complete'

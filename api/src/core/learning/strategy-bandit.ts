@@ -12,23 +12,25 @@
  *
  * Maintains Beta(α, β) distributions per (taskType, complexity, strategy).
  * At selection time, samples from each distribution and picks the highest.
- * After execution, updates α (success) or β (failure) based on quality.
+ * After execution, updates the posterior from the measured quality.
  *
- * Why Thompson Sampling:
- * - Exploration/exploitation balance: automatically explores uncertain strategies
- * - Bayesian: seeded with Bayesian priors from strategy_weights table
- * - Online: updates on every execution without a training phase
- * - Interpretable: α/(α+β) = estimated win rate, (α+β) = confidence
+ * State (R1-26):
+ * - posterior = Beta(1 + prior.α + observed.α, 1 + prior.β + observed.β)
+ * - OBSERVED pseudo-counts are the only learned state. Without Redis they live
+ *   in memory; with BANDIT_USE_REDIS=true they live in the noeviction Redis,
+ *   updated by one atomic script per observation (strategy-bandit-store.ts)
+ *   and re-read by every replica every `refreshIntervalMs`.
+ * - PRIORS are kept apart and never written to the shared counters, so a boot
+ *   seed can no longer race with or overwrite what was learned. DB priors use
+ *   the same success rule as the online update, from the measured average
+ *   quality, with a capped strength.
+ * - Every observation passes learning-admission.ts (per-organization cap,
+ *   trust weight, outlier damping) before it is counted.
  *
- * Storage:
- * - In-memory: distributions updated after every execution
- * - Redis flush every FLUSH_INTERVAL_MS for cross-instance sharing
- * - DB read on cold start to seed from strategy_weights priors
- *
- * Quality threshold for success/failure classification:
- * - quality >= SUCCESS_THRESHOLD → α++
- * - quality < FAILURE_THRESHOLD → β++
- * - Between thresholds → partial update (proportional)
+ * Success rule (shared by the update and the DB prior), from the calibration:
+ * - quality >= successThreshold → success 1
+ * - quality < failureThreshold  → success 0
+ * - in between → linear fraction
  */
 
 import { prisma } from '@/database/client';
@@ -39,14 +41,52 @@ import {
   learningBanditsBeta,
   banditRollbacksTotal,
 } from '@/observability/ci-metrics';
+import { getSelectionCalibration } from '@/config/selection-calibration';
+import { normalizeSelectionTaskType } from '@/core/selection/selection-scoring';
+import { TASK_TYPE_LINEAGE, type TaskType } from '@/types';
+import { admissionParamsFor, type AdmissionResult } from './learning-admission';
+import {
+  MemoryBanditCounterStore,
+  RedisBanditCounterStore,
+  type BanditCounterStore,
+  type BanditRedisClient,
+  type ObservedCounts,
+} from './strategy-bandit-store';
+import {
+  DEFAULT_ROLLBACK_CONFIG,
+  NicheRollbackMonitor,
+  type BanditSnapshot,
+  type RollbackDecision,
+} from './strategy-bandit-rollback';
+import {
+  DEFAULT_PROPENSITY_SAMPLES,
+  mixWithChallenger,
+  sampleFromDistribution,
+  thompsonDistribution,
+  uniformDistribution,
+  type SelectionPropensity,
+} from './strategy-propensity';
+import { activeRolloutFor, rolloutNicheKey } from './strategy-rollouts';
 
 const log = logger.child({ component: 'strategy-bandit' });
 
-const SUCCESS_THRESHOLD = 0.75;
-const FAILURE_THRESHOLD = 0.5;
 const FLUSH_INTERVAL_MS = 30_000;
-// Minimum number of observations before bandit takes over from prior
-const MIN_OBSERVATIONS_FOR_OVERRIDE = 5;
+
+function banditCalibration() {
+  return getSelectionCalibration().bandit;
+}
+
+/**
+ * Success fraction of one quality score under the calibrated thresholds. Used
+ * by the online update AND by the DB prior, so both mean the same thing.
+ */
+export function successFractionOf(qualityScore: number): number {
+  const { successThreshold, failureThreshold } = banditCalibration();
+  if (!Number.isFinite(qualityScore)) return 0;
+  if (qualityScore >= successThreshold) return 1;
+  if (qualityScore < failureThreshold) return 0;
+  return (qualityScore - failureThreshold) / (successThreshold - failureThreshold);
+}
 
 interface BetaParams {
   alpha: number; // successes + 1
@@ -55,8 +95,64 @@ interface BetaParams {
 
 type BanditKey = string; // `${taskType}|${complexity}|${strategy}`
 
-function key(taskType: string, complexity: string, strategy: string): BanditKey {
-  return `${taskType}|${complexity}|${strategy}`;
+/**
+ * D-4 (A10c deep-dive): canonical complexity vocabulary.
+ *
+ * Two vocabularies coexist in the codebase:
+ *  - ENGINE : 'simple' | 'moderate' | 'complex' — estimateComplexity()
+ *    (orchestration-engine.ts), used by every bandit SELECT/UPDATE call site.
+ *  - TRIAGE : 'low' | 'medium' | 'high' — TriageDecision.complexity
+ *    (types/index.ts), the vocabulary triage-learning-system writes into
+ *    strategy_weights.
+ *
+ * Bandit state is keyed by (taskType, complexity, strategy): if writers and
+ * readers disagree on the vocabulary, warm-started priors (strategy_weights)
+ * and the theoretical seeds below become unreachable orphans — nothing ever
+ * reads the keys they populate. Canonical vocabulary = ENGINE's. This is the
+ * SINGLE documented mapping; every bandit boundary funnels through key()
+ * below, so selects, updates, DB seeds and theoretical priors all land in the
+ * same key-space regardless of which vocabulary the caller speaks.
+ */
+export function normalizeComplexity(complexity: string): 'simple' | 'moderate' | 'complex' {
+  switch (complexity) {
+    case 'simple':
+    case 'low':
+      return 'simple';
+    case 'complex':
+    case 'high':
+      return 'complex';
+    case 'moderate':
+    case 'medium':
+      return 'moderate';
+    default:
+      // Unknown vocabulary: collapse to the middle bucket rather than
+      // minting a fourth key nothing will ever read back.
+      return 'moderate';
+  }
+}
+
+/**
+ * Niche key. The task type is canonicalized against TASK_TYPES (anything else
+ * is 'general'), so a free-form `task_type` from a request cannot mint
+ * unbounded keys (CI7-F02).
+ */
+export function banditKey(taskType: string, complexity: string, strategy: string): BanditKey {
+  return `${normalizeSelectionTaskType(taskType)}|${normalizeComplexity(complexity)}|${strategy}`;
+}
+const key = banditKey;
+
+/**
+ * R2-12: largest pseudo-count a niche of a new task type inherits from the niche its traffic was
+ * recorded under before the type existed (`TASK_TYPE_LINEAGE`). Small, so the type's own
+ * observations take over after a few executions; the inherited history is never moved or copied.
+ */
+export const LINEAGE_PRIOR_MAX_PSEUDO_COUNT = 10;
+
+/** The niche of the same complexity and strategy under the lineage task type, if any. */
+export function lineageNiche(niche: BanditKey): BanditKey | null {
+  const [taskType, complexity, strategy] = niche.split('|');
+  const parent = TASK_TYPE_LINEAGE[taskType as TaskType];
+  return parent ? `${parent}|${complexity}|${strategy}` : null;
 }
 
 /** Standard normal draw via Box–Muller. */
@@ -118,136 +214,219 @@ export function betaSample(alpha: number, beta: number): number {
   return Math.max(0.01, Math.min(0.99, x / sum));
 }
 
-/**
- * Success-Story Snapshot — stores bandit state at a point in time
- * for auto-rollback if reward rate degrades (Schmidhuber 1994 principle).
- */
-interface SuccessStorySnapshot {
-  snapshotId: string;
-  timestamp: number;
-  params: Map<BanditKey, BetaParams>;
-  rewardRate: number; // avg quality / avg latency ratio at snapshot time
-}
-
-/** Recent execution window for reward rate calculation */
-interface RecentExecution {
-  qualityScore: number;
-  durationMs: number;
-  timestamp: number;
-}
-
-/** Auto-rollback configuration */
+/** Rollback configuration (per niche; see strategy-bandit-rollback.ts). */
 const ROLLBACK_CONFIG = {
-  /** How often to snapshot (ms) — default 6 hours */
+  ...DEFAULT_ROLLBACK_CONFIG,
   snapshotIntervalMs: parseInt(
     process.env.BANDIT_SNAPSHOT_INTERVAL_MS || String(6 * 60 * 60 * 1000),
     10
   ),
-  /** Max snapshots to retain */
   maxSnapshots: parseInt(process.env.BANDIT_MAX_SNAPSHOTS || '20', 10),
-  /** Degradation threshold for auto-rollback — if reward rate drops below this fraction of best snapshot */
-  degradationThreshold: parseFloat(process.env.BANDIT_ROLLBACK_THRESHOLD || '0.95'),
-  /** Minimum executions in window before rollback check activates */
-  minExecutionsForCheck: parseInt(process.env.BANDIT_MIN_EXECUTIONS || '50', 10),
-  /** Sliding window for reward rate (ms) — default 24 hours */
-  rewardWindowMs: parseInt(process.env.BANDIT_REWARD_WINDOW_MS || String(24 * 60 * 60 * 1000), 10),
+  minSamples: parseInt(process.env.BANDIT_MIN_EXECUTIONS || '30', 10),
+  minEffect: parseFloat(process.env.BANDIT_ROLLBACK_MIN_EFFECT || '0.05'),
 };
 
-class StrategyBandit {
-  private readonly params = new Map<BanditKey, BetaParams>();
+export type BanditSelection = {
+  strategy: string;
+  sampledScore: number;
+  propensity: SelectionPropensity;
+};
+
+/** Replays local counts into a shared store with admission that cannot reject them. */
+async function replayCounts(
+  store: BanditCounterStore,
+  niche: BanditKey,
+  counts: ObservedCounts
+): Promise<void> {
+  const total = counts.alpha + counts.beta;
+  if (!(total > 0)) return;
+  await store.apply({
+    niche,
+    organizationId: '__replay__',
+    successFraction: counts.alpha / total,
+    params: {
+      cap: Number.MAX_SAFE_INTEGER,
+      windowMs: 60_000,
+      weight: total,
+      minOrgSamples: Number.MAX_SAFE_INTEGER,
+      minGlobalSamples: Number.MAX_SAFE_INTEGER,
+      maxDeviation: 1,
+      outlierWeight: 1,
+    },
+  });
+}
+
+export class StrategyBandit {
+  /** Observed pseudo-counts (the learned state), mirrored from the store. */
+  private readonly observed = new Map<BanditKey, ObservedCounts>();
+  /** Prior pseudo-counts (DB and theoretical). Never written to the store. */
+  private readonly priors = new Map<BanditKey, ObservedCounts>();
+  private store: BanditCounterStore = new MemoryBanditCounterStore();
+  private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private flushTimer: ReturnType<typeof setInterval> | null = null;
   private snapshotTimer: ReturnType<typeof setInterval> | null = null;
   private initialized = false;
+  private readonly pending = new Set<Promise<unknown>>();
 
-  // S-NEW fix (ADR-004): Redis backing for cross-instance convergence
-  private redis: import('./redis-backed-state').RedisBackedMap<BetaParams> | null = null;
+  private readonly rollback = new NicheRollbackMonitor(ROLLBACK_CONFIG);
+  private recentExecutionCount = 0;
+  /** Persists snapshots (strategy_bandit_snapshots); replaced in tests. */
+  persistSnapshot: (snapshot: BanditSnapshot) => Promise<void> = persistSnapshotRow;
 
-  // Success-Story state
-  private snapshots: SuccessStorySnapshot[] = [];
-  private recentExecutions: RecentExecution[] = [];
-  private lastRollbackAt = 0;
-
-  constructor() {
-    this.startFlushTimer();
-    this.startSnapshotTimer();
+  constructor(options: { timers?: boolean } = {}) {
+    if (options.timers !== false) {
+      this.startFlushTimer();
+      this.startSnapshotTimer();
+    }
     // Warm up from DB on first use (lazy)
   }
 
   /**
-   * S-NEW fix (ADR-004): Connect Redis backing for cross-instance convergence.
-   * After connecting, every params.set() also writes to Redis, and cold start
-   * loads from Redis before seeding from DB. Feature-flagged via BANDIT_USE_REDIS=true.
+   * Prior of a niche: its own (DB or theoretical) when it has one; otherwise, for a task type
+   * added after its traffic was recorded elsewhere, the lineage niche's evidence shrunk to at
+   * most LINEAGE_PRIOR_MAX_PSEUDO_COUNT pseudo-counts.
    */
-  async connectRedis(): Promise<void> {
-    if (process.env.BANDIT_USE_REDIS !== 'true') return;
+  private effectivePrior(k: BanditKey): ObservedCounts | undefined {
+    const own = this.priors.get(k);
+    if (own) return own;
+    const parent = lineageNiche(k);
+    if (!parent) return undefined;
+    const pp = this.priors.get(parent);
+    const po = this.observed.get(parent);
+    const alpha = (pp?.alpha ?? 0) + (po?.alpha ?? 0);
+    const beta = (pp?.beta ?? 0) + (po?.beta ?? 0);
+    const total = alpha + beta;
+    if (!(total > 0)) return undefined;
+    const scale = Math.min(1, LINEAGE_PRIOR_MAX_PSEUDO_COUNT / total);
+    return { alpha: alpha * scale, beta: beta * scale };
+  }
+
+  /** Effective Beta parameters of a niche: uniform base + prior + observed. */
+  private posterior(k: BanditKey): BetaParams {
+    const p = this.effectivePrior(k);
+    const o = this.observed.get(k);
+    return {
+      alpha: 1 + (p?.alpha ?? 0) + (o?.alpha ?? 0),
+      beta: 1 + (p?.beta ?? 0) + (o?.beta ?? 0),
+    };
+  }
+
+  /**
+   * Use shared counters on the noeviction Redis (BANDIT_USE_REDIS=true).
+   * Local observations recorded before the connection are replayed into the
+   * shared counters, then the local view is replaced by the shared one and
+   * re-read every `refreshIntervalMs`. Boot order no longer matters: priors
+   * are not part of the shared state.
+   */
+  async connectRedis(client?: BanditRedisClient): Promise<void> {
+    if (!client && process.env.BANDIT_USE_REDIS !== 'true') return;
     try {
-      const { RedisBackedMap } = await import('./redis-backed-state.js');
-      const { getRedisClient } = await import('@/cache/redis-client.js');
-      this.redis = new RedisBackedMap<BetaParams>({
-        keyPrefix: 'bandit:strategy',
-        localTtlMs: 1000, // 1s local cache — hot reads use local, converge within 1s
-      });
-      this.redis.connect(narrowAs<import('./redis-backed-state').RedisLike>(getRedisClient()));
-      // Load existing state from Redis (other instances may have updated it)
-      const loaded = await this.redis.loadAll();
-      // Merge Redis state into local params (Redis wins for convergence)
-      for (const [field, value] of this.redis.entries()) {
-        const existing = this.params.get(field as BanditKey);
-        // Only overwrite local if Redis has more observations (higher alpha+beta)
-        if (!existing || value.alpha + value.beta > existing.alpha + existing.beta) {
-          this.params.set(field as BanditKey, value);
-        }
+      let redis = client;
+      if (!redis) {
+        const { getQueueRedisClient } = await import('@/cache/redis-client.js');
+        redis = narrowAs<BanditRedisClient>(getQueueRedisClient());
       }
-      log.info(
-        { loaded, localParams: this.params.size },
-        'Strategy bandit Redis backing connected'
+      await this.useStore(
+        new RedisBanditCounterStore(redis, process.env.BANDIT_REDIS_PREFIX || undefined)
       );
+      log.info({ niches: this.observed.size }, 'Strategy bandit shared counters connected');
     } catch (err) {
       log.warn(
         { err },
-        'Failed to connect Redis backing for strategy bandit — operating local-only'
+        'Failed to connect shared counters for the strategy bandit — operating local-only'
       );
     }
   }
 
+  /** Swap the counter store (tests use it to simulate replicas). */
+  async useStore(next: BanditCounterStore): Promise<void> {
+    const local = this.store;
+    await this.settle();
+    if (local.kind === 'memory' && next.kind === 'redis') {
+      // Replay what this process observed while local-only. Admission already
+      // ran when they were recorded, so they are replayed with a weight equal
+      // to their pseudo-count and a cap that cannot reject them.
+      for (const [niche, c] of await local.readAll()) {
+        await replayCounts(next, niche, c);
+      }
+    }
+    this.store = next;
+    await this.refresh();
+    this.startRefreshTimer();
+  }
+
+  /** Re-read the shared counters into the local view. */
+  async refresh(): Promise<void> {
+    try {
+      const all = await this.store.readAll();
+      this.observed.clear();
+      for (const [k, v] of all) this.observed.set(k, v);
+    } catch (err) {
+      log.warn({ error: String(err) }, 'Strategy bandit refresh failed; keeping the local view');
+    }
+  }
+
+  /** Wait for in-flight shared writes (tests and shutdown). */
+  async settle(): Promise<void> {
+    while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
+  }
+
   /**
-   * Select the best strategy for a (taskType, complexity) pair using Thompson Sampling.
-   * Returns null if no strategies have been registered yet for this context.
+   * Select a strategy for a (taskType, complexity) pair by Thompson sampling,
+   * with the logged propensity of the choice (strategy-propensity.ts). An
+   * active rollout of the niche mixes its challenger in. Returns null when
+   * there are no candidates.
    */
   selectStrategy(
     taskType: string,
     complexity: string,
-    candidateStrategies: string[]
-  ): { strategy: string; sampledScore: number } | null {
+    candidateStrategies: string[],
+    rng: () => number = Math.random
+  ): BanditSelection | null {
     if (candidateStrategies.length === 0) return null;
 
-    // Warm up lazily on first call
     if (!this.initialized) {
-      // Non-blocking; will be seeded on next call if this one is cold
       this.seedFromDB().catch((e) => log.warn({ error: String(e) }, 'Bandit seed failed'));
+      void this.loadPersistedSnapshots();
       this.initialized = true;
     }
 
-    let bestStrategy = candidateStrategies[0];
-    let bestScore = -1;
-
-    for (const strategy of candidateStrategies) {
-      const k = key(taskType, complexity, strategy);
-      const params = this.params.get(k) ?? { alpha: 1, beta: 1 }; // Uninformative prior
-      const score = betaSample(params.alpha, params.beta);
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestStrategy = strategy;
-      }
+    const arms = candidateStrategies.map((strategy) => ({
+      strategy,
+      ...this.posterior(key(taskType, complexity, strategy)),
+    }));
+    const thompson = thompsonDistribution(arms, DEFAULT_PROPENSITY_SAMPLES, betaSample);
+    const rollout = activeRolloutFor(rolloutNicheKey(taskType, normalizeComplexity(complexity)));
+    let propensity: SelectionPropensity;
+    let strategy: string;
+    if (rollout && candidateStrategies.includes(rollout.challenger)) {
+      const canary = rng() < rollout.fraction;
+      strategy = canary ? rollout.challenger : sampleFromDistribution(thompson, rng);
+      const candidates = mixWithChallenger(thompson, rollout.challenger, rollout.fraction);
+      propensity = {
+        loggingPolicy: 'thompson-mc+canary',
+        propensity: candidates[strategy],
+        candidates,
+        samples: DEFAULT_PROPENSITY_SAMPLES,
+        rollout: {
+          rolloutId: rollout.id,
+          challenger: rollout.challenger,
+          fraction: rollout.fraction,
+          bucket: canary ? 'canary' : 'control',
+        },
+      };
+    } else {
+      strategy = sampleFromDistribution(thompson, rng);
+      propensity = {
+        loggingPolicy: 'thompson-mc',
+        propensity: thompson[strategy],
+        candidates: thompson,
+        samples: DEFAULT_PROPENSITY_SAMPLES,
+      };
     }
-
-    log.debug(
-      { taskType, complexity, selected: bestStrategy, sampledScore: bestScore },
-      'Bandit selected strategy'
-    );
-
-    return { strategy: bestStrategy, sampledScore: bestScore };
+    const sampledScore = this.getPosteriorMean(taskType, complexity, strategy);
+    log.debug({ taskType, complexity, selected: strategy, propensity: propensity.propensity }, 'Bandit selected strategy');
+    return { strategy, sampledScore, propensity };
   }
 
   /**
@@ -257,8 +436,7 @@ class StrategyBandit {
   getWinRates(taskType: string, complexity: string, strategies: string[]): Record<string, number> {
     const rates: Record<string, number> = {};
     for (const strategy of strategies) {
-      const k = key(taskType, complexity, strategy);
-      const p = this.params.get(k) ?? { alpha: 1, beta: 1 };
+      const p = this.posterior(key(taskType, complexity, strategy));
       rates[strategy] = p.alpha / (p.alpha + p.beta);
     }
     return rates;
@@ -267,117 +445,147 @@ class StrategyBandit {
   /**
    * Update the bandit after an execution result.
    *
-   * @param qualityScore 0–1 quality score from the execution
+   * @param qualityScore 0–1 MEASURED quality (callers pass only scores that
+   *   passed the learning gate in quality-signal.ts)
+   * @param organizationId the tenant the observation came from; it bounds how
+   *   much one tenant can move the shared posterior (learning-admission.ts)
    */
   update(params: {
     taskType: string;
     complexity: string;
     strategy: string;
     qualityScore: number;
+    organizationId?: string | null;
   }): void {
-    const { taskType, complexity, strategy, qualityScore } = params;
+    const { taskType, complexity, strategy, qualityScore, organizationId } = params;
+    if (!Number.isFinite(qualityScore)) return;
     const k = key(taskType, complexity, strategy);
-    const current = this.params.get(k) ?? { alpha: 1, beta: 1 };
-
-    let newAlpha = current.alpha;
-    let newBeta = current.beta;
-
-    if (qualityScore >= SUCCESS_THRESHOLD) {
-      newAlpha += 1;
-    } else if (qualityScore < FAILURE_THRESHOLD) {
-      newBeta += 1;
+    this.rollback.observe(k, qualityScore);
+    this.maybeRollBack(k);
+    const applied = this.store.apply({
+      niche: k,
+      organizationId,
+      successFraction: successFractionOf(qualityScore),
+      params: admissionParamsFor(organizationId),
+    });
+    if (applied instanceof Promise) {
+      const tracked: Promise<unknown> = applied
+        .then((r) => this.applyLocal(k, r))
+        .catch((err) => log.warn({ error: String(err) }, 'Shared bandit update failed'))
+        .finally(() => this.pending.delete(tracked));
+      this.pending.add(tracked);
     } else {
-      // Partial update: interpolate between success and failure
-      const successFraction =
-        (qualityScore - FAILURE_THRESHOLD) / (SUCCESS_THRESHOLD - FAILURE_THRESHOLD);
-      newAlpha += successFraction;
-      newBeta += 1 - successFraction;
+      this.applyLocal(k, applied);
     }
-
-    this.params.set(k, { alpha: newAlpha, beta: newBeta });
-
-    // S-NEW fix: Sync to Redis for cross-instance convergence (fire-and-forget)
-    this.redis?.setFireAndForget(k, { alpha: newAlpha, beta: newBeta });
-
-    // Update Prometheus gauges
-    learningBanditsAlpha.set({ task_type: taskType, complexity, strategy }, newAlpha);
-    learningBanditsBeta.set({ task_type: taskType, complexity, strategy }, newBeta);
   }
 
-  /**
-   * Get observations count for a (taskType, complexity, strategy) triple.
-   * Returns 0 if never observed.
-   */
+  private applyLocal(k: BanditKey, r: AdmissionResult): void {
+    if (r.outcome === 'capped' || r.outcome === 'zero_weight') {
+      log.debug({ niche: k, outcome: r.outcome }, 'Bandit observation not admitted');
+      return;
+    }
+    const cur = this.observed.get(k) ?? { alpha: 0, beta: 0 };
+    this.observed.set(k, { alpha: cur.alpha + r.alphaDelta, beta: cur.beta + r.betaDelta });
+    const [taskType, complexity, strategy] = k.split('|');
+    const post = this.posterior(k);
+    learningBanditsAlpha.set({ task_type: taskType, complexity, strategy }, post.alpha);
+    learningBanditsBeta.set({ task_type: taskType, complexity, strategy }, post.beta);
+  }
+
   /**
    * Read-only export of every niche's Beta parameters, for longitudinal
    * learning snapshots (P1-3 / LN-02). No side effects — unlike
    * takeSnapshot(), which participates in the success-story rollback cycle.
    */
   getAllParams(): Array<{ niche: BanditKey; alpha: number; beta: number }> {
-    return [...this.params.entries()].map(([niche, p]) => ({
-      niche,
-      alpha: p.alpha,
-      beta: p.beta,
-    }));
+    const niches = new Set<BanditKey>([...this.priors.keys(), ...this.observed.keys()]);
+    return [...niches].map((niche) => ({ niche, ...this.posterior(niche) }));
   }
 
+  /**
+   * Observed (not prior) pseudo-observations for a niche. Priors are excluded
+   * on purpose: the bandit takes over from the heuristic only on evidence
+   * (CI7-F04 — a seeded prior used to count as observations).
+   */
   getObservationCount(taskType: string, complexity: string, strategy: string): number {
-    const p = this.params.get(key(taskType, complexity, strategy));
-    if (!p) return 0;
-    // Total observations ≈ (α + β - 2) since priors start at (1, 1)
-    return Math.max(0, Math.round(p.alpha + p.beta - 2));
+    const o = this.observed.get(key(taskType, complexity, strategy));
+    if (!o) return 0;
+    return Math.max(0, Math.round(o.alpha + o.beta));
+  }
+
+  /** Prior pseudo-observations for a niche (DB or theoretical seed). */
+  getPriorStrength(taskType: string, complexity: string, strategy: string): number {
+    const p = this.priors.get(key(taskType, complexity, strategy));
+    return p ? p.alpha + p.beta : 0;
+  }
+
+  /** Posterior mean of one niche (prior + observed). */
+  getPosteriorMean(taskType: string, complexity: string, strategy: string): number {
+    const p = this.posterior(key(taskType, complexity, strategy));
+    return p.alpha / (p.alpha + p.beta);
   }
 
   /**
    * Whether the bandit has enough observations to override a static recommendation.
    */
   hasConfidence(taskType: string, complexity: string, strategy: string): boolean {
+    // A rollout challenger entered its niche through the off-policy gate.
+    const rollout = activeRolloutFor(rolloutNicheKey(taskType, normalizeComplexity(complexity)));
+    if (rollout?.challenger === strategy) return true;
     return (
-      this.getObservationCount(taskType, complexity, strategy) >= MIN_OBSERVATIONS_FOR_OVERRIDE
+      this.getObservationCount(taskType, complexity, strategy) >=
+      banditCalibration().minObservationsForOverride
     );
   }
 
   /**
-   * Seed bandit priors from the strategy_weights table.
-   * Each row becomes a Beta(α, β) where:
-   *   α = success_rate * sample_count + 1
-   *   β = (1 - success_rate) * sample_count + 1
+   * Seed bandit PRIORS from the strategy_weights table and theoretical priors.
    *
-   * This gives the bandit a warm start without requiring fresh samples.
+   * CI7-F04: the old seed used `success_rate` (an operational "some call
+   * succeeded" rate, close to 1) with the raw lifetime sample_count, while the
+   * online update counts success as quality >= successThreshold. Every arm
+   * started near Beta(n+1, 1), arms tied at the 0.99 sampling clamp and the
+   * first candidate won. Now the prior uses the SAME success rule applied to
+   * the measured average quality, with strength min(sample_count,
+   * dbPriorMaxStrength). Rows whose avg_quality is 0 are skipped: the first
+   * insert of an unmeasured run writes 0, which is not a measurement.
+   * Priors live apart from the learned counters, so seeding cannot overwrite
+   * or race with what was learned.
    */
   async seedFromDB(): Promise<void> {
+    const cal = banditCalibration();
     try {
       const rows = await prisma.$queryRaw<
         Array<{
           task_type: string;
           complexity: string;
           strategy: string;
-          success_rate: string;
+          avg_quality: string | number | null;
           sample_count: number;
         }>
       >`
-        SELECT task_type, complexity, strategy, success_rate, sample_count
+        SELECT task_type, complexity, strategy, avg_quality, sample_count
         FROM strategy_weights
         WHERE sample_count >= 5
       `;
 
+      const seeded = new Map<BanditKey, ObservedCounts>();
       for (const row of rows) {
-        const successRate = parseFloat(row.success_rate);
+        const quality = Number(row.avg_quality);
         const n =
           typeof row.sample_count === 'number'
             ? row.sample_count
             : parseInt(String(row.sample_count), 10);
-        const alpha = successRate * n + 1;
-        const beta = (1 - successRate) * n + 1;
-        const k = key(row.task_type, row.complexity, row.strategy);
-        // Only update if we don't have fresher in-memory data
-        if (!this.params.has(k)) {
-          this.params.set(k, { alpha, beta });
-        }
+        if (!Number.isFinite(quality) || quality <= 0 || !Number.isFinite(n) || n <= 0) continue;
+        const strength = Math.min(n, cal.dbPriorMaxStrength);
+        const f = successFractionOf(quality);
+        seeded.set(key(row.task_type, row.complexity, row.strategy), {
+          alpha: f * strength,
+          beta: (1 - f) * strength,
+        });
       }
 
-      // Also seed informed priors for new strategies based on theoretical performance
-      // This prevents cold-start bias toward 'single' when new collective strategies are available
+      // Theoretical priors for strategies with no DB history.
       const theoreticalPriors: Array<{
         strategy: string;
         successRate: number;
@@ -445,27 +653,43 @@ class StrategyBandit {
           taskTypes: ['code-generation', 'refactoring', 'testing', 'debugging'],
         },
       ];
-      const PRIOR_STRENGTH = 3; // Equivalent to 3 observations — enough to be considered, not enough to dominate
+      // D-4: priors are seeded in the CANONICAL (engine) vocabulary — see
+      // normalizeComplexity().
+      const strength = cal.theoreticalPriorStrength;
       for (const prior of theoreticalPriors) {
         for (const taskType of prior.taskTypes) {
-          for (const complexity of ['low', 'medium', 'high']) {
+          for (const complexity of ['simple', 'moderate', 'complex'] as const) {
             const k = key(taskType, complexity, prior.strategy);
-            if (!this.params.has(k)) {
-              this.params.set(k, {
-                alpha: prior.successRate * PRIOR_STRENGTH + 1,
-                beta: (1 - prior.successRate) * PRIOR_STRENGTH + 1,
+            if (!seeded.has(k)) {
+              seeded.set(k, {
+                alpha: prior.successRate * strength,
+                beta: (1 - prior.successRate) * strength,
               });
             }
           }
         }
       }
 
+      this.priors.clear();
+      for (const [k, v] of seeded) this.priors.set(k, v);
+
       log.info(
         { seeded: rows.length, theoreticalPriors: theoreticalPriors.length },
-        'Bandit seeded from strategy_weights DB + theoretical priors'
+        'Bandit priors seeded from strategy_weights DB + theoretical priors'
       );
     } catch (err) {
       log.warn({ error: String(err) }, 'Bandit DB seed failed; using uninformative priors');
+    }
+  }
+
+  private startRefreshTimer(): void {
+    if (this.refreshTimer || this.store.kind !== 'redis') return;
+    if (typeof setInterval === 'undefined') return;
+    this.refreshTimer = setInterval(() => {
+      void this.refresh();
+    }, banditCalibration().refreshIntervalMs);
+    if (this.refreshTimer && typeof this.refreshTimer === 'object' && 'unref' in this.refreshTimer) {
+      (this.refreshTimer as NodeJS.Timeout).unref();
     }
   }
 
@@ -480,7 +704,7 @@ class StrategyBandit {
   }
 
   private flushToMetrics(): void {
-    for (const [k, p] of this.params) {
+    for (const { niche: k, ...p } of this.getAllParams()) {
       const [taskType, complexity, strategy] = k.split('|');
       if (!taskType || !complexity || !strategy) continue;
       learningBanditsAlpha.set({ task_type: taskType, complexity, strategy }, p.alpha);
@@ -488,143 +712,81 @@ class StrategyBandit {
     }
   }
 
-  // ─── Success-Story Auto-Rollback (OI-03) ──────────────────────────────────
+  // ─── Success-story rollback, per niche (R2-09; strategy-bandit-rollback.ts) ──
 
   /**
-   * Record an execution for reward rate tracking.
-   * Called after every orchestration execution.
+   * Count an execution. It no longer drives the rollback: the old global
+   * quality/latency ratio rolled back on traffic-mix changes (CI7-F08). The
+   * rollback now watches each niche's admitted reward inside update().
    */
-  recordExecution(qualityScore: number, durationMs: number): void {
-    this.recentExecutions.push({
-      qualityScore,
-      durationMs,
-      timestamp: Date.now(),
-    });
-
-    // Prune old executions outside the reward window
-    const cutoff = Date.now() - ROLLBACK_CONFIG.rewardWindowMs;
-    this.recentExecutions = this.recentExecutions.filter((e) => e.timestamp > cutoff);
-
-    // Check for degradation after recording
-    this.checkForDegradation();
+  recordExecution(_qualityScore: number, _durationMs: number): void {
+    this.recentExecutionCount += 1;
   }
 
-  /**
-   * Take a snapshot of current bandit state with reward rate.
-   * Called periodically (default: every 6 hours).
-   */
-  takeSnapshot(): SuccessStorySnapshot | null {
-    const rewardRate = this.calculateCurrentRewardRate();
-    if (rewardRate === null) return null; // Not enough data
-
-    const snapshot: SuccessStorySnapshot = {
-      snapshotId: `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: Date.now(),
-      params: new Map(
-        [...this.params.entries()].map(([k, v]) => [k, { alpha: v.alpha, beta: v.beta }])
-      ),
-      rewardRate,
-    };
-
-    this.snapshots.push(snapshot);
-
-    // Prune old snapshots beyond max
-    if (this.snapshots.length > ROLLBACK_CONFIG.maxSnapshots) {
-      this.snapshots = this.snapshots.slice(-ROLLBACK_CONFIG.maxSnapshots);
-    }
-
-    log.info(
-      {
-        snapshotId: snapshot.snapshotId,
-        rewardRate: rewardRate.toFixed(4),
-        paramsCount: this.params.size,
-        totalSnapshots: this.snapshots.length,
-      },
-      'Success-Story snapshot taken'
-    );
-
+  /** Snapshot every niche with enough reward samples, and persist it. */
+  takeSnapshot(): BanditSnapshot | null {
+    const snapshot = this.rollback.takeSnapshot(this.observed);
+    if (!snapshot) return null;
+    const write: Promise<unknown> = this.persistSnapshot(snapshot)
+      .catch((err) => log.warn({ error: String(err) }, 'Bandit snapshot not persisted'))
+      .finally(() => this.pending.delete(write));
+    this.pending.add(write);
+    log.info({ snapshotId: snapshot.snapshotId, niches: Object.keys(snapshot.niches).length }, 'Bandit snapshot taken');
     return snapshot;
   }
 
-  /**
-   * Check if current reward rate has degraded below the best historical
-   * snapshot. If so, rollback to the best snapshot.
-   */
-  private checkForDegradation(): void {
-    if (this.snapshots.length < 2) return;
-    if (this.recentExecutions.length < ROLLBACK_CONFIG.minExecutionsForCheck) return;
+  /** Add snapshots (from persistence) to the rollback baseline. */
+  loadSnapshots(snapshots: readonly BanditSnapshot[]): void {
+    this.rollback.load(snapshots);
+  }
 
-    // Don't rollback more than once per snapshot interval
-    if (Date.now() - this.lastRollbackAt < ROLLBACK_CONFIG.snapshotIntervalMs) return;
-
-    const currentRewardRate = this.calculateCurrentRewardRate();
-    if (currentRewardRate === null) return;
-
-    // Find the best historical snapshot
-    const bestSnapshot = this.snapshots.reduce((best, snap) =>
-      snap.rewardRate > best.rewardRate ? snap : best
-    );
-
-    const ratio = currentRewardRate / bestSnapshot.rewardRate;
-
-    if (ratio < ROLLBACK_CONFIG.degradationThreshold) {
-      log.error(
-        {
-          currentRewardRate: currentRewardRate.toFixed(4),
-          bestRewardRate: bestSnapshot.rewardRate.toFixed(4),
-          ratio: ratio.toFixed(3),
-          threshold: ROLLBACK_CONFIG.degradationThreshold,
-          rollingBackTo: bestSnapshot.snapshotId,
-        },
-        'SUCCESS-STORY ROLLBACK — reward rate degraded, restoring best snapshot'
+  /** Reload the newest persisted snapshots. Never throws. */
+  async loadPersistedSnapshots(): Promise<void> {
+    try {
+      const rows = await prisma.$queryRaw<Array<{ snapshot_id: string; taken_at: Date; niches: unknown }>>`
+        SELECT snapshot_id, taken_at, niches FROM strategy_bandit_snapshots
+        ORDER BY taken_at DESC LIMIT ${ROLLBACK_CONFIG.maxSnapshots}
+      `;
+      this.loadSnapshots(
+        rows.map((r) => ({
+          snapshotId: r.snapshot_id,
+          timestamp: new Date(r.taken_at).getTime(),
+          niches: narrowAs<BanditSnapshot['niches']>(r.niches ?? {}),
+        }))
       );
-
-      this.rollbackToSnapshot(bestSnapshot);
-      this.lastRollbackAt = Date.now();
-      banditRollbacksTotal.inc();
+    } catch (err) {
+      log.warn({ error: String(err) }, 'Bandit snapshots not loaded; the rollback starts without a baseline');
     }
   }
 
-  /**
-   * Restore bandit state from a snapshot.
-   */
-  private rollbackToSnapshot(snapshot: SuccessStorySnapshot): void {
-    this.params.clear();
-    for (const [k, v] of snapshot.params) {
-      this.params.set(k, { alpha: v.alpha, beta: v.beta });
-    }
+  private maybeRollBack(niche: BanditKey): void {
+    const decision = this.rollback.check(niche);
+    if (decision) this.rollBackNiche(decision);
+  }
 
-    log.warn(
+  /** Restore one niche's learned counts from its best snapshot. */
+  private rollBackNiche(decision: RollbackDecision): void {
+    if (decision.restore) this.observed.set(decision.niche, { ...decision.restore });
+    else this.observed.delete(decision.niche);
+    const restore = new Map<BanditKey, ObservedCounts>(this.observed);
+    const write: Promise<unknown> = this.store
+      .replaceAll(restore)
+      .catch((err) => log.warn({ error: String(err) }, 'Bandit rollback did not reach the store'))
+      .finally(() => this.pending.delete(write));
+    this.pending.add(write);
+    banditRollbacksTotal.inc();
+    log.error(
       {
-        snapshotId: snapshot.snapshotId,
-        snapshotAge: Date.now() - snapshot.timestamp,
-        paramsRestored: snapshot.params.size,
+        niche: decision.niche,
+        snapshotId: decision.snapshotId,
+        currentMean: decision.current.mean,
+        baselineMean: decision.baseline.mean,
+        upperBound: decision.upperBound,
       },
-      'Bandit state rolled back to snapshot'
+      'Bandit niche rolled back: its reward is significantly below its best snapshot'
     );
   }
 
-  /**
-   * Calculate current reward rate = avg_quality / avg_latency_seconds.
-   * Returns null if not enough data.
-   */
-  private calculateCurrentRewardRate(): number | null {
-    if (this.recentExecutions.length < 10) return null;
-
-    const avgQuality =
-      this.recentExecutions.reduce((s, e) => s + e.qualityScore, 0) / this.recentExecutions.length;
-    const avgLatencySec =
-      this.recentExecutions.reduce((s, e) => s + e.durationMs, 0) /
-      this.recentExecutions.length /
-      1000;
-
-    if (avgLatencySec === 0) return null;
-    return avgQuality / avgLatencySec;
-  }
-
-  /**
-   * Get current Success-Story state for monitoring/admin.
-   */
   getSuccessStoryState(): {
     currentRewardRate: number | null;
     snapshotCount: number;
@@ -632,16 +794,13 @@ class StrategyBandit {
     recentExecutionCount: number;
     lastRollbackAt: number;
   } {
-    const currentRewardRate = this.calculateCurrentRewardRate();
-    const bestRewardRate =
-      this.snapshots.length > 0 ? Math.max(...this.snapshots.map((s) => s.rewardRate)) : 0;
-
+    const state = this.rollback.state();
     return {
-      currentRewardRate,
-      snapshotCount: this.snapshots.length,
-      bestRewardRate,
-      recentExecutionCount: this.recentExecutions.length,
-      lastRollbackAt: this.lastRollbackAt,
+      currentRewardRate: null,
+      snapshotCount: state.snapshotCount,
+      bestRewardRate: 0,
+      recentExecutionCount: this.recentExecutionCount,
+      lastRollbackAt: state.lastRollbackAt,
     };
   }
 
@@ -660,6 +819,10 @@ class StrategyBandit {
   }
 
   dispose(): void {
+    if (this.refreshTimer) {
+      clearInterval(this.refreshTimer);
+      this.refreshTimer = null;
+    }
     if (this.flushTimer) {
       clearInterval(this.flushTimer);
       this.flushTimer = null;
@@ -674,12 +837,15 @@ class StrategyBandit {
    * C3 P0.2: Random strategy selection (ablation baseline).
    * Used when bandit is ablated to isolate its contribution.
    */
-  selectStrategyRandom(
-    candidateStrategies: string[]
-  ): { strategy: string; sampledScore: number } | null {
+  selectStrategyRandom(candidateStrategies: string[]): BanditSelection | null {
     if (candidateStrategies.length === 0) return null;
     const idx = Math.floor(Math.random() * candidateStrategies.length);
-    return { strategy: candidateStrategies[idx], sampledScore: 0 };
+    const candidates = uniformDistribution(candidateStrategies);
+    return {
+      strategy: candidateStrategies[idx],
+      sampledScore: 0,
+      propensity: { loggingPolicy: 'uniform', propensity: candidates[candidateStrategies[idx]], candidates, samples: 0 },
+    };
   }
 
   /**
@@ -698,8 +864,7 @@ class StrategyBandit {
     let bestStrategy = candidateStrategies[0];
     let bestRate = -1;
     for (const strategy of candidateStrategies) {
-      const k = key(taskType, complexity, strategy);
-      const p = this.params.get(k) ?? { alpha: 1, beta: 1 };
+      const p = this.posterior(key(taskType, complexity, strategy));
       const rate = p.alpha / (p.alpha + p.beta);
       if (rate > bestRate) {
         bestRate = rate;
@@ -708,6 +873,14 @@ class StrategyBandit {
     }
     return { strategy: bestStrategy, sampledScore: bestRate };
   }
+}
+
+async function persistSnapshotRow(snapshot: BanditSnapshot): Promise<void> {
+  await prisma.$executeRaw`
+    INSERT INTO strategy_bandit_snapshots (snapshot_id, taken_at, niches)
+    VALUES (${snapshot.snapshotId}, ${new Date(snapshot.timestamp)}, ${JSON.stringify(snapshot.niches)}::jsonb)
+    ON CONFLICT (snapshot_id) DO NOTHING
+  `;
 }
 
 // Singleton

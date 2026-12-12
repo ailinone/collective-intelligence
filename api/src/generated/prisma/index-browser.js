@@ -351,6 +351,10 @@ exports.Prisma.CollectiveRunScalarFieldEnum = {
   requestId: 'requestId',
   strategy: 'strategy',
   config: 'config',
+  status: 'status',
+  startedAt: 'startedAt',
+  completedAt: 'completedAt',
+  cancelRequestedAt: 'cancelRequestedAt',
   rounds: 'rounds',
   stopReason: 'stopReason',
   convergenceScore: 'convergenceScore',
@@ -365,6 +369,28 @@ exports.Prisma.CollectiveRunScalarFieldEnum = {
   createdAt: 'createdAt'
 };
 
+exports.Prisma.CollectiveRunTaskScalarFieldEnum = {
+  id: 'id',
+  runId: 'runId',
+  organizationId: 'organizationId',
+  branchKey: 'branchKey',
+  seq: 'seq',
+  type: 'type',
+  status: 'status',
+  attempt: 'attempt',
+  dependsOn: 'dependsOn',
+  modelId: 'modelId',
+  inputRef: 'inputRef',
+  outputRef: 'outputRef',
+  errorClass: 'errorClass',
+  costUsd: 'costUsd',
+  latencyMs: 'latencyMs',
+  totalTokens: 'totalTokens',
+  startedAt: 'startedAt',
+  completedAt: 'completedAt',
+  createdAt: 'createdAt'
+};
+
 exports.Prisma.CollectiveSignalScalarFieldEnum = {
   id: 'id',
   runId: 'runId',
@@ -373,6 +399,8 @@ exports.Prisma.CollectiveSignalScalarFieldEnum = {
   modelId: 'modelId',
   providerId: 'providerId',
   role: 'role',
+  participantIndex: 'participantIndex',
+  parents: 'parents',
   decisionType: 'decisionType',
   decisionValue: 'decisionValue',
   decisionConfidence: 'decisionConfidence',
@@ -399,6 +427,17 @@ exports.Prisma.LearningDataScalarFieldEnum = {
   topPatterns: 'topPatterns',
   createdAt: 'createdAt',
   updatedAt: 'updatedAt'
+};
+
+exports.Prisma.TriageCalibrationSampleScalarFieldEnum = {
+  id: 'id',
+  confidence: 'confidence',
+  outcomeSuccess: 'outcomeSuccess',
+  outcomeQuality: 'outcomeQuality',
+  taskType: 'taskType',
+  complexity: 'complexity',
+  triageStrategy: 'triageStrategy',
+  capturedAt: 'capturedAt'
 };
 
 exports.Prisma.ShardConfigScalarFieldEnum = {
@@ -1245,6 +1284,14 @@ exports.Prisma.ExecutionOutcomeScalarFieldEnum = {
   createdAt: 'createdAt'
 };
 
+exports.Prisma.CogsCalibrationScalarFieldEnum = {
+  strategy: 'strategy',
+  complexity: 'complexity',
+  p95CostUsd: 'p95CostUsd',
+  sampleCount: 'sampleCount',
+  calibratedAt: 'calibratedAt'
+};
+
 exports.Prisma.ShadowEvaluationScalarFieldEnum = {
   id: 'id',
   decisionTraceId: 'decisionTraceId',
@@ -1430,7 +1477,43 @@ exports.Prisma.CreditTransactionScalarFieldEnum = {
   balanceAfterUsd: 'balanceAfterUsd',
   requestId: 'requestId',
   description: 'description',
-  createdAt: 'createdAt'
+  createdAt: 'createdAt',
+  idempotencyKey: 'idempotencyKey'
+};
+
+exports.Prisma.WalletHoldScalarFieldEnum = {
+  id: 'id',
+  organizationId: 'organizationId',
+  amountUsd: 'amountUsd',
+  status: 'status',
+  createdAt: 'createdAt',
+  expiresAt: 'expiresAt',
+  settledAt: 'settledAt'
+};
+
+exports.Prisma.WalletFailedDebitScalarFieldEnum = {
+  id: 'id',
+  organizationId: 'organizationId',
+  idempotencyKey: 'idempotencyKey',
+  amountUsd: 'amountUsd',
+  requestId: 'requestId',
+  error: 'error',
+  status: 'status',
+  attempts: 'attempts',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.WalletGrantScalarFieldEnum = {
+  id: 'id',
+  organizationId: 'organizationId',
+  source: 'source',
+  grantedUsd: 'grantedUsd',
+  remainingUsd: 'remainingUsd',
+  status: 'status',
+  expiresAt: 'expiresAt',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
 };
 
 exports.Prisma.AnonymousChatLogScalarFieldEnum = {
@@ -1464,6 +1547,61 @@ exports.Prisma.ProviderOperabilitySnapshotScalarFieldEnum = {
   isNative: 'isNative',
   observedAt: 'observedAt',
   expiresAt: 'expiresAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.DecisionRecordScalarFieldEnum = {
+  id: 'id',
+  organizationId: 'organizationId',
+  userId: 'userId',
+  title: 'title',
+  body: 'body',
+  kind: 'kind',
+  status: 'status',
+  evidenceLevel: 'evidenceLevel',
+  rationale: 'rationale',
+  context: 'context',
+  metadata: 'metadata',
+  supersedesId: 'supersedesId',
+  decidedAt: 'decidedAt',
+  decidedBy: 'decidedBy',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.AgentScalarFieldEnum = {
+  id: 'id',
+  organizationId: 'organizationId',
+  userId: 'userId',
+  name: 'name',
+  description: 'description',
+  model: 'model',
+  instructions: 'instructions',
+  tools: 'tools',
+  strategy: 'strategy',
+  metadata: 'metadata',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
+exports.Prisma.AgentRunScalarFieldEnum = {
+  id: 'id',
+  agentId: 'agentId',
+  organizationId: 'organizationId',
+  userId: 'userId',
+  status: 'status',
+  input: 'input',
+  output: 'output',
+  error: 'error',
+  usage: 'usage',
+  steps: 'steps',
+  requestId: 'requestId',
+  model: 'model',
+  startedAt: 'startedAt',
+  completedAt: 'completedAt',
+  failedAt: 'failedAt',
+  cancelledAt: 'cancelledAt',
+  createdAt: 'createdAt',
   updatedAt: 'updatedAt'
 };
 
@@ -1513,8 +1651,10 @@ exports.Prisma.ModelName = {
   ModelHealth: 'ModelHealth',
   RequestLog: 'RequestLog',
   CollectiveRun: 'CollectiveRun',
+  CollectiveRunTask: 'CollectiveRunTask',
   CollectiveSignal: 'CollectiveSignal',
   LearningData: 'LearningData',
+  TriageCalibrationSample: 'TriageCalibrationSample',
   ShardConfig: 'ShardConfig',
   UsageQuota: 'UsageQuota',
   CodebaseProject: 'CodebaseProject',
@@ -1569,6 +1709,7 @@ exports.Prisma.ModelName = {
   KnowledgeEdge: 'KnowledgeEdge',
   WorkflowExecution: 'WorkflowExecution',
   ExecutionOutcome: 'ExecutionOutcome',
+  CogsCalibration: 'CogsCalibration',
   ShadowEvaluation: 'ShadowEvaluation',
   StrategyPerformanceSnapshot: 'StrategyPerformanceSnapshot',
   DriftEvent: 'DriftEvent',
@@ -1582,8 +1723,14 @@ exports.Prisma.ModelName = {
   FeedbackExtractionLog: 'FeedbackExtractionLog',
   OrganizationBalance: 'OrganizationBalance',
   CreditTransaction: 'CreditTransaction',
+  WalletHold: 'WalletHold',
+  WalletFailedDebit: 'WalletFailedDebit',
+  WalletGrant: 'WalletGrant',
   AnonymousChatLog: 'AnonymousChatLog',
-  ProviderOperabilitySnapshot: 'ProviderOperabilitySnapshot'
+  ProviderOperabilitySnapshot: 'ProviderOperabilitySnapshot',
+  DecisionRecord: 'DecisionRecord',
+  Agent: 'Agent',
+  AgentRun: 'AgentRun'
 };
 
 /**

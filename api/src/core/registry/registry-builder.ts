@@ -108,7 +108,7 @@ function hasCapability(caps: readonly string[], ...needles: readonly string[]): 
 }
 
 /**
- * Route-flag derivation, ontology-driven (LOTE AO, 2026-09-05).
+ * Route-flag derivation, ontology-driven (2026-09-05).
  *
  * Before: each `supports*` boolean was derived from a hand-written list of
  * substring needles that had drifted from the capability vocabulary — a

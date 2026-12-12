@@ -23,11 +23,13 @@
  *        debit mirror). Same shared-secret auth as top-up; org comes from the
  *        query string. Read-only, so the same secret is sufficient.
  *
- *   POST /v1/internal/wallet/grant — credit a promotional grant with expiry
- *        (allocation bucket: debits spend the promotional portion first; the
- *        sweeper reclaims the unspent remainder at expiry). Called by the billing
- *        campaign engine. Same shared-secret auth as top-up; idempotent per
- *        grantId (campaign redemption id).
+ *   POST /v1/internal/wallet/grant — credit a grant with expiry (allocation
+ *        bucket: debits spend granted credit first; the sweeper reclaims the
+ *        unspent remainder at expiry). Called by billing: the campaign engine
+ *        (`source` omitted or 'campaign') and the monthly credit included in paid
+ *        subscriptions (`source: 'subscription'`). Same shared-secret auth as
+ *        top-up; idempotent per grantId (campaign redemption id, or the
+ *        subscription window key).
  *
  * Both live under /v1/internal/* (exempted from the global user-auth + rate-limit
  * hooks; secured here at the route level).
@@ -47,7 +49,7 @@
 import { timingSafeEqual } from 'crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { FastifyInstance } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { logger } from '@/utils/logger';
 import {
   requireServiceAuth,
@@ -202,14 +204,18 @@ export async function internalWalletRoutes(server: FastifyInstance): Promise<voi
   );
 
   /**
-   * POST /v1/internal/wallet/grant — credit a promotional grant with expiry
-   * (billing campaign engine → ci). Same shared-secret auth as top-up: a
-   * SYSTEM operation, org comes from the body. Idempotent per `grantId` (the
-   * campaign redemption id): a retried call credits once and returns the
-   * current balance with `applied: false`. The credit lands in the wallet as
-   * spendable balance with an allocation bucket — debits consume the
-   * promotional portion first (soonest expiry first) and the expiry sweeper
-   * reclaims whatever is unspent at `expiresAtMs`.
+   * POST /v1/internal/wallet/grant — credit a grant with expiry (billing → ci).
+   * Same shared-secret auth as top-up: a SYSTEM operation, org comes from the
+   * body. Idempotent per `grantId`: a retried call credits once and returns the
+   * current balance with `applied: false` (billing relies on this to retry a
+   * timed-out call). The credit lands in the wallet as spendable balance with an
+   * allocation bucket — debits consume granted credit first (soonest expiry
+   * first) and the expiry sweeper reclaims whatever is unspent at `expiresAtMs`.
+   *
+   * `source` (optional) is recorded on the grant: 'campaign' (default — the
+   * campaign engine sends none) or 'subscription' (a paid subscription's monthly
+   * included credit; its grantId must be in the `subscription:` namespace, so it
+   * can never collide with a campaign redemption).
    */
   server.post(
     '/v1/internal/wallet/grant',
@@ -220,6 +226,7 @@ export async function internalWalletRoutes(server: FastifyInstance): Promise<voi
         amountUsd?: unknown;
         grantId?: unknown;
         expiresAtMs?: unknown;
+        source?: unknown;
       };
       const organizationId = typeof body.organizationId === 'string' ? body.organizationId : '';
       const amountUsd = typeof body.amountUsd === 'number' ? body.amountUsd : Number(body.amountUsd);
@@ -251,12 +258,39 @@ export async function internalWalletRoutes(server: FastifyInstance): Promise<voi
           message: 'expiresAtMs must be a future epoch-milliseconds timestamp',
         });
       }
+      const source = body.source === undefined ? 'campaign' : body.source;
+      if (source !== 'campaign' && source !== 'subscription') {
+        return reply.code(400).send({
+          error: 'bad_request',
+          message: "source must be 'campaign' or 'subscription'",
+        });
+      }
+      if (source === 'subscription' && !grantId.startsWith('subscription:')) {
+        return reply.code(400).send({
+          error: 'bad_request',
+          message: "a subscription grantId must start with 'subscription:'",
+        });
+      }
 
       try {
-        const res = await walletInstance().grant(organizationId, grantId, amountUsd, expiresAtMs);
+        const res = await walletInstance().grant(
+          organizationId,
+          grantId,
+          amountUsd,
+          expiresAtMs,
+          source
+        );
         log.info(
-          { organizationId, grantId, amountUsd, expiresAtMs, applied: res.applied, balanceUsd: res.balanceUsd },
-          'wallet promotional grant applied'
+          {
+            organizationId,
+            grantId,
+            source,
+            amountUsd,
+            expiresAtMs,
+            applied: res.applied,
+            balanceUsd: res.balanceUsd,
+          },
+          'wallet grant applied'
         );
         return reply.send({
           organizationId,

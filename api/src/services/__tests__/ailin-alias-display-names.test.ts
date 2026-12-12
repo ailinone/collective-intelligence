@@ -23,7 +23,7 @@ import { join } from 'node:path';
 const SOURCE = readFileSync(join(__dirname, '..', 'ailin-virtual-model-service.ts'), 'utf8');
 
 const EXPECTED: Array<[string, string]> = [
-  ['ailin-auto', 'Ailin¹ Auto'],
+  ['ailin-auto', 'Ailin¹'],
   ['ailin-best', 'Ailin¹ High'],
   ['ailin-fast', 'Ailin¹ Fast'],
   ['ailin-economy', 'Ailin¹ Budget'],

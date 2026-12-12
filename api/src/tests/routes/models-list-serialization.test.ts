@@ -252,13 +252,38 @@ describe('buildStrategyTierCompositeEntry(ies) — <strategy>:<tier> composite r
     expect(ids).toContain('consensus:large');
   });
 
-  it('excludes shadow-wired (non-executionReady) strategies entirely, e.g. debate/war-room', () => {
-    expect(STRATEGY_POLICY.debate.executionReady).toBe(false);
-    expect(STRATEGY_POLICY['war-room'].executionReady).toBe(false);
+  // SOTA wave 3 (2026-10-22): debate/war-room are executionReady now — the
+  // listing hides them while their per-family RUNTIME flags are explicitly
+  // off (same posture as buildStrategyCatalog; since the Fase 1 flips the
+  // flags default ON, so the opt-out is an explicit '=false' env).
+  it('excludes runtime-gated strategies while their flags are explicitly off, e.g. debate/war-room', () => {
+    expect(STRATEGY_POLICY.debate.executionReady).toBe(true);
+    expect(STRATEGY_POLICY['war-room'].executionReady).toBe(true);
 
-    const ids = buildStrategyTierCompositeEntries().map((entry) => entry.model.id);
+    const offEnv: Record<string, string | undefined> = {
+      COLLECTIVE_STRATEGY_DEBATE_ENABLED: 'false',
+      COLLECTIVE_STRATEGY_WAR_ROOM_ENABLED: 'false',
+    };
+    const ids = buildStrategyTierCompositeEntries(offEnv).map((entry) => entry.model.id);
     expect(ids.some((id) => id.startsWith('debate:'))).toBe(false);
     expect(ids.some((id) => id.startsWith('war-room:'))).toBe(false);
+
+    // Default env (flags unset = default ON): the composites are listed.
+    const defaultIds = buildStrategyTierCompositeEntries().map((entry) => entry.model.id);
+    expect(defaultIds.some((id) => id.startsWith('debate:'))).toBe(true);
+    expect(defaultIds.some((id) => id.startsWith('war-room:'))).toBe(true);
+  });
+
+  it('lists the gated composites once every runtime flag is ON', () => {
+    const env: Record<string, string | undefined> = {
+      COLLECTIVE_STRATEGY_DEBATE_ENABLED: 'true',
+      COLLECTIVE_STRATEGY_WAR_ROOM_ENABLED: 'true',
+    };
+    const ids = buildStrategyTierCompositeEntries(env).map((entry) => entry.model.id);
+    expect(ids.some((id) => id.startsWith('debate:'))).toBe(true);
+    expect(ids.some((id) => id.startsWith('war-room:'))).toBe(true);
+    // And the format invariant holds for the new rows too.
+    for (const id of ids) expect(id).toMatch(/^[a-z-]+:[a-z]+$/);
   });
 
   it('serializes to the same row shape chat consumes for ailin-* aliases: provider="ailin-virtual" and "chat" in capabilities', () => {

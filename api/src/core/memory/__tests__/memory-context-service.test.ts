@@ -30,6 +30,9 @@ vi.mock('@/core/memory/semantic-memory-store', () => ({
   }),
 }));
 
+// S0-09: memory is per user and requires a UUID owner.
+const USER = '22222222-2222-4222-8222-222222222222';
+
 function req(content: string): ChatRequest {
   // Padded past TRIVIAL_MESSAGE_MAX_CHARS (64) so the fixture opts INTO the
   // full memory path — buildContext now short-circuits trivially-short
@@ -51,7 +54,7 @@ describe('MemoryContextService.buildContext — searched flag', () => {
       },
     ]);
     const service = new MemoryContextService();
-    const ctx = await service.buildContext(req('what is the plan for launch'), 'org1', 'user1');
+    const ctx = await service.buildContext(req('what is the plan for launch'), 'org1', USER);
 
     expect(searchMock).toHaveBeenCalled();
     expect(ctx.searched).toBe(true);
@@ -61,7 +64,7 @@ describe('MemoryContextService.buildContext — searched flag', () => {
   it('searched=true and hasContext=false on a MISS (search ran, found nothing)', async () => {
     searchMock.mockResolvedValue([]);
     const service = new MemoryContextService();
-    const ctx = await service.buildContext(req('what is the plan for launch'), 'org1', 'user1');
+    const ctx = await service.buildContext(req('what is the plan for launch'), 'org1', USER);
 
     expect(searchMock).toHaveBeenCalled();
     expect(ctx.searched).toBe(true);
@@ -73,7 +76,7 @@ describe('MemoryContextService.buildContext — searched flag', () => {
     const ctx = await service.buildContext(
       { messages: [{ role: 'user', content: 'oi' }] } as ChatRequest,
       'org1',
-      'user1'
+      USER
     );
 
     expect(searchMock).not.toHaveBeenCalled();
@@ -86,7 +89,7 @@ describe('MemoryContextService.buildContext — searched flag', () => {
     const ctx = await service.buildContext(
       { messages: [{ role: 'system', content: 'sys only' }] } as ChatRequest,
       'org1',
-      'user1'
+      USER
     );
 
     expect(searchMock).not.toHaveBeenCalled();
@@ -102,7 +105,7 @@ describe('MemoryContextService.buildContext — searched flag', () => {
     // search loop entirely (e.g. getSemanticMemoryStore() itself throwing).
     searchMock.mockRejectedValue(new Error('pgvector unreachable'));
     const service = new MemoryContextService();
-    const ctx = await service.buildContext(req('anything'), 'org1', 'user1');
+    const ctx = await service.buildContext(req('anything'), 'org1', USER);
     expect(ctx.hasContext).toBe(false);
     expect(ctx.searched).toBe(true);
   });
@@ -120,8 +123,67 @@ describe('MemoryContextService.buildContext — searched flag', () => {
       '@/core/memory/memory-context-service'
     );
     const service = new FreshService();
-    const ctx = await service.buildContext(req('anything'), 'org1', 'user1');
+    const ctx = await service.buildContext(req('anything'), 'org1', USER);
     expect(ctx.searched).toBe(false);
     expect(ctx.hasContext).toBe(false);
+  });
+});
+
+describe('MemoryContextService — S0-09 user scope', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.doUnmock('@/core/memory/semantic-memory-store');
+    searchMock.mockReset();
+  });
+
+  it('returns an empty context (no search) when the user id is missing or not a UUID', async () => {
+    vi.doMock('@/core/memory/semantic-memory-store', () => ({
+      getSemanticMemoryStore: () => ({ search: searchMock }),
+    }));
+    const { MemoryContextService: FreshService } = await import(
+      '@/core/memory/memory-context-service'
+    );
+    const service = new FreshService();
+    for (const userId of [undefined, 'user1', 'not-a-uuid']) {
+      const ctx = await service.buildContext(req('what did I ask before'), 'org1', userId);
+      expect(ctx.hasContext).toBe(false);
+    }
+    expect(searchMock).not.toHaveBeenCalled();
+  });
+
+  it('passes the user id to every search', async () => {
+    vi.doMock('@/core/memory/semantic-memory-store', () => ({
+      getSemanticMemoryStore: () => ({ search: searchMock }),
+    }));
+    searchMock.mockResolvedValue([]);
+    const { MemoryContextService: FreshService } = await import(
+      '@/core/memory/memory-context-service'
+    );
+    await new FreshService().buildContext(req('what did I ask before'), 'org1', USER);
+    expect(searchMock).toHaveBeenCalled();
+    for (const call of searchMock.mock.calls) {
+      expect(call[0].userId).toBe(USER);
+    }
+  });
+
+  it('storeOutcome never persists a memory without a UUID owner', async () => {
+    const storeMock = vi.fn();
+    vi.doMock('@/core/memory/semantic-memory-store', () => ({
+      getSemanticMemoryStore: () => ({ store: storeMock }),
+    }));
+    const { MemoryContextService: FreshService } = await import(
+      '@/core/memory/memory-context-service'
+    );
+    const service = new FreshService();
+    await service.storeOutcome({ organizationId: 'org1', content: 'x', type: 'procedural' });
+    await service.storeOutcome({
+      organizationId: 'org1',
+      userId: 'svc-account',
+      content: 'x',
+      type: 'procedural',
+    });
+    expect(storeMock).not.toHaveBeenCalled();
+    await service.storeOutcome({ organizationId: 'org1', userId: USER, content: 'x', type: 'procedural' });
+    expect(storeMock).toHaveBeenCalledTimes(1);
   });
 });

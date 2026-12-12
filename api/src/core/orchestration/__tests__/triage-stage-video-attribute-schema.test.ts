@@ -8,15 +8,14 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * triage-stage-video-attribute-schema.test.ts — LOTE AS finding #3
- * (2026-09-06)
+ * triage-stage-video-attribute-schema.test.ts (2026-09-06)
  *
  * `TriageStageSchema` gained four additive, optional video-generation
  * attribute fields (duration/resolution/aspect_ratio/audio_requested). This
  * asserts they parse correctly, are additive (a stage that omits them still
  * parses to `undefined`, not a default), and that the top-level `.strict()`
  * `TriageResponseSchema` is untouched by this change — an unrelated unknown
- * top-level key must still fail loudly (T-Strict, Lote 3).
+ * top-level key must still fail loudly (T-Strict).
  */
 import { describe, it, expect } from 'vitest';
 import { TriageStageSchema, TriageResponseSchema } from '@/core/orchestration/triage-schema';

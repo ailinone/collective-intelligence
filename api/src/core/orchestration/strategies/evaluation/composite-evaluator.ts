@@ -142,13 +142,18 @@ export class CompositeEvaluator implements StrategyOutputEvaluator {
     } else {
       // No comparable numeric score from any axis. Composite stays
       // structural-only. NEVER promotes structural to fully_validated.
+      // When the judge never ran because a GATE said so (disabled, budget,
+      // unresolvable model), that policy state propagates — distinct from
+      // `unavailable`, which means the judge was attempted and failed.
       score = undefined;
       selectedScoreSource = 'none';
       verdict = taskResult?.verdict ?? 'uncertain';
       validationStatus =
         this.opts.structural || this.opts.taskSpecific
           ? 'structurally_validated_only'
-          : 'unavailable';
+          : judgeResult?.validationStatus === 'gate_unevaluated'
+            ? 'gate_unevaluated'
+            : 'unavailable';
     }
 
     // Aggregate structural facts from the strongest signal we have.

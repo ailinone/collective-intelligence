@@ -14,6 +14,14 @@ export interface SecretsProvider {
   readonly type: SecretsProviderType;
   readonly priority: number;
   readonly failOpen: boolean;
+  /**
+   * Set by providers that can tell whether `initialize()` actually
+   * authenticated against the backend (the GCP provider continues past a
+   * transient or non-fatal health-check failure without having done so).
+   * Absent for providers with no such notion: a resolved `initialize()` then
+   * counts as success. Read by SecretsManager for the bootstrap status.
+   */
+  readonly authenticated?: boolean;
 
   initialize(): Promise<void>;
   getSecret(key: string): Promise<string>;

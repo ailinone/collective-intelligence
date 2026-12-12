@@ -30,6 +30,7 @@ import {
   pairedTTest,
   pairedCohensD,
   meanDelta,
+  benjaminiHochbergQValues,
   type TaskScore,
 } from './statistical-analysis';
 
@@ -46,6 +47,7 @@ import type {
   EvidenceStrength,
 } from './experiment-types';
 import { DEFAULT_THRESHOLDS } from './experiment-types';
+import { annotateDecisionsWithProfileSignificance } from './go-no-go-profile-significance';
 
 // ─── Public API ────────────────────────────────────────────────────────────
 
@@ -59,13 +61,52 @@ export function generateGoNoGoReport(
   results: ExperimentExecutionResult[],
   thresholds: GoNoGoThresholds = DEFAULT_THRESHOLDS
 ): GoNoGoReport {
+  // Policy-invalid measured rows (persisted policyValidation.valid === false)
+  // measure contamination, not strategy quality — excluded from every
+  // aggregate with explicit accounting in phaseSummary.
+  const frozenPolicyInvalid = results.filter(
+    (r) => r.phase === 'frozen' && r.success && r.qualityScore !== null && r.policyInvalid === true
+  ).length;
+  const confirmationPolicyInvalid = results.filter(
+    (r) =>
+      r.phase === 'confirmation' &&
+      r.success &&
+      r.qualityScore !== null &&
+      r.policyInvalid === true
+  ).length;
+
   const frozenResults = results.filter(
-    (r) => r.phase === 'frozen' && r.success && r.qualityScore !== null
+    (r) =>
+      r.phase === 'frozen' && r.success && r.qualityScore !== null && r.policyInvalid !== true
   );
   const confirmationResults = results.filter(
-    (r) => r.phase === 'confirmation' && r.success && r.qualityScore !== null
+    (r) =>
+      r.phase === 'confirmation' &&
+      r.success &&
+      r.qualityScore !== null &&
+      r.policyInvalid !== true
   );
   const allMeasuredResults = [...frozenResults, ...confirmationResults];
+
+  // Honest denominator (2026-11, A07 Singles `86145643`). The measured
+  // subsets above drop failed rows by construction (a failure has no
+  // quality score to aggregate), so every rate derived from them was 1.0 by
+  // definition: that run finished with 185/240 errors (edge HTTP 429 on both
+  // frontier arms) and this report would have published avg_q 1.000 from the
+  // 24 survivors with success_rate "100%". The error rate is computed here
+  // over EVERY executed frozen/confirmation row, threaded into
+  // evaluateApproach() for the success_rate threshold, and above
+  // `maxErrorRate` (GO_NO_GO_CRITERIA H1) it forces the verdict to
+  // INCONCLUSIVE: infra-dead data is not evidence for or against anything.
+  const executedResults = results.filter(
+    (r) => r.phase === 'frozen' || r.phase === 'confirmation'
+  );
+  const executedErrors = executedResults.filter((r) => !r.success).length;
+  const errorRate = executedResults.length > 0 ? executedErrors / executedResults.length : 0;
+  const maxErrorRate = thresholds.maxErrorRate ?? DEFAULT_THRESHOLDS.maxErrorRate ?? 0.1;
+  const infraDead = executedResults.length > 0 && errorRate > maxErrorRate;
+  const frozenExecuted = results.filter((r) => r.phase === 'frozen');
+  const frozenErrors = frozenExecuted.filter((r) => !r.success).length;
 
   // Phase summary
   const phaseSummary = {
@@ -74,8 +115,17 @@ export function generateGoNoGoReport(
       passed: results.filter((r) => r.phase === 'sanity-check' && r.success).length > 0,
     },
     warmup: { executed: results.filter((r) => r.phase === 'warmup').length },
-    frozen: { executed: frozenResults.length },
-    confirmation: { executed: confirmationResults.length, disputedScenarios: 0 },
+    frozen: {
+      executed: frozenResults.length,
+      policyInvalidExcluded: frozenPolicyInvalid,
+      errors: frozenErrors,
+      errorRate: frozenExecuted.length > 0 ? frozenErrors / frozenExecuted.length : 0,
+    },
+    confirmation: {
+      executed: confirmationResults.length,
+      disputedScenarios: 0,
+      policyInvalidExcluded: confirmationPolicyInvalid,
+    },
   };
 
   // Generate decisions for all approaches × all profiles
@@ -91,7 +141,13 @@ export function generateGoNoGoReport(
   const decisions: GoNoGoDecision[] = [];
   for (const approach of approaches) {
     for (const profile of profiles) {
-      const decision = evaluateApproach(approach, profile, allMeasuredResults, thresholds);
+      const decision = evaluateApproach(
+        approach,
+        profile,
+        allMeasuredResults,
+        executedResults,
+        thresholds
+      );
       decisions.push(decision);
     }
   }
@@ -109,15 +165,27 @@ export function generateGoNoGoReport(
   const tradeoffCurves = buildTradeoffCurves(allMeasuredResults);
 
   // Final verdict
-  const finalVerdict = determineFinalVerdict(decisions, allMeasuredResults, thresholds);
+  const finalVerdict = determineFinalVerdict(decisions, allMeasuredResults, thresholds, {
+    errorRate,
+    maxErrorRate,
+    infraDead,
+    executed: executedResults.length,
+    errors: executedErrors,
+  });
 
   // Mandatory questions
   const mandatoryQuestions = answerMandatoryQuestions(decisions, allMeasuredResults, thresholds);
+
+  // Informational only (GONOGO_SIGNIFICANCE_MODE=shadow, default off). Runs after
+  // every verdict is fixed so nothing it computes can feed back into a decision.
+  annotateDecisionsWithProfileSignificance(decisions, allMeasuredResults, getLabel);
 
   return {
     generatedAt: new Date().toISOString(),
     experimentId,
     totalExecutions: results.length,
+    errorRate,
+    infraDead,
     phaseSummary,
     thresholdsUsed: thresholds,
     decisions,
@@ -136,6 +204,7 @@ function evaluateApproach(
   approach: { label: string; mode: ExecutionMode },
   profile: UsageProfile,
   results: ExperimentExecutionResult[],
+  executedResults: ExperimentExecutionResult[],
   thresholds: GoNoGoThresholds
 ): GoNoGoDecision {
   const approachResults = results.filter((r) => getLabel(r) === approach.label);
@@ -153,7 +222,13 @@ function evaluateApproach(
   const avgQuality = mean(qualities);
   const avgCost = mean(costs);
   const avgLatency = mean(latencies);
-  const successRate = approachResults.filter((r) => r.success).length / approachResults.length;
+  // success_rate over EVERY executed row of this arm (failures included);
+  // `approachResults` is the measured subset, where it is 1.0 by definition.
+  const approachExecuted = executedResults.filter((r) => getLabel(r) === approach.label);
+  const successRate =
+    approachExecuted.length > 0
+      ? approachExecuted.filter((r) => r.success).length / approachExecuted.length
+      : approachResults.filter((r) => r.success).length / approachResults.length;
   const consistencyIndex = computeStabilityIndex(qualities);
   const sampleSize = approachResults.length;
 
@@ -665,8 +740,27 @@ function determineFinalVerdict(
   // sample-size adjusted INCONCLUSIVE upgrade); kept in signature for parity
   // with the caller, prefixed `_` to mark intent.
   _results: ExperimentExecutionResult[],
-  _thresholds: GoNoGoThresholds
+  _thresholds: GoNoGoThresholds,
+  infra: {
+    errorRate: number;
+    maxErrorRate: number;
+    infraDead: boolean;
+    executed: number;
+    errors: number;
+  }
 ): GoNoGoReport['finalVerdict'] {
+  // H1 hard stop: an infra-dead run has no verdict. Checked FIRST so a
+  // survivors-only GO (A07 Singles `86145643`: 24 ok / 240) can never be
+  // published as a decision about strategies.
+  if (infra.infraDead) {
+    return {
+      class: 'INCONCLUSIVE - Experimento infra-dead (taxa de erro acima do teto)',
+      summary: `${infra.errors} of ${infra.executed} executed rows failed (${(infra.errorRate * 100).toFixed(1)}% > ${(infra.maxErrorRate * 100).toFixed(0)}% H1 ceiling): the survivors measure infrastructure, not strategy quality. Fix the failure cause and re-run before reading any arm comparison.`,
+      productionDefault: 'unknown',
+      premiumEscalation: 'unknown',
+      blocked: [],
+    };
+  }
   const generalistDecisions = decisions.filter((d) => d.profile === 'generalist');
   if (generalistDecisions.length === 0) {
     return {
@@ -793,6 +887,17 @@ function answerMandatoryQuestions(
     collectiveTier1Deltas.length >= 2 ? pairedTTest(collectiveTier1Deltas) : null;
   const pairedGain = meanDelta(collectiveDeltas); // mean per-task (collective − single) on shared tasks
 
+  // q2 reads two related paired t-tests (collective vs single, collective-tier1
+  // vs single). Judging each on its raw p-value is a multiple-comparisons
+  // error, so both go through the same Benjamini-Hochberg correction that
+  // strategy-scenario-matrix.ts applies across its (approach x scenario) matrix.
+  const [pairedQValue, pairedTier1QValue] = benjaminiHochbergQValues([
+    pairedTest?.pValue ?? null,
+    pairedTier1Test?.pValue ?? null,
+  ]);
+  const pairedSignificantFdr = (pairedQValue ?? 1) < 0.05;
+  const pairedTier1SignificantFdr = (pairedTier1QValue ?? 1) < 0.05;
+
   // Pooled (confounded) means — kept ONLY for transparency/comparison display.
   const pooledDelta = collectiveQ - singleQ;
   const orchestrationGain = collectiveQ - budgetQ; // positive = orchestration adds value beyond just using budget models
@@ -851,9 +956,9 @@ function answerMandatoryQuestions(
   return {
     q1_bestTier1Baseline: `${bestModel} (avg quality: ${bestQ.toFixed(4)})`,
     q2_collectiveBeatsTier1:
-      pairedTest?.significant && pairedGain > 0
-        ? `Yes — CI real beats Tier 1 on the SAME tasks (paired p=${pairedTest.pValue.toFixed(4)}, ${pairedES?.category} effect, paired Δ=${pairedGain.toFixed(4)} over ${collectiveDeltas.length} shared tasks; pooled Δ=${pooledDelta.toFixed(4)})`
-        : `No significant paired advantage for CI real (paired Δ=${pairedGain.toFixed(4)} over ${collectiveDeltas.length} shared tasks; pooled Δ=${pooledDelta.toFixed(4)}${pooledDelta > 0 && pairedGain <= 0 ? ' — pooled gain is a task-mix artefact' : ''})${pairedTier1Test?.significant && meanDelta(collectiveTier1Deltas) > 0 ? ` | BUT CI Tier 1 forced DOES beat single paired (p=${pairedTier1Test.pValue.toFixed(4)})` : ''}`,
+      pairedSignificantFdr && pairedGain > 0
+        ? `Yes — CI real beats Tier 1 on the SAME tasks (paired p=${pairedTest!.pValue.toFixed(4)}, FDR q=${pairedQValue!.toFixed(4)}, ${pairedES?.category} effect, paired Δ=${pairedGain.toFixed(4)} over ${collectiveDeltas.length} shared tasks; pooled Δ=${pooledDelta.toFixed(4)})`
+        : `No significant (FDR-corrected) paired advantage for CI real (paired Δ=${pairedGain.toFixed(4)} over ${collectiveDeltas.length} shared tasks; pooled Δ=${pooledDelta.toFixed(4)}${pooledDelta > 0 && pairedGain <= 0 ? ' — pooled gain is a task-mix artefact' : ''})${pairedTier1SignificantFdr && meanDelta(collectiveTier1Deltas) > 0 ? ` | BUT CI Tier 1 forced DOES beat single paired (p=${pairedTier1Test!.pValue.toFixed(4)}, FDR q=${pairedTier1QValue!.toFixed(4)})` : ''}`,
     q3_collectiveWinsWhere:
       collectiveWins.length > 0 ? collectiveWins : ['No scenarios identified'],
     q4_collectiveNotWorth:

@@ -20,9 +20,10 @@
  *   - Cost: $0 marginal
  *   - Privacy: query stays in-cluster
  *
- * The client is deliberately minimal — no retry, no circuit breaker.
- * Those concerns belong to the higher-level cache + ranking pipeline
- * (Phase 4.1).
+ * The client is minimal — no circuit breaker; the only retry is a bounded
+ * re-attempt when an /embed call times out (timeout ≠ TEI down: batches of
+ * 32 routinely exceed 5s under CPU contention, and dropping the batch
+ * permanently costs ~5% of embeddings per pipeline run).
  *
  * NOT included here:
  *   - Batching multiple queries in one /embed call (Phase 4.1)
@@ -49,12 +50,26 @@ function readTimeoutEnv(envName: string, defaultMs: number): number {
 const DEFAULT_BASE_URL = process.env.HCRA_EMBEDDER_URL ?? 'http://tei-embedder:8080';
 
 /**
- * Embed timeout default: 5s. Tunable via TEI_EMBED_TIMEOUT_MS.
- * Embed payloads can be large (1024-dim float arrays × N inputs) so the
- * tail can exceed simple /health latency by an order of magnitude under
- * batching pressure.
+ * Embed timeout default: 15s (was 5s pre-2026-11). Production telemetry
+ * (2026-11-01): ~5% of batches of 32 aborted at 5s under CPU contention
+ * while TEI itself was healthy (single-input /embed = ~370ms), permanently
+ * dropping those embeddings. The tail of a 32-input batch can exceed 5s by
+ * an order of magnitude under batching pressure. Tunable via
+ * TEI_EMBED_TIMEOUT_MS.
  */
-const DEFAULT_EMBED_TIMEOUT_MS = readTimeoutEnv('TEI_EMBED_TIMEOUT_MS', 5_000);
+const DEFAULT_EMBED_TIMEOUT_MS = readTimeoutEnv('TEI_EMBED_TIMEOUT_MS', 15_000);
+
+/**
+ * Bounded retries for /embed when a call times out (AbortError). Default 1
+ * — one fresh attempt with a new full timeout window. HTTP errors are NOT
+ * retried (they are deterministic for a given payload). 0 restores the
+ * old fail-fast behavior. Tunable via TEI_EMBED_RETRIES.
+ */
+function readRetryEnv(): number {
+  const raw = Number(process.env.TEI_EMBED_RETRIES);
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 1;
+}
+const DEFAULT_EMBED_RETRIES = readRetryEnv();
 
 /**
  * Health timeout default: 5s (was 1.5s pre-R2). The earlier 1.5s was too
@@ -74,10 +89,12 @@ const DEFAULT_HEALTH_TIMEOUT_MS = readTimeoutEnv('TEI_HEALTH_TIMEOUT_MS', 1_500)
 
 export interface TEIClientConfig {
   baseUrl?: string;
-  /** Timeout for /embed POST. Default: TEI_EMBED_TIMEOUT_MS env or 5s. */
+  /** Timeout for /embed POST. Default: TEI_EMBED_TIMEOUT_MS env or 15s. */
   timeoutMs?: number;
-  /** Timeout for /health GET. Default: TEI_HEALTH_TIMEOUT_MS env or 5s. */
+  /** Timeout for /health GET. Default: TEI_HEALTH_TIMEOUT_MS env or 1.5s. */
   healthTimeoutMs?: number;
+  /** Retries for timed-out /embed calls. Default: TEI_EMBED_RETRIES env or 1. */
+  embedRetries?: number;
 }
 
 // ─── Wire shapes ──────────────────────────────────────────────────────────
@@ -92,11 +109,13 @@ class TEIClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly healthTimeoutMs: number;
+  private readonly embedRetries: number;
 
   constructor(config: TEIClientConfig = {}) {
     this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, '');
     this.timeoutMs = config.timeoutMs ?? DEFAULT_EMBED_TIMEOUT_MS;
     this.healthTimeoutMs = config.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+    this.embedRetries = config.embedRetries ?? DEFAULT_EMBED_RETRIES;
   }
 
   /**
@@ -120,23 +139,32 @@ class TEIClient {
   async embedBatch(texts: readonly string[]): Promise<Float32Array[]> {
     if (texts.length === 0) return [];
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    try {
-      const resp = await fetch(`${this.baseUrl}/embed`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ inputs: texts.length === 1 ? texts[0] : [...texts] }),
-        signal: controller.signal,
-      });
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '');
-        throw new Error(`TEI embed failed: HTTP ${resp.status} — ${body.slice(0, 200)}`);
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+      try {
+        const resp = await fetch(`${this.baseUrl}/embed`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ inputs: texts.length === 1 ? texts[0] : [...texts] }),
+          signal: controller.signal,
+        });
+        if (!resp.ok) {
+          const body = await resp.text().catch(() => '');
+          throw new Error(`TEI embed failed: HTTP ${resp.status} — ${body.slice(0, 200)}`);
+        }
+        const json: unknown = await resp.json();
+        return parseTEIResponse(json, texts.length);
+      } catch (err) {
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
+        if (!isTimeout || attempt >= this.embedRetries) throw err;
+        log.warn(
+          { attempt: attempt + 1, batchSize: texts.length, timeoutMs: this.timeoutMs },
+          'TEI embed timed out — retrying with fresh timeout window'
+        );
+      } finally {
+        clearTimeout(timer);
       }
-      const json: unknown = await resp.json();
-      return parseTEIResponse(json, texts.length);
-    } finally {
-      clearTimeout(timer);
     }
   }
 

@@ -10,32 +10,24 @@
 /**
  * Input Sanitizers - Unit Tests
  * 
- * Tests covering OWASP Top 10 attack vectors:
- * - XSS
- * - SQL Injection
- * - Command Injection
- * - Path Traversal
- * - Prototype Pollution
- * - Unicode Attacks
+ * Field-level sanitizers (HTML escaping, path segments, unicode, email, phone).
+ * They rewrite the value they receive and are NOT an injection defense (SQL is
+ * parameterized; URLs are validated at egress) nor applied to whole request
+ * bodies — see src/api/middleware/__tests__/request-body-integrity.test.ts for that contract.
  */
 
 import { describe, it, expect } from 'vitest';
 import {
   sanitizeHTML,
   stripHTML,
-  sanitizeSQL,
-  sanitizeCommand,
   sanitizeFilePath,
   validatePathWithinBase,
-  sanitizeObject,
   normalizeUnicode,
   detectDangerousUnicode,
   normalizeWhitespace,
   sanitizeEmail,
-  sanitizeURL,
   sanitizePhoneNumber,
   sanitizeInput,
-  sanitizeRequestBody,
 } from '../../../src/utils/sanitizers';
 
 describe('Input Sanitizers', () => {
@@ -97,75 +89,6 @@ describe('Input Sanitizers', () => {
   });
 
   // ==========================================
-  // SQL Injection Prevention
-  // ==========================================
-  
-  describe('sanitizeSQL', () => {
-    it('should remove quotes', () => {
-      const input = "admin' OR '1'='1";
-      const result = sanitizeSQL(input);
-      
-      expect(result).not.toContain("'");
-    });
-
-    it('should remove semicolons', () => {
-      const input = "'; DROP TABLE users; --";
-      const result = sanitizeSQL(input);
-      
-      expect(result).not.toContain(';');
-      expect(result).not.toContain('--');
-    });
-
-    it('should remove double quotes', () => {
-      const input = 'admin"--';
-      const result = sanitizeSQL(input);
-      
-      expect(result).not.toContain('"');
-    });
-  });
-
-  // ==========================================
-  // Command Injection Prevention
-  // ==========================================
-  
-  describe('sanitizeCommand', () => {
-    it('should remove semicolons', () => {
-      const input = 'file.txt; rm -rf /';
-      const result = sanitizeCommand(input);
-      
-      expect(result).not.toContain(';');
-    });
-
-    it('should remove pipe operators', () => {
-      const input = 'cat file.txt | grep password';
-      const result = sanitizeCommand(input);
-      
-      expect(result).not.toContain('|');
-    });
-
-    it('should remove backticks', () => {
-      const input = 'file`whoami`.txt';
-      const result = sanitizeCommand(input);
-      
-      expect(result).not.toContain('`');
-    });
-
-    it('should remove dollar signs', () => {
-      const input = 'file$(whoami).txt';
-      const result = sanitizeCommand(input);
-      
-      expect(result).not.toContain('$');
-    });
-
-    it('should remove newlines', () => {
-      const input = 'file.txt\nrm -rf /';
-      const result = sanitizeCommand(input);
-      
-      expect(result).not.toContain('\n');
-    });
-  });
-
-  // ==========================================
   // Path Traversal Prevention
   // ==========================================
   
@@ -217,79 +140,6 @@ describe('Input Sanitizers', () => {
     it('should reject paths escaping base', () => {
       const isValid = validatePathWithinBase('../../../etc/passwd', '/base');
       expect(isValid).toBe(true); // Sanitized to 'etc/passwd', which is within /base
-    });
-  });
-
-  // ==========================================
-  // Prototype Pollution Prevention
-  // ==========================================
-  
-  describe('sanitizeObject', () => {
-    it('should not copy __proto__ property', () => {
-      const input = {
-        name: 'test',
-        __proto__: { admin: true }
-      };
-      
-      const result = sanitizeObject(input);
-      
-      expect(result.name).toBe('test');
-      // __proto__ exists on all objects (built-in), but should not have 'admin' property
-      expect(result).not.toHaveProperty('admin');
-      expect(Object.prototype.hasOwnProperty.call(result, '__proto__')).toBe(false);
-    });
-
-    it('should not copy constructor property', () => {
-      const input = {
-        name: 'test',
-        constructor: { prototype: { admin: true } }
-      };
-      
-      const result = sanitizeObject(input);
-      
-      expect(result.name).toBe('test');
-      // Constructor exists on all objects, but should not be from input
-      expect(Object.prototype.hasOwnProperty.call(result, 'constructor')).toBe(false);
-    });
-
-    it('should handle nested objects', () => {
-      const input = {
-        user: {
-          name: 'test',
-          __proto__: { admin: true }
-        }
-      };
-      
-      const result = sanitizeObject(input);
-      
-      expect(result.user.name).toBe('test');
-      expect(result.user).not.toHaveProperty('admin');
-    });
-
-    it('should handle arrays', () => {
-      const input = {
-        items: [
-          { __proto__: { admin: true }, name: 'item1' },
-          { name: 'item2' }
-        ]
-      };
-      
-      const result = sanitizeObject(input);
-      
-      expect(result.items).toHaveLength(2);
-      expect(result.items[0].name).toBe('item1');
-      expect(result.items[0]).not.toHaveProperty('admin');
-    });
-
-    it('should respect max depth', () => {
-      const deep = {
-        l1: { l2: { l3: { l4: { l5: { l6: { l7: { l8: { l9: { l10: { l11: 'too deep' } } } } } } } } } }
-      };
-      
-      const result = sanitizeObject(deep, 5);
-      
-      // Should truncate at depth 5
-      expect(result.l1.l2.l3.l4.l5).toBeDefined();
     });
   });
 
@@ -406,58 +256,6 @@ describe('Input Sanitizers', () => {
   });
 
   // ==========================================
-  // URL Sanitization
-  // ==========================================
-  
-  describe('sanitizeURL', () => {
-    it('should allow valid HTTPS URLs', () => {
-      const input = 'https://example.com/path';
-      const result = sanitizeURL(input);
-      
-      expect(result).toBe(input);
-    });
-
-    it('should block localhost (SSRF prevention)', () => {
-      const input = 'http://localhost:3000';
-      
-      expect(() => sanitizeURL(input)).toThrow('Localhost URLs not allowed');
-    });
-
-    it('should block 127.0.0.1 (SSRF prevention)', () => {
-      const input = 'http://127.0.0.1:3000';
-      
-      expect(() => sanitizeURL(input)).toThrow('Localhost URLs not allowed');
-    });
-
-    it('should block private IPs (SSRF prevention)', () => {
-      const input = 'http://192.168.1.1';
-      
-      expect(() => sanitizeURL(input)).toThrow('Private IP');
-    });
-
-    it('should block file:// protocol', () => {
-      const input = 'file:///etc/passwd';
-      
-      expect(() => sanitizeURL(input)).toThrow('Protocol not allowed');
-    });
-
-    it('should enforce domain whitelist', () => {
-      const input = 'https://evil.com';
-      
-      expect(() => 
-        sanitizeURL(input, { domainWhitelist: ['example.com', 'ailin.dev'] })
-      ).toThrow('not in whitelist');
-    });
-
-    it('should allow whitelisted domains', () => {
-      const input = 'https://api.ailin.one/endpoint';
-      const result = sanitizeURL(input, { domainWhitelist: ['ailin.one'] });
-      
-      expect(result).toBe(input);
-    });
-  });
-
-  // ==========================================
   // Phone Number Sanitization
   // ==========================================
   
@@ -530,40 +328,4 @@ describe('Input Sanitizers', () => {
       expect(result).toBe('testonly');
     });
   });
-
-  describe('sanitizeRequestBody', () => {
-    it('should sanitize entire request body', () => {
-      const input = {
-        name: '<script>XSS</script>',
-        email: '  TEST@EXAMPLE.COM  ',
-        nested: {
-          value: '  test  '
-        }
-      };
-      
-      const result = sanitizeRequestBody(input, {
-        stripHTML: true,
-        normalizeWhitespace: true
-      });
-      
-      expect(result.name).toBe('XSS');
-      expect(result.email).toBe('TEST@EXAMPLE.COM');
-      expect(result.nested.value).toBe('test');
-    });
-
-    it('should prevent prototype pollution in request body', () => {
-      const input = {
-        name: 'test',
-        __proto__: { admin: true }
-      };
-      
-      const result = sanitizeRequestBody(input);
-      
-      // Should not pollute prototype
-      expect(result).not.toHaveProperty('admin');
-      expect(Object.prototype.hasOwnProperty.call(result, '__proto__')).toBe(false);
-    });
-  });
 });
-
-

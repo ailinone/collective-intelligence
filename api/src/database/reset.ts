@@ -17,7 +17,7 @@ async function main(): Promise<void> {
   logger.warn(
     {
       schema: prismaSchemaPath,
-      databaseUrl: process.env.DATABASE_URL,
+      databaseUrl: process.env.DATABASE_URL?.replace(/\/\/[^@/]*@/, '//<redacted>@'),
     },
     'Resetting database: this will drop all data and re-apply migrations'
   );

@@ -68,6 +68,7 @@ import { tmpdir } from 'node:os';
 import { join, posix as posixPath } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/utils/logger';
+import { sanitizeEnvForUntrustedExecution } from '@/core/sandbox/sandbox-env-policy';
 import {
   assertArgAllowed,
   assertCommandAllowed,
@@ -833,6 +834,7 @@ function runHostProcess(
     // exactly.
     const child = spawn(cmd, [...args], {
       stdio: [opts.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      env: sanitizeEnvForUntrustedExecution(),
     });
 
     if (opts.input !== undefined) {

@@ -10,7 +10,7 @@
 /**
  * model-capability-validator — `verified` flag regression test.
  *
- * LOTE AM (2026-09-05) wiring audit finding: `ModelCapabilityValidator`
+ * Confirmed wiring bug (2026-09-05): `ModelCapabilityValidator`
  * always returned `validationStatus: 'valid', confidence: 0.9` whenever
  * `TEST_USE_REAL_API_KEYS` was not `'true'` — which is EVERY production
  * request, since that flag is a test-suite-only switch and is never set in
@@ -58,7 +58,7 @@ function stubAdapter(): ProviderAdapter {
   } as unknown as ProviderAdapter;
 }
 
-describe('ModelCapabilityValidator — verified flag (LOTE AM wiring fix)', () => {
+describe('ModelCapabilityValidator — verified flag (wiring fix)', () => {
   const originalFlag = process.env.TEST_USE_REAL_API_KEYS;
 
   afterEach(() => {

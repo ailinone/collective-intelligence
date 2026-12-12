@@ -10,7 +10,7 @@
 # Dockerfile for running API test suite with dev dependencies
 # Build context: api/ (.). Use from repo root: docker build -f api/Dockerfile.test api/
 
-FROM node:24-alpine
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5
 
 RUN apk add --no-cache python3 py3-pip make g++ build-base pkgconf openssl git \
     && ln -sf python3 /usr/bin/python

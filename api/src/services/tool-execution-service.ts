@@ -21,13 +21,18 @@
  */
 
 import type { Logger } from 'pino';
-import { promises as fs } from 'fs';
+import { existsSync, promises as fs, realpathSync } from 'fs';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import { narrowAs } from '@/utils/type-guards';
-import { exec, execFile } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
-
-const execAsync = promisify(exec);
+import { assertHostProcessAllowed } from '@/core/sandbox/host-process-policy';
+import {
+  emitToolExecutionReceipt,
+  isToolExecutionReceiptsEnabled,
+} from '@/core/execution/tool-execution-receipt';
+import { AILIN_EXECUTION_POLICY_VERSION } from '@/core/orchestration/prompts/identity-policy';
 
 /**
  * SECURITY: shell-free git execution.
@@ -56,6 +61,9 @@ async function runGit(
   timeout: number,
   maxBuffer?: number
 ): Promise<{ stdout: string; stderr: string }> {
+  // git runs over a caller-chosen working tree: a tenant tool, refused on the API host outside
+  // development/test (host-process-policy.ts).
+  assertHostProcessAllowed('tenant-tool');
   // `shell` defaults to false for execFile — being explicit documents intent
   // and guards against a future refactor flipping it on.
   const { stdout, stderr } = await execFileAsync('git', argv, {
@@ -125,9 +133,44 @@ export function assertSafeGitRemote(value: string, label: string): void {
  * path from base to target starts with '..' (or is itself absolute, e.g.
  * across Windows drives) if and only if target escapes base.
  */
-export function isPathWithinDirectory(baseDir: string, targetPath: string): boolean {
+function isLexicallyWithin(baseDir: string, targetPath: string): boolean {
   const relative = path.relative(baseDir, targetPath);
   return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function realpathOrSelf(target: string): string {
+  try {
+    return realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+/** The deepest path between `target` and `base` (inclusive) that exists on disk. */
+function deepestExistingWithin(base: string, target: string): string {
+  let current = target;
+  while (!existsSync(current) && current !== base) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return current;
+}
+
+/**
+ * Physical check too (R0-18): the deepest existing ancestor of the target is `realpath`-ed and
+ * must still be inside the real base, so a symlink planted under the base that points out of it
+ * (`ln -s / escape` then `escape/etc/passwd`) is refused. Resolving the ancestor rather than the
+ * target keeps the check valid for a file about to be created.
+ * `TOOLS_PATH_SYMLINK_CHECK=off` restores the lexical-only check (rollback only).
+ */
+export function isPathWithinDirectory(baseDir: string, targetPath: string): boolean {
+  if (!isLexicallyWithin(baseDir, targetPath)) return false;
+  if ((process.env.TOOLS_PATH_SYMLINK_CHECK ?? '').trim().toLowerCase() === 'off') return true;
+  const base = path.resolve(baseDir);
+  if (!existsSync(base)) return true;
+  const anchor = deepestExistingWithin(base, path.resolve(targetPath));
+  return isLexicallyWithin(realpathOrSelf(base), realpathOrSelf(anchor));
 }
 
 /**
@@ -247,6 +290,14 @@ export interface ToolResult {
   output?: string;
   error?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * DF-T2/OS-T4 (2026-10-23) — signed execution receipt (hashes only, never
+   * content). Present ONLY when TOOL_EXECUTION_RECEIPTS=true AND
+   * TOOL_RECEIPT_SECRET is set (fail-closed: a missing secret suppresses
+   * emission entirely — never an unsigned receipt). Attached at the
+   * execution conclusion by `withToolExecutionReceipt` below.
+   */
+  executionReceipt?: import('@/core/execution/tool-execution-receipt').ToolExecutionReceipt;
 }
 
 export interface ToolExecutionContext {
@@ -262,6 +313,96 @@ export interface ToolExecutionContext {
    * tools (file/git/search) don't need it.
    */
   invoker?: import('@/core/orchestration/capability-invoker').CapabilityInvoker;
+  /**
+   * F3 (2026-10-19) — the request's observer feed, threaded from the
+   * enclosing strategy's OrchestrationContext so long-running tool handlers
+   * (media_plan) can narrate their progress into the SAME SSE narration
+   * stream the enclosing strategy already uses. Optional and absent on
+   * non-request paths.
+   */
+  observerFeed?: import('@/core/orchestration/observer/observer-types').ObserverFeed;
+}
+
+/**
+ * DF-T2/OS-T4 (2026-10-23) — receipt scope for `withToolExecutionReceipt`.
+ * `executionId` falls back to a fresh uuid when the call site has no
+ * existing execution id.
+ */
+export interface ToolExecutionReceiptScope {
+  log: Logger;
+  organizationId?: string;
+  runId?: string;
+  executionId?: string;
+}
+
+/**
+ * DF-T2/OS-T4 — wrap a tool execution's conclusion with a signed
+ * ToolExecutionReceipt (see core/execution/tool-execution-receipt.ts).
+ *
+ * Flag OFF (default): delegates straight through — no timer, no hashing, no
+ * logging, and the caller's result object is returned UNTOUCHED (identity
+ * preserved), so overhead and behavior are identical to pre-receipt code.
+ *
+ * Flag ON: measures elapsed time, hashes the REDACTED canonical form of the
+ * raw input/output (the receipt carries hashes only — never content), signs
+ * with TOOL_RECEIPT_SECRET (fail-closed: missing secret ⇒ suppressed +
+ * counted, receipt simply absent), attaches the receipt to the result and
+ * logs it (content-free) via the structured logger. A THROWN execution still
+ * concludes — its receipt is emitted and logged, then the error rethrows
+ * (there is no result object to attach to; the caller builds its own).
+ *
+ * `exitCode` is null for these in-process tools by design: no process exited,
+ * and fabricating 0/1 from `success` would misreport. Real exit codes come
+ * from the sandboxed code-execution paths.
+ */
+export async function withToolExecutionReceipt<
+  T extends Pick<ToolResult, 'success' | 'output' | 'error' | 'metadata'> & {
+    executionReceipt?: ToolResult['executionReceipt'];
+  },
+>(
+  toolName: string,
+  rawInput: unknown,
+  scope: ToolExecutionReceiptScope,
+  exec: () => Promise<T>
+): Promise<T> {
+  if (!isToolExecutionReceiptsEnabled()) return exec();
+
+  const startedAt = Date.now();
+  const emit = (output: unknown): ToolResult['executionReceipt'] => {
+    const { receipt } = emitToolExecutionReceipt({
+      executionId: scope.executionId ?? randomUUID(),
+      tenantId: scope.organizationId,
+      runId: scope.runId,
+      toolName,
+      sandboxRuntime: 'in-process',
+      input: rawInput,
+      output,
+      exitCode: null,
+      resources: { elapsedMs: Date.now() - startedAt },
+      authorizationPolicyVersion: AILIN_EXECUTION_POLICY_VERSION,
+    });
+    if (receipt) {
+      scope.log.info({ toolExecutionReceipt: receipt }, 'Tool execution receipt issued');
+    }
+    return receipt;
+  };
+
+  let result: T;
+  try {
+    result = await exec();
+  } catch (error) {
+    emit({ thrown: error instanceof Error ? error.message : String(error) });
+    throw error;
+  }
+
+  const receipt = emit({
+    success: result.success,
+    output: result.output,
+    error: result.error,
+    metadata: result.metadata,
+  });
+  if (receipt) result.executionReceipt = receipt;
+  return result;
 }
 
 // ============================================
@@ -552,15 +693,8 @@ export async function executeGitStatusTool(
   const { workingDirectory, log } = context;
 
   try {
-    const { stdout } = await execAsync('git status --porcelain', {
-      cwd: workingDirectory,
-      timeout: 10000,
-    });
-
-    const { stdout: branch } = await execAsync('git branch --show-current', {
-      cwd: workingDirectory,
-      timeout: 5000,
-    });
+    const { stdout } = await runGit(['status', '--porcelain'], workingDirectory, 10000);
+    const { stdout: branch } = await runGit(['branch', '--show-current'], workingDirectory, 5000);
 
     let output = `Current branch: ${branch.trim()}\n\n`;
 
@@ -1821,10 +1955,15 @@ export async function executeWebSearchTool(
       if (result.success && result.response) {
         const responseContent = result.response.choices?.[0]?.message?.content || '';
 
+        // CI-CHAT-0020: on the native-capability path the model surfaces links
+        // in prose — none of them were fetched or validated (unlike the Tavily
+        // path below, which returns API-resolved results). Say so explicitly
+        // to the reader and flag it in metadata so UI consumers can render
+        // the distinction instead of implying verified citations.
         return {
           tool_call_id: toolCallId,
           success: true,
-          output: `Web Search Results for "${query}":\n\n${responseContent}`,
+          output: `Web Search Results for "${query}" (links below are model-surfaced, NOT independently fetched or verified):\n\n${responseContent}`,
           metadata: {
             query,
             num_results,
@@ -1833,6 +1972,7 @@ export async function executeWebSearchTool(
             provider: result.providerUsed,
             model: result.modelUsed,
             source: 'model_capability',
+            links_verified: false,
           },
         };
       }
@@ -1900,6 +2040,7 @@ export async function executeWebSearchTool(
             hasAnswer: !!tavilyResult.answer,
             responseTime: tavilyResult.responseTime,
             source: 'tavily',
+            links_verified: true,
           },
         };
       }

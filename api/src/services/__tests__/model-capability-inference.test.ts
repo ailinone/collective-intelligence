@@ -192,7 +192,7 @@ describe('model-capability-inference', () => {
     expect(normalizeOperationEndpoint('not_a_real_endpoint')).toBeUndefined();
   });
 
-  // ── Production bug (LOTE BA, 2026-09): aggregator-hub metadata fabricating
+  // ── Production bug (2026-09): aggregator-hub metadata fabricating
   //    chat-shaped capabilities on dedicated non-chat endpoints ────────────
   // Confirmed live: llmgateway declares the EXACT SAME `supported_parameters`
   // (temperature, max_tokens, top_p, frequency_penalty, presence_penalty,
@@ -202,7 +202,7 @@ describe('model-capability-inference', () => {
   // description of what an embeddings-only endpoint accepts. Trusting it
   // persisted `['streaming','json_mode','function_calling','tool_use',
   // 'embedding','embeddings']` for a pure embeddings model.
-  describe('dedicated non-chat endpoints ignore aggregator-hub supported_parameters (LOTE BA)', () => {
+  describe('dedicated non-chat endpoints ignore aggregator-hub supported_parameters', () => {
     const AGGREGATOR_SUPPORTED_PARAMETERS = [
       'temperature',
       'max_tokens',
@@ -294,14 +294,14 @@ describe('model-capability-inference', () => {
     });
   });
 
-  // ── Production bug (LOTE BA, 2026-09): gpt-image family missing
+  // ── Production bug (2026-09): gpt-image family missing
   //    image_generation ───────────────────────────────────────────────────
   // Confirmed live on vercel-ai-gateway/poe/fastrouter/routeway: no
   // architecture/capabilities metadata is declared for these hub rows, so
   // `inferModelCapabilities` fell all the way through to the vendor-family
   // `gpt` regex and tagged them chat instead of consulting the (fixed)
   // dedicated-specialisation classifier.
-  describe('gpt-image family is classified as image, not chat (LOTE BA)', () => {
+  describe('gpt-image family is classified as image, not chat', () => {
     it.each(['gpt-image-1', 'gpt-image-1.5', 'gpt-image-2', 'openai/gpt-image-1-mini'])(
       '%s → image_generation, no chat capabilities, with no declared metadata',
       (modelId) => {
@@ -361,6 +361,67 @@ describe('model-capability-inference', () => {
       });
 
       expect(capabilities).not.toContain('deep_compute');
+    });
+  });
+
+  // ── 6 providers with zero video_generation coverage (2026-11-13): byteplus/
+  //    zai/venice/stepfun/gmi declare seedance/minimax-style short-form video
+  //    ids (e.g. `seedance-1-0-lite-i2v-250428`), but the outer gate only
+  //    matched spelled-out "video"/"veo"/"sora" — the short forms never
+  //    reached the inner video_generation/image_to_video/video_to_video
+  //    regexes at all. The ontology (capability/ontology/seed.ts) already
+  //    declares t2v/i2v/v2v as the canonical synonyms for video_generation/
+  //    image_to_video/video_to_video respectively — this keyword matcher
+  //    just wasn't using them. Confirmed live: byteplus's
+  //    seedance-1-0-lite-i2v-250428 and seedance-1-0-lite-t2v-250428 are
+  //    tagged only ["chat","text_generation"] in production today.
+  describe('short-form video synonyms (t2v/i2v/v2v) from the capability ontology', () => {
+    it('tags a bare text-to-video id as video_generation only', () => {
+      const capabilities = inferModelCapabilities({
+        modelId: 'bytedance/seedance-1-0-lite-t2v-250428',
+      });
+
+      expect(capabilities).toContain('video_generation');
+      expect(capabilities).not.toContain('image_to_video');
+      expect(capabilities).not.toContain('video_to_video');
+    });
+
+    it('tags a bare image-to-video id as both image_to_video and video_generation', () => {
+      const capabilities = inferModelCapabilities({
+        modelId: 'bytedance/seedance-1-0-lite-i2v-250428',
+      });
+
+      expect(capabilities).toContain('image_to_video');
+      expect(capabilities).toContain('video_generation');
+      expect(capabilities).not.toContain('video_to_video');
+    });
+
+    it('tags a bare video-to-video id as video_to_video + video_editing, not video_generation', () => {
+      // Matches the ontology: video_to_video's `broader` is video_editing,
+      // not video_generation (unlike image_to_video, whose `broader` IS
+      // video_generation) — a v2v model edits an existing video, it is not
+      // credited as a from-scratch generator.
+      const capabilities = inferModelCapabilities({
+        modelId: 'someprovider/omni-fast-v2v',
+      });
+
+      expect(capabilities).toContain('video_to_video');
+      expect(capabilities).toContain('video_editing');
+      expect(capabilities).not.toContain('video_generation');
+    });
+
+    it.each([
+      'baai/bge-text2vec-large-zh',
+      'minimaxi/text2voice-v3',
+      'qwen/qwen3-14b-v2v5ver1',
+      'labs/AutoT2VPrompt',
+    ])('%s does not false-positive on a t2v/i2v/v2v substring with no word boundary', (modelId) => {
+      const capabilities = inferModelCapabilities({ modelId });
+
+      expect(capabilities, modelId).not.toContain('video_generation');
+      expect(capabilities, modelId).not.toContain('image_to_video');
+      expect(capabilities, modelId).not.toContain('video_to_video');
+      expect(capabilities, modelId).not.toContain('video_understanding');
     });
   });
 });

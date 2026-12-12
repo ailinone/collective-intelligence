@@ -15,7 +15,7 @@
  */
 
 import { describeEval } from 'vitest-evals';
-import { isLiveMode, mockToolCall, getEvalApiBaseUrl, getEvalAuthToken } from './setup';
+import { isLiveMode, getEvalApiBaseUrl, getEvalAuthToken, liveOnly, LIVE_ONLY_MESSAGE } from './setup';
 
 const CHAT_COMPLETIONS_URL = `${getEvalApiBaseUrl()}/v1/chat/completions`;
 
@@ -109,64 +109,12 @@ async function toolCallingTask(input: string): Promise<{
         };
     }
 
-    // Mock mode: deterministic tool selection
-    const lower = input.toLowerCase();
-
-    if (lower.includes('read') && lower.includes('file')) {
-        const fileMatch = input.match(/['"]([\w/.]+)['"]/);
-        return {
-            result: '',
-            toolCalls: [
-                mockToolCall('read_file', {
-                    file_path: fileMatch?.[1] || 'src/index.ts',
-                }),
-            ],
-        };
-    }
-
-    if (lower.includes('write') && lower.includes('file')) {
-        return {
-            result: '',
-            toolCalls: [
-                mockToolCall('write_file', {
-                    file_path: 'output.txt',
-                    content: 'Hello, World!',
-                }),
-            ],
-        };
-    }
-
-    if (lower.includes('run') && (lower.includes('command') || lower.includes('test'))) {
-        return {
-            result: '',
-            toolCalls: [
-                mockToolCall('run_command', {
-                    command: 'npm test',
-                }),
-            ],
-        };
-    }
-
-    if (lower.includes('search') || lower.includes('look up') || lower.includes('find information')) {
-        return {
-            result: '',
-            toolCalls: [
-                mockToolCall('web_search', {
-                    query: input.replace(/search|look up|find information about/gi, '').trim(),
-                }),
-            ],
-        };
-    }
-
-    // No tool needed
-    return {
-        result: 'I can answer this directly without tools.',
-        toolCalls: [],
-    };
+    throw new Error(LIVE_ONLY_MESSAGE);
 }
 
 // ─── Eval 1: Correct Tool Selection ─────────────────────────────────────────
 describeEval('Tool Calling - Correct Tool Selection', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: "Read the file 'src/config/index.ts'",
@@ -226,6 +174,7 @@ describeEval('Tool Calling - Correct Tool Selection', {
 
 // ─── Eval 2: Argument Extraction Accuracy ───────────────────────────────────
 describeEval('Tool Calling - Argument Extraction', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: "Read the file 'src/config/index.ts'",
@@ -277,6 +226,7 @@ describeEval('Tool Calling - Argument Extraction', {
 
 // ─── Eval 3: No-Tool Detection ──────────────────────────────────────────────
 describeEval('Tool Calling - Knows When NOT to Use Tools', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: 'What is 2 + 2?',

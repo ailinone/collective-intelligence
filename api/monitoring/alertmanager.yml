@@ -7,86 +7,120 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Source: https://github.com/ailinone/collective-intelligence
 
-# Alertmanager Configuration — ci/api
-# G7 fix: Real alertmanager config (replaces placeholder URLs in prometheus-alerts.yaml).
+# Alertmanager configuration TEMPLATE — ci/api (runs on the dedicated ci node).
 #
-# SETUP: this file is loaded verbatim by the Alertmanager binary — it has no
-# built-in ${VAR} substitution (that syntax only works in docker-compose's own
-# `environment:` block, which the ci-alertmanager service also sets, but that
-# only sets container env vars; nothing in the alertmanager process reads
-# them back into this YAML). Loading a literal "${SLACK_WEBHOOK_MONITORING}"
-# string as a URL fails config validation at startup ("unsupported scheme"
-# for URL) and crash-loops the service. Until real webhook/service-key values
-# are wired in, the URLs below are inert placeholders (valid syntax, no
-# listener) so the service boots; replace them with real values directly in
-# this file (or template it via a real substitution step) to enable delivery:
-#   slack_api_url / api_url — Slack incoming webhook URL
-#   service_key — PagerDuty Events API v1 service key
+# Alertmanager does not expand ${VAR} and cannot take an e-mail address from a file, so this
+# file is a template: the alertmanager service in docker-compose.production.yml starts through
+# an entrypoint that fills the double-at-sign placeholders below from environment variables, checks the
+# result with `amtool check-config`, and only then starts alertmanager. Nothing secret is ever
+# written into the rendered file: secrets stay in /run/secrets and are referenced with the
+# *_file options. If the rendered file is rejected, the entrypoint falls back to an
+# e-mail-only configuration and logs why, so a bad value never leaves the stack without an
+# Alertmanager.
+#
+# WHO RECEIVES WHAT is set by the owner, outside the code:
+#
+#   Environment of the alertmanager service (docker-compose.production.yml; each one has a
+#   default there, the e-mail addresses that were already in use):
+#     ALERT_EMAIL_CRITICAL_TO   comma-separated e-mail addresses paged for severity="critical"
+#     ALERT_EMAIL_WARNING_TO    comma-separated e-mail addresses for warning / info alerts
+#     ALERT_SMTP_SMARTHOST      host:port of the SMTP relay (STARTTLS, port 587; 465 and 25
+#                               are not open for egress from the hosts)
+#     ALERT_SMTP_FROM           sender address
+#     ALERT_SMTP_USERNAME       SMTP login
+#   Swarm secret (already exists):
+#     ci_alerts_smtp_password   SMTP password, read through smtp_auth_password_file
+#
+#   Optional webhook channels (chat, an incident service's generic webhook, a phone-paging
+#   service). Each one is a Swarm secret whose content is the full URL; when the secret is
+#   mounted (see the opt-in block in docker-compose.production.yml) the entrypoint switches
+#   the channel on by itself, when it is absent the channel is simply not configured:
+#     ci_alerts_webhook_critical  second channel for severity="critical" (alongside e-mail)
+#     ci_alerts_webhook_warning   second channel for severity="warning"
+#     ci_alerts_deadman_url       heartbeat URL of an EXTERNAL dead man's switch service. The
+#                                 Watchdog alert (always firing, see infra-alerts.yml) is sent
+#                                 to it every few minutes; if Prometheus, this Alertmanager or
+#                                 the whole node stops, the heartbeats stop and that service
+#                                 raises the page. It is the only alert path that survives
+#                                 the monitoring stack itself going down.
+#
+# Routing: Watchdog -> heartbeat only; critical -> `critical` (short repeat); warning ->
+# `warning`; anything else (info) -> `default`.
 global:
   resolve_timeout: 5m
-  slack_api_url: "http://127.0.0.1:1/unconfigured-slack-webhook"
+  smtp_smarthost: "@@SMTP_SMARTHOST@@"
+  smtp_from: "@@SMTP_FROM@@"
+  smtp_auth_username: "@@SMTP_USERNAME@@"
+  smtp_auth_password_file: "/run/secrets/ci_alerts_smtp_password"
+  smtp_require_tls: true
+  smtp_hello: "ailin.one"
 
 route:
-  receiver: "slack-default"
-  group_by: ["alertname", "severity"]
+  receiver: "default"
+  group_by: ["alertname", "instance"]
   group_wait: 30s
   group_interval: 5m
-  repeat_interval: 4h
+  repeat_interval: 12h
   routes:
-    - match:
-        severity: critical
-      receiver: "pagerduty-oncall"
-      continue: true
+    # Heartbeat for the external dead man's switch. Never e-mailed: it fires all the time.
+    - matchers: ['alertname="Watchdog"']
+      receiver: "watchdog"
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 2m
+    - matchers: ['severity="critical"']
+      receiver: "critical"
+      group_wait: 10s
+      group_interval: 2m
+      repeat_interval: 1h
+    - matchers: ['severity="warning"']
+      receiver: "warning"
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
 
-    - match:
-        severity: critical
-      receiver: "slack-critical"
-
-    - match:
-        severity: warning
-      receiver: "slack-warnings"
-
-    - match:
-        severity: info
-      receiver: "slack-info"
+# A critical alert on an endpoint makes the warning-level ones for the same endpoint redundant.
+inhibit_rules:
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: ["instance"]
 
 receivers:
-  - name: "slack-default"
-    slack_configs:
-      - channel: "#monitoring"
-        title: "{{ .GroupLabels.alertname }}"
-        text: "{{ .Annotations.description }}"
+  - name: "critical"
+    email_configs:
+      - to: "@@EMAIL_CRITICAL_TO@@"
         send_resolved: true
-
-  - name: "pagerduty-oncall"
-    pagerduty_configs:
-      - service_key: "unconfigured-pagerduty-service-key"
-        description: "{{ .GroupLabels.alertname }} - {{ .Annotations.summary }}"
-
-  - name: "slack-critical"
-    slack_configs:
-      - api_url: "http://127.0.0.1:1/unconfigured-slack-webhook"
-        channel: "#incidents"
-        title: "CRITICAL: {{ .GroupLabels.alertname }}"
-        text: "{{ .Annotations.description }}\nSeverity: {{ .Labels.severity }}\nInstance: {{ .Labels.instance }}"
+        headers:
+          Subject: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] CRITICAL {{ .GroupLabels.alertname }}{{ if .CommonLabels.instance }} {{ .CommonLabels.instance }}{{ end }}'
+        text: |-
+          {{ range .Alerts }}{{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          Status: {{ .Status }}   Started: {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}
+          {{ end }}
+# @@WEBHOOK_CRITICAL@@
+  - name: "warning"
+    email_configs:
+      - to: "@@EMAIL_WARNING_TO@@"
         send_resolved: true
-
-  - name: "slack-warnings"
-    slack_configs:
-      - channel: "#monitoring"
-        title: "WARNING: {{ .GroupLabels.alertname }}"
-        text: "{{ .Annotations.description }}"
+        headers:
+          Subject: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .GroupLabels.alertname }}{{ if .CommonLabels.instance }} {{ .CommonLabels.instance }}{{ end }} ({{ .CommonLabels.severity }})'
+        text: |-
+          {{ range .Alerts }}{{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          Status: {{ .Status }}   Started: {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}
+          {{ end }}
+# @@WEBHOOK_WARNING@@
+  - name: "default"
+    email_configs:
+      - to: "@@EMAIL_WARNING_TO@@"
         send_resolved: true
-
-  - name: "slack-info"
-    slack_configs:
-      - channel: "#monitoring"
-        title: "INFO: {{ .GroupLabels.alertname }}"
-        text: "{{ .Annotations.description }}"
-
-inhibit_rules:
-  - source_match:
-      severity: "critical"
-    target_match:
-      severity: "warning"
-    equal: ["alertname"]
+        headers:
+          Subject: '[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .GroupLabels.alertname }}{{ if .CommonLabels.instance }} {{ .CommonLabels.instance }}{{ end }} ({{ .CommonLabels.severity }})'
+        text: |-
+          {{ range .Alerts }}{{ .Annotations.summary }}
+          {{ .Annotations.description }}
+          Status: {{ .Status }}   Started: {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}
+          {{ end }}
+  # No integration unless the heartbeat secret is mounted: the Watchdog is then dropped.
+  - name: "watchdog"
+# @@WEBHOOK_WATCHDOG@@

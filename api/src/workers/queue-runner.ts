@@ -18,6 +18,7 @@
 import http from 'node:http';
 import { register } from 'prom-client';
 import { config, validateConfig } from '@/config';
+import { checkEnvironmentAtBoot } from '@/config/env-registry';
 import { logger } from '@/utils/logger';
 import {
   checkDatabaseHealth,
@@ -76,6 +77,7 @@ async function bootstrapWorker(): Promise<void> {
     // Validate configuration
     validateConfig();
     logger.info('✅ Configuration validated');
+    checkEnvironmentAtBoot(process.env, logger);
 
     initializeCacheRuntime(config.cache.enabled);
     initializeQueueRuntime(config.queue);
@@ -211,7 +213,23 @@ async function bootstrapWorker(): Promise<void> {
     const { setupThreadRunWorkers } = await import('./thread-run-worker.js');
     await setupThreadRunWorkers(orchestrationEngine);
 
-    logger.info('✅ BullMQ workers running (chat, batch, thread-runs)');
+    // Start agent run worker (Agents API async runs). The API process runs
+    // with QUEUE_RUN_WORKERS_IN_API=false in production, so without this the
+    // agent-runs queue has no consumer and every run stays 'queued' forever
+    // (same class of bug the batch worker hit in Phase 1b).
+    const { setupAgentRunWorkers } = await import('./agent-run-worker.js');
+    await setupAgentRunWorkers();
+
+    logger.info('✅ BullMQ workers running (chat, batch, thread-runs, agent-runs)');
+
+    // R1-26: the workers run orchestrations too, so they must share the
+    // strategy bandit's counters (BANDIT_USE_REDIS) instead of learning alone.
+    try {
+      const { strategyBandit } = await import('@/core/learning/strategy-bandit.js');
+      await strategyBandit.connectRedis();
+    } catch (err) {
+      logger.warn({ err }, 'Strategy bandit shared counters not connected in worker');
+    }
 
     // R1 fix: Start outbox poller in worker process too (ADR-001)
     try {
@@ -281,6 +299,10 @@ async function bootstrapWorker(): Promise<void> {
       // Stop thread run worker
       const { stopThreadRunWorkers } = await import('./thread-run-worker.js');
       await stopThreadRunWorkers();
+
+      // Stop agent run worker
+      const { stopAgentRunWorkers } = await import('./agent-run-worker.js');
+      await stopAgentRunWorkers();
 
       if (metricsServer) {
         await new Promise<void>((resolve, reject) => {

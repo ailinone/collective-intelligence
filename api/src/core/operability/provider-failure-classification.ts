@@ -294,17 +294,20 @@ export type GoogleCredentialShape =
 
 /**
  * Classify the SHAPE of the value stored in the google API-key secret slot.
- * Google AI Studio (Generative Language API) keys start with `AIza` and are
- * sent as `x-goog-api-key` / `?key=`. If the secret instead holds an OAuth
- * access token (`ya29.`), a JWT (`eyJ`) or a service-account JSON, Google
- * answers 401 `ACCESS_TOKEN_TYPE_UNSUPPORTED` — a credential TYPE mismatch,
- * not a revoked key. This check lets boot classify the failure precisely
- * (and quarantine immediately) WITHOUT ever logging the value.
+ * Google AI Studio (Generative Language API) keys start with `AIza` (legacy)
+ * or `AQ.` (the newer key format — verified live 2026-10-23: an `AQ.` key
+ * answers 200 on the generativelanguage models list) and are sent as
+ * `x-goog-api-key` / `?key=`. If the secret instead
+ * holds an OAuth access token (`ya29.`), a JWT (`eyJ`) or a service-account
+ * JSON, Google answers 401 `ACCESS_TOKEN_TYPE_UNSUPPORTED` — a credential
+ * TYPE mismatch, not a revoked key. This check lets boot classify the
+ * failure precisely (and quarantine immediately) WITHOUT ever logging the
+ * value.
  */
 export function classifyGoogleCredentialShape(value: string): GoogleCredentialShape {
   const v = (value ?? '').trim();
   if (!v) return 'empty';
-  if (v.startsWith('AIza')) return 'api_key';
+  if (v.startsWith('AIza') || v.startsWith('AQ.')) return 'api_key';
   if (v.startsWith('ya29.')) return 'oauth_access_token';
   if (v.startsWith('eyJ')) return 'jwt';
   if (v.startsWith('{')) {

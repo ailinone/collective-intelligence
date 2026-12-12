@@ -12,6 +12,7 @@
  * Production-ready implementation with complete error handling
  */
 
+import { extractCitedSearchOutput } from '../base/web-search-citations';
 import OpenAI from 'openai';
 import type {
   ChatCompletionChunk,
@@ -25,6 +26,7 @@ import {
   type RealtimeTransportSupport,
 } from '../base/provider-adapter';
 import { OpenAIRealtimeClient, RealtimeSessionConfig } from './realtime-client';
+import { asChatCompletion, assertWellFormedChatResponse } from './chat-response-guard';
 import type {
   ChatMessage,
   ChatRequest,
@@ -61,6 +63,7 @@ import { buildAilinFallbackPrompt } from '@/core/orchestration/prompts/fallback-
 import { getModelsByProvider } from '@/services/model-catalog-service';
 import { deriveSessionKey } from '@/services/session-affinity-service';
 import { resolveReasoningEffort } from '@/utils/reasoning-effort';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 /**
  * Name-pattern fallback for OpenAI models that require `max_completion_tokens`
@@ -110,7 +113,6 @@ export class OpenAIAdapter extends ProviderAdapter {
   // limit isn't the ceiling on this provider's throughput. Reference
   // implementation for account pooling — see ProviderAdapter.getAllApiKeys().
   private clientPool: OpenAI[];
-  private realtimeClient: OpenAIRealtimeClient | null = null;
   private providerLog = logger.child({ provider: 'openai' });
 
   /**
@@ -398,9 +400,16 @@ export class OpenAIAdapter extends ProviderAdapter {
         }
 
         // Build params without temperature for models that don't support it
+        // Full conversation (2026-11): every non-system turn becomes a Responses
+        // input item (user/assistant messages, function_call, function_call_output,
+        // input_image). System messages travel in `instructions`. Previously only
+        // the LAST user message was sent as a bare string: multi-turn history,
+        // tool results and images never reached GPT-5.x / o-series models.
+        const responsesInstructions = this.extractInstructionsForResponses(request.messages);
         const responsesParams: Record<string, unknown> = {
           model: normalizedModel,
-          input: this.convertMessagesForResponses(request.messages), // Convert messages to Responses API format
+          input: this.convertMessagesForResponses(request.messages),
+          ...(responsesInstructions ? { instructions: responsesInstructions } : {}),
           top_p: request.top_p,
           frequency_penalty: request.frequency_penalty,
           presence_penalty: request.presence_penalty,
@@ -429,9 +438,29 @@ export class OpenAIAdapter extends ProviderAdapter {
           responsesParams.temperature = requiresTempOne ? 1 : request.temperature;
         }
 
+        // `response_format` has no field of that name in the Responses API: it is
+        // `text.format` there.
+        if (request.response_format?.type === 'json_object') {
+          responsesParams.text = { format: { type: 'json_object' } };
+        }
+
+        // Function tools in the Responses API's flat shape (2026-11); the chat
+        // shape `{ type, function: {...} }` was never converted on this path.
+        if (request.tools && request.tools.length > 0) {
+          const functionTools = this.convertToolsForResponses(request.tools);
+          if (functionTools.length > 0) {
+            responsesParams.tools = functionTools;
+            const responsesToolChoice = this.convertToolChoiceForResponses(request.tool_choice);
+            if (responsesToolChoice) {
+              responsesParams.tool_choice = responsesToolChoice;
+            }
+          }
+        }
+
         // Add required tools for deep research models (based on capability, not hardcoded name)
         if (modelObj && modelObj.capabilities.includes('deep_research')) {
           responsesParams.tools = [
+            ...((responsesParams.tools as unknown[] | undefined) ?? []),
             {
               type: 'web_search_preview',
               web_search_preview: {},
@@ -439,7 +468,7 @@ export class OpenAIAdapter extends ProviderAdapter {
           ];
         }
 
-        // Forward the canonical reasoning-effort signal (LOTE AZ resolver) as
+        // Forward the canonical reasoning-effort signal (`resolveReasoningEffort`) as
         // the Responses API's native `reasoning.effort` for models that
         // accept it. Only set when the caller actually expressed an effort —
         // an unset `reasoning` block lets OpenAI apply its own model default.
@@ -484,7 +513,11 @@ export class OpenAIAdapter extends ProviderAdapter {
           frequency_penalty: request.frequency_penalty,
           presence_penalty: request.presence_penalty,
           stop: request.stop,
-          // Prompt caching (LOTE AW, 2026-09): OpenAI's prefix cache is
+          // DI-TR-01 (CFM v3): server-derived replay seed
+          // (CFM_REPLAY_DETERMINISM) — pass through when present; providers
+          // without seed support ignore it.
+          ...(request.seed !== undefined ? { seed: request.seed } : {}),
+          // Prompt caching (added 2026-09): OpenAI's prefix cache is
           // automatic, but explicitly setting `prompt_cache_key` to a
           // per-conversation key is OpenAI's own documented recommendation
           // for incrementally-growing session history — it keeps this
@@ -494,6 +527,22 @@ export class OpenAIAdapter extends ProviderAdapter {
           // so it stays stable turn-to-turn independent of whether session
           // affinity itself is enabled.
           prompt_cache_key: deriveSessionKey(request),
+          // Tools and structured output (the stream path has always sent them): a
+          // non-stream call used to lose all three without an error, so a tool
+          // request came back as plain text and `json_object` as free prose.
+          ...(request.tools && request.tools.length > 0
+            ? {
+                tools: request.tools as OpenAI.Chat.Completions.ChatCompletionTool[],
+                ...(request.tool_choice ? { tool_choice: request.tool_choice } : {}),
+              }
+            : {}),
+          ...(request.response_format
+            ? {
+                response_format: request.response_format as
+                  | { type: 'json_object' }
+                  | { type: 'text' },
+              }
+            : {}),
         };
 
         // Add max tokens based on model capabilities - use max_completion_tokens for advanced models
@@ -503,7 +552,7 @@ export class OpenAIAdapter extends ProviderAdapter {
           chatParams.max_tokens = request.max_tokens || 1000;
         }
 
-        // Forward the canonical reasoning-effort signal (LOTE AZ resolver) as
+        // Forward the canonical reasoning-effort signal (`resolveReasoningEffort`) as
         // Chat Completions' native `reasoning_effort` for o-series/GPT-5.x
         // models. Only set when the caller actually expressed an effort —
         // an unset field lets OpenAI apply its own model default.
@@ -540,6 +589,7 @@ export class OpenAIAdapter extends ProviderAdapter {
       }
 
       // Execute the request using the appropriate endpoint
+      const tpmEstimate = this.estimateTokenCost(request);
       const rawResponse = await this.withRetry(
         async () => {
           return await this.executeModelRequest(
@@ -549,7 +599,7 @@ export class OpenAIAdapter extends ProviderAdapter {
           );
         },
         'model request',
-        this.estimateTokenCost(request),
+        tpmEstimate,
         options?.signal
       );
 
@@ -560,26 +610,18 @@ export class OpenAIAdapter extends ProviderAdapter {
         // Convert Responses API response to ChatCompletion format
         response = this.convertResponsesToChatCompletion(rawResponse, normalizedModel);
       } else {
-        // Type guard for chat completion response
-        const isChatCompletionResponse = (
-          res: unknown
-        ): res is OpenAI.Chat.Completions.ChatCompletion => {
-          return (
-            typeof res === 'object' &&
-            res !== null &&
-            'model' in res &&
-            'choices' in res &&
-            Array.isArray((res as { choices: unknown }).choices)
-          );
-        };
-
-        if (!isChatCompletionResponse(rawResponse)) {
-          throw new Error('Unexpected response format from OpenAI API');
-        }
-        response = rawResponse;
+        response = asChatCompletion(rawResponse);
       }
 
       const duration = Date.now() - startTime;
+
+      assertWellFormedChatResponse(response, {
+        provider: this.name,
+        endpoint,
+        log: this.providerLog,
+      });
+
+      await this.refundTpmSurplus(tpmEstimate, response.usage?.total_tokens);
 
       this.providerLog.debug(
         {
@@ -646,7 +688,16 @@ export class OpenAIAdapter extends ProviderAdapter {
         response_format: request.response_format as
           { type: 'json_object' } | { type: 'text' } | undefined,
         stream: true as const,
-        // Prompt caching (LOTE AW, 2026-09) — see the non-streaming
+        // Usage accounting (2026-11): OpenAI never sends `usage` on a stream
+        // unless asked, so every streamed request was recorded and debited
+        // at zero tokens (chat-routes reads chunk.usage; the engine fills
+        // zeros). The usage arrives as a trailing `choices: []` chunk that
+        // the read loop below folds into the terminal chunk.
+        stream_options: { include_usage: true },
+        // DI-TR-01 (CFM v3): server-derived replay seed — see the
+        // non-streaming chatCompletion()'s identical field.
+        ...(request.seed !== undefined ? { seed: request.seed } : {}),
+        // Prompt caching (added 2026-09) — see the non-streaming
         // chatCompletion()'s identical field for the rationale.
         prompt_cache_key: deriveSessionKey(request),
       };
@@ -667,7 +718,7 @@ export class OpenAIAdapter extends ProviderAdapter {
           : { max_tokens: requestedMaxTokens }),
       };
 
-      // Forward the canonical reasoning-effort signal (LOTE AZ resolver) as
+      // Forward the canonical reasoning-effort signal (`resolveReasoningEffort`) as
       // Chat Completions' native `reasoning_effort` for o-series/GPT-5.x
       // models — same detection helper as the non-streaming chatCompletion()
       // path above. Only set when the caller actually expressed an effort.
@@ -685,12 +736,13 @@ export class OpenAIAdapter extends ProviderAdapter {
         baseParams.top_p = 0.9; // Focused sampling
       }
 
+      const tpmEstimate = this.estimateTokenCost(request);
       const streamResponse = await this.withRetry(
         async () => {
           return this.getRequestClient().chat.completions.create(paramsWithMaxTokens);
         },
         'streaming chat completion',
-        this.estimateTokenCost(request)
+        tpmEstimate
       );
 
       // OpenAI SDK returns Stream<ChatCompletionChunk> when stream: true
@@ -709,6 +761,15 @@ export class OpenAIAdapter extends ProviderAdapter {
       // leak state through it.
       const toolCallState = new Map<number, { id: string; name: string }>();
 
+      // Usage accounting (2026-11): with stream_options.include_usage the
+      // SDK yields one trailing chunk that carries `usage` and `choices: []`.
+      // Fold that usage into the terminal (finish_reason) chunk instead of
+      // forwarding an empty-choices chunk: chat-routes reads the usage off
+      // the LAST chunk and several consumers index `choices[0]` unguarded.
+      // Only the terminal chunk is ever held back (until the trailer or the
+      // end of the stream), so first-chunk latency is unchanged.
+      let heldTerminal: ChatResponse | null = null;
+      let lastUsage: NonNullable<ChatResponse['usage']> | undefined;
       for await (const chunk of response) {
         if (firstChunk) {
           const duration = Date.now() - startTime;
@@ -716,11 +777,39 @@ export class OpenAIAdapter extends ProviderAdapter {
           firstChunk = false;
         }
 
-        yield this.convertStreamChunk(chunk, modelToUse, toolCallState);
+        const usage = this.extractStreamUsage(chunk);
+        if (usage) lastUsage = usage;
+        if (!Array.isArray(chunk.choices) || chunk.choices.length === 0) {
+          // Usage trailer (or an empty keep-alive): nothing to render.
+          if (heldTerminal && usage) heldTerminal.usage = usage;
+          continue;
+        }
+        if (heldTerminal) {
+          // A content chunk after a finish chunk (non-standard): release the
+          // held chunk first so ordering is preserved.
+          yield heldTerminal;
+          heldTerminal = null;
+        }
+        const converted = this.convertStreamChunk(chunk, modelToUse, toolCallState);
+        if (usage) converted.usage = usage;
+        if (converted.choices.some((choice) => choice.finish_reason !== null)) {
+          heldTerminal = converted;
+          continue;
+        }
+        yield converted;
       }
+      if (heldTerminal) yield heldTerminal;
+
+      // Reconcile the TPM reservation with the real count (#1050 did this
+      // for the non-streaming path only); unknown usage keeps the full
+      // reservation, conservative by design.
+      await this.refundTpmSurplus(tpmEstimate, lastUsage?.total_tokens);
 
       const totalDuration = Date.now() - startTime;
-      this.providerLog.debug({ duration: totalDuration }, 'Streaming completed');
+      this.providerLog.debug(
+        { duration: totalDuration, usage: lastUsage },
+        'Streaming completed'
+      );
     } catch (error: unknown) {
       const duration = Date.now() - startTime;
       this.providerLog.error(
@@ -877,8 +966,7 @@ export class OpenAIAdapter extends ProviderAdapter {
       }
 
       // Fetch the image and convert to buffer
-      const imageResponse = await fetch(imageData.url);
-      const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
+      const { body: imageBuffer } = await downloadProviderAsset(imageData.url, 'image');
 
       return {
         image: imageBuffer,
@@ -1249,6 +1337,22 @@ export class OpenAIAdapter extends ProviderAdapter {
 
     // If we have the model object, use metadata or infer from capabilities (preferred method)
     if (model) {
+      // 2026-11-07: discovery writes metadata.endpoint ONCE, at initial
+      // fetch time, before a later capability-inference pass can add
+      // video_generation from a keyword match (e.g. "sora" in the model
+      // id) that the initial openai-model-fetcher heuristic never checks
+      // for at all. The stale endpoint value is never recomputed, so
+      // sora-2/sora-2-pro keep metadata.endpoint:'chat_completions' even
+      // though their own capabilities array correctly says
+      // video_generation - live-proven: every real request failed
+      // "is not a video generation model" despite the DB tagging them
+      // correctly. A model whose own capabilities say video_generation is
+      // video, full stop; that signal is checked first and wins over a
+      // metadata.endpoint value that contradicts it.
+      if (model.capabilities?.includes('video_generation')) {
+        this.modelEndpointCache.set(normalized, 'videos');
+        return 'videos';
+      }
       // Check metadata first
       if (model.metadata && typeof model.metadata === 'object') {
         const endpoint = (model.metadata as Record<string, unknown>).endpoint;
@@ -1400,7 +1504,39 @@ export class OpenAIAdapter extends ProviderAdapter {
     ) {
       validated.max_completion_tokens = params.max_completion_tokens;
     }
-    // Canonical reasoning-effort forwarding (LOTE AZ): this whitelist is the
+    // Fields chatCompletion() sets above that this whitelist used to drop, so that
+    // a non-stream request lost its tools, its tool_choice, its structured-output
+    // format, its replay seed and its cache key without an error.
+    if (Array.isArray(params.tools) && params.tools.length > 0) {
+      validated.tools = params.tools as OpenAI.Chat.Completions.ChatCompletionTool[];
+      if (
+        params.tool_choice === 'auto' ||
+        params.tool_choice === 'none' ||
+        params.tool_choice === 'required' ||
+        (params.tool_choice !== null &&
+          typeof params.tool_choice === 'object' &&
+          (params.tool_choice as { type?: unknown }).type === 'function')
+      ) {
+        validated.tool_choice =
+          params.tool_choice as OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
+      }
+    }
+    if (
+      params.response_format !== null &&
+      typeof params.response_format === 'object' &&
+      ['json_object', 'text'].includes((params.response_format as { type?: string }).type ?? '')
+    ) {
+      validated.response_format = params.response_format as
+        | { type: 'json_object' }
+        | { type: 'text' };
+    }
+    if (typeof params.seed === 'number') {
+      validated.seed = params.seed;
+    }
+    if (typeof params.prompt_cache_key === 'string' && params.prompt_cache_key.length > 0) {
+      validated.prompt_cache_key = params.prompt_cache_key;
+    }
+    // Canonical reasoning-effort forwarding: this whitelist is the
     // ONLY thing standing between chatCompletion()'s `chatParams.reasoning_effort`
     // (set above, from `resolveReasoningEffort`) and the actual OpenAI wire
     // request — without this branch the field is silently dropped here and
@@ -1423,13 +1559,36 @@ export class OpenAIAdapter extends ProviderAdapter {
     if (typeof params.model !== 'string') {
       throw new Error('Invalid params: model must be a string');
     }
-    if (typeof params.input !== 'string') {
-      throw new Error('Invalid params: input must be a string');
+    if (typeof params.input !== 'string' && !Array.isArray(params.input)) {
+      throw new Error('Invalid params: input must be a string or an array of input items');
     }
     const validated: OpenAI.Responses.ResponseCreateParams = {
       model: params.model,
-      input: params.input,
+      input: params.input as string | OpenAI.Responses.ResponseInput,
     };
+
+    // System messages travel in `instructions` (extractInstructionsForResponses);
+    // dropping it here would silently lose them before the request reaches OpenAI.
+    if (typeof params.instructions === 'string' && params.instructions.length > 0) {
+      validated.instructions = params.instructions;
+    }
+    if (
+      params.tool_choice === 'auto' ||
+      params.tool_choice === 'none' ||
+      params.tool_choice === 'required'
+    ) {
+      validated.tool_choice = params.tool_choice;
+    } else if (
+      params.tool_choice !== null &&
+      typeof params.tool_choice === 'object' &&
+      (params.tool_choice as { type?: unknown }).type === 'function' &&
+      typeof (params.tool_choice as { name?: unknown }).name === 'string'
+    ) {
+      validated.tool_choice = {
+        type: 'function',
+        name: (params.tool_choice as { name: string }).name,
+      };
+    }
 
     // Add optional fields only if they are valid
     // Note: ResponseCreateParams only supports temperature, top_p, max_output_tokens, tools, and reasoning
@@ -1445,7 +1604,14 @@ export class OpenAIAdapter extends ProviderAdapter {
     if (params.tools !== undefined && params.tools !== null && Array.isArray(params.tools)) {
       validated.tools = params.tools;
     }
-    // Canonical reasoning-effort forwarding (LOTE AZ): same rationale as the
+    if (
+      params.text !== null &&
+      typeof params.text === 'object' &&
+      (params.text as { format?: { type?: unknown } }).format?.type === 'json_object'
+    ) {
+      validated.text = { format: { type: 'json_object' } };
+    }
+    // Canonical reasoning-effort forwarding: same rationale as the
     // `reasoning_effort` branch in toChatCompletionParams() above — without
     // this, the `responsesParams.reasoning` set in chatCompletion()'s
     // Responses-API branch is silently dropped here before the request ever
@@ -1814,44 +1980,179 @@ export class OpenAIAdapter extends ProviderAdapter {
   }
 
   /**
-   * Convert our messages to OpenAI format
+   * Convert our messages to Responses API input items (2026-11).
+   *
+   * Previously this returned ONLY the last user message as a bare string
+   * (with a literal 'Hello' fallback): on GPT-5.x / o-series models every
+   * earlier turn, every tool call/result and every image was silently
+   * dropped. Now:
+   *   - system messages are hoisted into `instructions` (see
+   *     extractInstructionsForResponses) and skipped here;
+   *   - user messages keep their text, and multimodal parts become
+   *     `input_text` / `input_image` content;
+   *   - assistant messages become assistant turns, and their tool calls
+   *     become `function_call` items;
+   *   - tool / function results become `function_call_output` items keyed by
+   *     `tool_call_id` (without an id the API cannot link the output, so the
+   *     text is kept as a labelled user turn rather than dropped).
+   * A request with no non-system message is a caller bug and is rejected
+   * instead of being replaced by a fabricated prompt.
    */
-  private convertMessagesForResponses(messages: ChatMessage[]): string {
-    // For Responses API, extract the text content from the last user message
-    // Based on OpenAI docs: input can be a string for simple text prompts
-    const lastUserMessage = messages.filter((m) => m.role === 'user').pop();
+  private convertMessagesForResponses(messages: ChatMessage[]): OpenAI.Responses.ResponseInput {
+    const input: OpenAI.Responses.ResponseInput = [];
 
-    if (!lastUserMessage) {
-      return 'Hello'; // Fallback for testing
+    for (const message of messages) {
+      if (message.role === 'system') continue;
+
+      if (message.role === 'tool' || message.role === 'function') {
+        const output = this.responsesTextFromContent(message.content);
+        if (typeof message.tool_call_id === 'string' && message.tool_call_id.length > 0) {
+          input.push({ type: 'function_call_output', call_id: message.tool_call_id, output });
+        } else {
+          const label = message.name ? `[tool result from ${message.name}]` : '[tool result]';
+          input.push({ role: 'user', content: `${label}\n${output}` });
+        }
+        continue;
+      }
+
+      if (message.role === 'assistant') {
+        const text = this.responsesTextFromContent(message.content);
+        if (text.length > 0) {
+          input.push({ role: 'assistant', content: text });
+        }
+        const calls: Array<{ id?: string; function?: { name?: unknown; arguments?: unknown } }> =
+          Array.isArray(message.tool_calls)
+            ? message.tool_calls
+            : message.function_call
+              ? [{ function: message.function_call }]
+              : [];
+        for (const call of calls) {
+          const name = call?.function?.name;
+          if (typeof name !== 'string' || name.length === 0) continue;
+          const rawArgs = call.function?.arguments;
+          input.push({
+            type: 'function_call',
+            call_id: call.id && call.id.length > 0 ? call.id : `call_${input.length}`,
+            name,
+            arguments: typeof rawArgs === 'string' ? rawArgs : JSON.stringify(rawArgs ?? {}),
+          });
+        }
+        continue;
+      }
+
+      // user (and any unknown role, treated as user input)
+      if (typeof message.content === 'string') {
+        input.push({ role: 'user', content: message.content });
+        continue;
+      }
+      if (Array.isArray(message.content)) {
+        const parts: OpenAI.Responses.ResponseInputMessageContentList = [];
+        for (const part of message.content) {
+          if (!part || typeof part !== 'object') continue;
+          const p = part as {
+            type?: unknown;
+            text?: unknown;
+            image_url?: { url?: unknown; detail?: unknown } | string;
+          };
+          if (p.type === 'image_url') {
+            const url =
+              typeof p.image_url === 'string'
+                ? p.image_url
+                : typeof p.image_url?.url === 'string'
+                  ? p.image_url.url
+                  : undefined;
+            if (url) {
+              const detail = typeof p.image_url === 'object' ? p.image_url?.detail : undefined;
+              parts.push({
+                type: 'input_image',
+                image_url: url,
+                detail: detail === 'low' || detail === 'high' ? detail : 'auto',
+              });
+            }
+          } else if (typeof p.text === 'string' && p.text.length > 0) {
+            parts.push({ type: 'input_text', text: p.text });
+          }
+        }
+        if (parts.length > 0) {
+          input.push({ role: 'user', content: parts });
+        } else {
+          input.push({ role: 'user', content: this.responsesTextFromContent(message.content) });
+        }
+      }
     }
 
-    // Extract text content from message
-    if (typeof lastUserMessage.content === 'string') {
-      return lastUserMessage.content;
+    if (input.length === 0) {
+      throw new Error(
+        'Responses API request needs at least one non-system message (nothing to send as input)'
+      );
     }
+    return input;
+  }
 
-    // Handle multimodal content - extract text parts
-    if (Array.isArray(lastUserMessage.content)) {
-      const textParts = lastUserMessage.content
-        .filter((item): item is { type: 'text'; text: string } => {
-          if (typeof item !== 'object' || item === null) {
-            return false;
-          }
-          if (!('type' in item) || item.type !== 'text') {
-            return false;
-          }
-          if ('text' in item && typeof (item as { text: unknown }).text === 'string') {
-            return true;
-          }
-          return false;
-        })
-        .map((item) => (item as { type: 'text'; text: string }).text)
-        .join(' ');
+  /** Text view of a message's content (string, or the text parts of an array). */
+  private responsesTextFromContent(content: ChatMessage['content']): string {
+    if (typeof content === 'string') return content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .map((part) =>
+        part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+          ? (part as { text: string }).text
+          : ''
+      )
+      .filter((t) => t.length > 0)
+      .join(' ');
+  }
 
-      return textParts || 'Hello'; // Fallback if no text found
+  /**
+   * System messages for the Responses API's dedicated `instructions` field,
+   * concatenated in order. Without this every `system` message (identity
+   * policy, behavioral guardrails, language directive) was dropped on this
+   * path before the request ever reached OpenAI.
+   */
+  private extractInstructionsForResponses(messages: ChatMessage[]): string | undefined {
+    const systemTexts = messages
+      .filter((m) => m.role === 'system')
+      .map((m) => this.responsesTextFromContent(m.content))
+      .filter((text) => text.length > 0);
+    return systemTexts.length > 0 ? systemTexts.join('\n\n') : undefined;
+  }
+
+  /** Chat-shaped function tools -> the Responses API's flat FunctionTool shape. */
+  private convertToolsForResponses(tools: ChatRequest['tools']): OpenAI.Responses.FunctionTool[] {
+    if (!Array.isArray(tools)) return [];
+    const out: OpenAI.Responses.FunctionTool[] = [];
+    for (const tool of tools) {
+      const t = tool as {
+        type?: unknown;
+        function?: { name?: unknown; description?: unknown; parameters?: unknown; strict?: unknown };
+      };
+      if (t?.type !== 'function' || typeof t.function?.name !== 'string') continue;
+      out.push({
+        type: 'function',
+        name: t.function.name,
+        description: typeof t.function.description === 'string' ? t.function.description : null,
+        parameters:
+          t.function.parameters && typeof t.function.parameters === 'object'
+            ? (t.function.parameters as Record<string, unknown>)
+            : { type: 'object', properties: {} },
+        strict: t.function.strict === true,
+      });
     }
+    return out;
+  }
 
-    return String(lastUserMessage.content || 'Hello');
+  /** Chat-shaped tool_choice -> Responses API tool_choice (undefined when not expressible). */
+  private convertToolChoiceForResponses(
+    toolChoice: unknown
+  ): 'auto' | 'none' | 'required' | { type: 'function'; name: string } | undefined {
+    if (toolChoice === 'auto' || toolChoice === 'none' || toolChoice === 'required') return toolChoice;
+    if (toolChoice && typeof toolChoice === 'object') {
+      const tc = toolChoice as { type?: unknown; function?: { name?: unknown } };
+      if (tc.type === 'function' && typeof tc.function?.name === 'string') {
+        return { type: 'function', name: tc.function.name };
+      }
+    }
+    return undefined;
   }
 
   private async convertMessages(
@@ -2218,54 +2519,127 @@ export class OpenAIAdapter extends ProviderAdapter {
       typeof response !== 'object' ||
       response === null ||
       !('id' in response) ||
-      !('output' in response || 'text' in response)
+      !('output' in response || 'text' in response || 'output_text' in response)
     ) {
       throw new Error('Invalid Responses API response format');
     }
 
+    // Real Response objects (2026-11) carry `output` as an ARRAY of items
+    // (message / function_call / reasoning / web_search_call ...), token counts
+    // as `input_tokens` / `output_tokens`, and `created_at`. The previous
+    // converter read `output` as a string and `usage.prompt_tokens`: the chat
+    // content became an array and usage was always zero on this path. Legacy
+    // string shapes (`output` / `text`) are still accepted for mocks.
     const responsesObj = response as {
       id: string;
-      output?: string;
-      text?: string;
+      output?: unknown;
+      output_text?: unknown;
+      text?: unknown;
+      status?: unknown;
+      incomplete_details?: { reason?: unknown } | null;
       usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        total_tokens?: number;
         prompt_tokens?: number;
         completion_tokens?: number;
-        total_tokens?: number;
       };
       created?: number;
+      created_at?: number;
     };
 
-    const content = responsesObj.output || responsesObj.text || '';
+    const texts: string[] = [];
+    const toolCalls: OpenAI.Chat.Completions.ChatCompletionMessageFunctionToolCall[] = [];
+    let refusal: string | null = null;
+
+    if (Array.isArray(responsesObj.output)) {
+      for (const item of responsesObj.output) {
+        if (!item || typeof item !== 'object') continue;
+        const it = item as {
+          type?: unknown;
+          content?: unknown;
+          call_id?: unknown;
+          id?: unknown;
+          name?: unknown;
+          arguments?: unknown;
+        };
+        if (it.type === 'message' && Array.isArray(it.content)) {
+          for (const part of it.content) {
+            const p = part as { type?: unknown; text?: unknown; refusal?: unknown };
+            if (p?.type === 'output_text' && typeof p.text === 'string') {
+              texts.push(p.text);
+            } else if (p?.type === 'refusal' && typeof p.refusal === 'string') {
+              refusal = p.refusal;
+            }
+          }
+        } else if (it.type === 'function_call' && typeof it.name === 'string') {
+          const callId =
+            typeof it.call_id === 'string' && it.call_id.length > 0
+              ? it.call_id
+              : typeof it.id === 'string'
+                ? it.id
+                : `call_${toolCalls.length}`;
+          toolCalls.push({
+            id: callId,
+            type: 'function',
+            function: {
+              name: it.name,
+              arguments:
+                typeof it.arguments === 'string' ? it.arguments : JSON.stringify(it.arguments ?? {}),
+            },
+          });
+        }
+      }
+    } else if (typeof responsesObj.output === 'string') {
+      texts.push(responsesObj.output);
+    }
+    if (texts.length === 0 && typeof responsesObj.output_text === 'string') {
+      texts.push(responsesObj.output_text);
+    }
+    if (texts.length === 0 && typeof responsesObj.text === 'string') {
+      texts.push(responsesObj.text);
+    }
+
+    const content = texts.join('');
+    const incompleteReason = responsesObj.incomplete_details?.reason;
+    const finishReason: 'stop' | 'length' | 'tool_calls' | 'content_filter' =
+      toolCalls.length > 0
+        ? 'tool_calls'
+        : responsesObj.status === 'incomplete' && incompleteReason === 'max_output_tokens'
+          ? 'length'
+          : responsesObj.status === 'incomplete' && incompleteReason === 'content_filter'
+            ? 'content_filter'
+            : 'stop';
+
+    const usage = responsesObj.usage;
+    const promptTokens = usage?.input_tokens ?? usage?.prompt_tokens ?? 0;
+    const completionTokens = usage?.output_tokens ?? usage?.completion_tokens ?? 0;
+    const totalTokens = usage?.total_tokens ?? promptTokens + completionTokens;
     const now = Math.floor(Date.now() / 1000);
 
     return {
       id: responsesObj.id || `resp-${Date.now()}`,
       object: 'chat.completion',
-      created: responsesObj.created || now,
+      created: responsesObj.created ?? responsesObj.created_at ?? now,
       model: model,
       choices: [
         {
           index: 0,
           message: {
             role: 'assistant',
-            content: content,
-            refusal: null,
+            content: content.length > 0 ? content : toolCalls.length > 0 ? null : '',
+            refusal,
+            ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
           },
-          finish_reason: 'stop',
+          finish_reason: finishReason,
           logprobs: null,
         },
       ],
-      usage: responsesObj.usage
-        ? {
-            prompt_tokens: responsesObj.usage.prompt_tokens || 0,
-            completion_tokens: responsesObj.usage.completion_tokens || 0,
-            total_tokens: responsesObj.usage.total_tokens || 0,
-          }
-        : {
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            total_tokens: 0,
-          },
+      usage: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: totalTokens,
+      },
     };
   }
 
@@ -2404,6 +2778,29 @@ export class OpenAIAdapter extends ProviderAdapter {
    * (non-optional) `ToolCall` shape and were previously dropped outright,
    * silently truncating/corrupting multi-fragment tool-call arguments.
    */
+  /**
+   * Usage accounting (2026-11): on a stream, `usage` only arrives when
+   * `stream_options.include_usage` is set (see chatCompletionStream), as a
+   * trailing `choices: []` chunk; some OpenAI-compatible gateways put it on
+   * the terminal chunk instead. Normalize either into the ChatResponse
+   * usage shape, or `undefined` when nothing countable arrived.
+   */
+  private extractStreamUsage(
+    chunk: ChatCompletionChunk
+  ): NonNullable<ChatResponse['usage']> | undefined {
+    const usage = chunk.usage;
+    if (!usage || typeof usage !== 'object') return undefined;
+    const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0;
+    const completion =
+      typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0;
+    if (prompt <= 0 && completion <= 0) return undefined;
+    const total =
+      typeof usage.total_tokens === 'number' && usage.total_tokens > 0
+        ? usage.total_tokens
+        : prompt + completion;
+    return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: total };
+  }
+
   private convertStreamChunk(
     chunk: ChatCompletionChunk,
     requestedModel: string,
@@ -2646,10 +3043,10 @@ export class OpenAIAdapter extends ProviderAdapter {
    * Handle chat completion for realtime models using WebSocket
    */
   private async handleRealtimeChat(request: ChatRequest): Promise<ChatResponse> {
-    // Initialize realtime client if needed
-    if (!this.realtimeClient) {
-      this.realtimeClient = new OpenAIRealtimeClient(this.config.apiKey);
-    }
+    // One upstream session per request. The client holds a conversation and an
+    // open socket, so sharing it across requests (it used to live on the adapter)
+    // would feed one tenant's messages into another tenant's session.
+    const realtimeClient = new OpenAIRealtimeClient(this.config.apiKey);
 
     // Get model dynamically if not specified
     const modelToUse = request.model || (await this.getDefaultRealtimeModel());
@@ -2665,13 +3062,13 @@ export class OpenAIAdapter extends ProviderAdapter {
     };
 
     try {
-      await this.realtimeClient.connect(sessionConfig);
+      await realtimeClient.connect(sessionConfig);
 
       // Send the user's message
       const lastMessage = request.messages[request.messages.length - 1];
       if (lastMessage) {
         if (typeof lastMessage.content === 'string') {
-          this.realtimeClient.sendText(lastMessage.content);
+          realtimeClient.sendText(lastMessage.content);
         } else if (Array.isArray(lastMessage.content)) {
           // Handle multimodal content - extract text
           const textContent = lastMessage.content
@@ -2679,13 +3076,13 @@ export class OpenAIAdapter extends ProviderAdapter {
             .map((item) => item.text || '')
             .join(' ');
           if (textContent) {
-            this.realtimeClient.sendText(textContent);
+            realtimeClient.sendText(textContent);
           }
         }
       }
 
       // Request a response
-      this.realtimeClient.requestResponse();
+      realtimeClient.requestResponse();
 
       // Wait for response with timeout
       const response = await new Promise<ChatResponse>((resolve, reject) => {
@@ -2710,8 +3107,8 @@ export class OpenAIAdapter extends ProviderAdapter {
             clearTimeout(timeout);
 
             // Clean up event listeners
-            this.realtimeClient?.removeListener('response.done', responseHandler);
-            this.realtimeClient?.removeListener('error', errorHandler);
+            realtimeClient.removeListener('response.done', responseHandler);
+            realtimeClient.removeListener('error', errorHandler);
 
             // Convert realtime response to ChatResponse format
             const chatResponse: ChatResponse = {
@@ -2742,13 +3139,13 @@ export class OpenAIAdapter extends ProviderAdapter {
 
         const errorHandler = (err: unknown) => {
           clearTimeout(timeout);
-          this.realtimeClient?.removeListener('response.done', responseHandler);
-          this.realtimeClient?.removeListener('error', errorHandler);
+          realtimeClient.removeListener('response.done', responseHandler);
+          realtimeClient.removeListener('error', errorHandler);
           reject(err);
         };
 
-        this.realtimeClient?.on('response.done', responseHandler);
-        this.realtimeClient?.on('error', errorHandler);
+        realtimeClient.on('response.done', responseHandler);
+        realtimeClient.on('error', errorHandler);
       });
 
       return response;
@@ -2762,6 +3159,10 @@ export class OpenAIAdapter extends ProviderAdapter {
         'Realtime chat completion failed'
       );
       throw error instanceof Error ? error : new Error(String(error));
+    } finally {
+      realtimeClient.removeAllListeners();
+      realtimeClient.on('error', () => undefined);
+      realtimeClient.disconnect();
     }
   }
 
@@ -2988,20 +3389,17 @@ export class OpenAIAdapter extends ProviderAdapter {
           model: normalizedModel,
           input: request.query,
           max_output_tokens: 1500,
-          tools: [
-            {
-              type: 'web_search_preview',
-              web_search_preview: {
-                max_results:
-                  typeof request.maxResults === 'number' ? Math.max(1, request.maxResults) : 5,
-              },
-            },
-          ],
+          // The Responses API's search tool takes no result count: its fields sit
+          // beside `type`, not under a key of the same name.
+          tools: [{ type: 'web_search_preview' }],
         });
       }, 'web search');
 
       const normalized = this.convertResponsesToChatCompletion(rawResponse, normalizedModel);
       const content = this.extractTextFromChatContent(normalized.choices?.[0]?.message?.content);
+      // Sources are the citations the search tool attached to the answer, and
+      // only those: no entry is made up to hold the answer text.
+      const cited = extractCitedSearchOutput(rawResponse);
 
       this.providerLog.info(
         {
@@ -3015,14 +3413,7 @@ export class OpenAIAdapter extends ProviderAdapter {
         text: content,
         raw: {
           answer: content,
-          results: [
-            {
-              title: 'OpenAI web search result',
-              url: '',
-              content,
-              score: 0.5,
-            },
-          ],
+          results: cited.results,
           response: rawResponse,
         },
       };
@@ -3227,12 +3618,11 @@ export class OpenAIAdapter extends ProviderAdapter {
         imageBuffer = Buffer.from(firstImage.b64_json, 'base64');
       } else if (firstImage.url) {
         // URL response - download image
-        const imageResponse = await fetch(firstImage.url);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        imageBuffer = Buffer.from(arrayBuffer);
+        const imageAsset = await downloadProviderAsset(firstImage.url, 'image');
+        imageBuffer = imageAsset.body;
 
         // Detect format from content-type or URL
-        const contentType = imageResponse.headers.get('content-type');
+        const contentType = imageAsset.contentType;
         if (contentType?.includes('png')) format = 'png';
         else if (contentType?.includes('jpeg')) format = 'jpg';
         else if (contentType?.includes('webp')) format = 'webp';
@@ -3329,12 +3719,11 @@ export class OpenAIAdapter extends ProviderAdapter {
         imageBuffer = Buffer.from(firstImage.b64_json, 'base64');
       } else if (firstImage.url) {
         // URL response - download image
-        const imageResponse = await fetch(firstImage.url);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        imageBuffer = Buffer.from(arrayBuffer);
+        const imageAsset = await downloadProviderAsset(firstImage.url, 'image');
+        imageBuffer = imageAsset.body;
 
         // Detect format from content-type or URL
-        const contentType = imageResponse.headers.get('content-type');
+        const contentType = imageAsset.contentType;
         if (contentType?.includes('png')) format = 'png';
         else if (contentType?.includes('jpeg')) format = 'jpg';
         else if (contentType?.includes('webp')) format = 'webp';
@@ -3422,12 +3811,11 @@ export class OpenAIAdapter extends ProviderAdapter {
         imageBuffer = Buffer.from(firstImage.b64_json, 'base64');
       } else if (firstImage.url) {
         // URL response - download image
-        const imageResponse = await fetch(firstImage.url);
-        const arrayBuffer = await imageResponse.arrayBuffer();
-        imageBuffer = Buffer.from(arrayBuffer);
+        const imageAsset = await downloadProviderAsset(firstImage.url, 'image');
+        imageBuffer = imageAsset.body;
 
         // Detect format from content-type or URL
-        const contentType = imageResponse.headers.get('content-type');
+        const contentType = imageAsset.contentType;
         if (contentType?.includes('png')) format = 'png';
         else if (contentType?.includes('jpeg')) format = 'jpg';
         else if (contentType?.includes('webp')) format = 'webp';
@@ -3474,18 +3862,35 @@ export class OpenAIAdapter extends ProviderAdapter {
    * Content Moderation - REAL IMPLEMENTATION
    * Uses OpenAI's moderation API to classify content
    */
+  /** The default moderation model of this API reads images as well as text. */
+  get supportsImageModeration(): boolean {
+    return true;
+  }
+
   async moderate(model: Model, request: ModerationRequest): Promise<ModerationResponse> {
     const startTime = Date.now();
 
     try {
+      const images = request.images ?? [];
       this.providerLog.debug(
-        { model: model.name, textLength: request.text.length },
+        { model: model.name, textLength: request.text.length, imageCount: images.length },
         'Calling OpenAI Moderation API'
       );
 
       // OpenAI moderation API doesn't require a model parameter
       const response = await this.getRequestClient().moderations.create({
-        input: request.text,
+        input:
+          images.length > 0
+            ? [
+                ...(request.text.length > 0
+                  ? [{ type: 'text' as const, text: request.text }]
+                  : []),
+                ...images.map((url) => ({
+                  type: 'image_url' as const,
+                  image_url: { url },
+                })),
+              ]
+            : request.text,
       });
 
       const durationMs = Date.now() - startTime;

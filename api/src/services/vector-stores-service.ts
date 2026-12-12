@@ -28,6 +28,9 @@ import { Prisma } from '@/generated/prisma/index.js';
 import { toPrismaJsonValue } from './assistants-service-helpers';
 import { FilesService } from './files-service';
 import { VectorStoreIngestService, type SearchChunkHit } from './vector-store-ingest-service';
+import { PdfLayoutParser } from './documents/document-parser';
+import { resolveSearchMode } from './documents/hybrid-search';
+import { ingestFileContent } from './documents/vector-store-document-ingest';
 import type {
   CreateVectorStoreRequest,
   ModifyVectorStoreRequest,
@@ -98,9 +101,16 @@ export class VectorStoresService {
    *   ingest/search engine). Production uses the real GCS-backed FilesService
    *   and the pgvector-backed VectorStoreIngestService.
    */
-  constructor(deps?: { filesService?: FilesService; ingestService?: VectorStoreIngestService }) {
+  private readonly pdfParser: Pick<PdfLayoutParser, 'parse'>;
+
+  constructor(deps?: {
+    filesService?: FilesService;
+    ingestService?: VectorStoreIngestService;
+    pdfParser?: Pick<PdfLayoutParser, 'parse'>;
+  }) {
     this.filesService = deps?.filesService ?? new FilesService();
     this.ingestService = deps?.ingestService ?? new VectorStoreIngestService();
+    this.pdfParser = deps?.pdfParser ?? new PdfLayoutParser();
   }
 
   /**
@@ -821,16 +831,11 @@ export class VectorStoresService {
         requestId,
       });
 
-      const text = decodeTextContent(fileContent.content, fileContent.contentType);
-
-      const result = await this.ingestService.ingestFile({
-        vectorStoreId,
-        vectorStoreFileId,
-        fileId,
-        organizationId: userContext.organizationId,
-        content: text,
-        metadata: { filename: fileContent.filename },
-      });
+      const result = await ingestFileContent(
+        { ingest: this.ingestService, pdfParser: this.pdfParser, decodeText: decodeTextContent },
+        { vectorStoreId, vectorStoreFileId, fileId, organizationId: userContext.organizationId },
+        fileContent
+      );
 
       await prisma.vectorStoreFile.update({
         where: { id: vectorStoreFileId },
@@ -874,6 +879,7 @@ export class VectorStoresService {
    */
   async searchVectorStore(options: SearchVectorStoreRequest): Promise<SearchVectorStoreResponse> {
     const { vectorStoreId, query, top_k, file_ids, userContext, requestId } = options;
+    const searchMode = resolveSearchMode(options.search_mode);
 
     log.info({ requestId, vectorStoreId, top_k }, 'Searching vector store');
 
@@ -899,6 +905,8 @@ export class VectorStoresService {
       query,
       topK: top_k,
       fileIds: file_ids,
+      mode: searchMode,
+      efSearch: options.ef_search,
     });
 
     // Touch last_active_at (search counts as activity for expiration anchoring).
@@ -909,6 +917,7 @@ export class VectorStoresService {
     return {
       object: 'vector_store.search_results',
       search_query: query,
+      search_mode: searchMode,
       data: hits.map((hit) => ({
         file_id: hit.fileId,
         score: hit.score,
@@ -918,6 +927,15 @@ export class VectorStoresService {
           hit.metadata && typeof hit.metadata === 'object'
             ? (hit.metadata as Record<string, unknown>)
             : {},
+        ...(hit.fusedScore !== undefined
+          ? {
+              ranking: {
+                fused_score: hit.fusedScore,
+                vector_rank: hit.vectorRank ?? null,
+                lexical_rank: hit.lexicalRank ?? null,
+              },
+            }
+          : {}),
       })),
       has_more: false,
       next_page: null,

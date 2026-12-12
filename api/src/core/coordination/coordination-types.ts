@@ -57,6 +57,33 @@ export const AGGREGATION_METHODS = [
 ] as const;
 export type AggregationMethod = (typeof AGGREGATION_METHODS)[number];
 
+/**
+ * TODO (not scheduled, needs a product decision): there is deliberately no
+ * "self-consistency" method in this list, meaning k samples of the SAME model
+ * on the SAME prompt aggregated by majority vote or mean (Wang et al.).
+ *
+ * Every method above is consumed by `sensitivity-aggregator.aggregateSignals`,
+ * `collective-synthesis-aggregator.ts` and `per-agent-state.ts` +
+ * `coordinate-median-consensus.ts`, which operate on
+ * `CoordinationSignal`/`VariableState`: decisions plus sensitivities (an
+ * agent's conditional willingness to change its decision) from heterogeneous
+ * agents, accumulated across coordination rounds with risk, convergence and
+ * topology bookkeeping. Resampling one model does not produce real
+ * sensitivities, so forcing it through this pipeline would fabricate that
+ * shape instead of reusing it.
+ *
+ * The right home is a sibling of the multi-model majority gate in
+ * `consensus-strategy.ts` (`selfConsistency` in
+ * `verification/best-of-n-verifier.ts`, covered by
+ * `consensus-strategy.majority-self-consistency.test.ts`): extract an answer
+ * key from k raw completions and vote, with no sensitivity protocol. That gate
+ * always votes across k distinct models from the eligible pool; nothing
+ * samples a single model k times. Closing that gap is an orchestration-layer
+ * decision (which strategy invokes it, the cost multiplier for re-sampling one
+ * model k times, and how it sits next to the existing gate so operators do not
+ * face two "self-consistency" knobs).
+ */
+
 // ============================================
 // Sensitivity — conditional flexibility of a single agent
 // ============================================
@@ -94,6 +121,24 @@ export interface AgentDecision {
 }
 
 // ============================================
+// SignalParentRef — 0007b DAG edge into a signal's parents
+// ============================================
+
+/**
+ * 0007b — a textual reference to one parent signal within the same
+ * collective run. `agentId` follows the per-strategy conventions
+ * (`debater-<name>-round-<N>`, `<role>-turn-<N>`,
+ * `<role>-<name>-round-<N>`, or the strategy-provided id for the
+ * generic path); the composite `(round, agentId)` resolves uniquely
+ * per run. No self-FK: persistence batches don't know row ids at
+ * build time.
+ */
+export interface SignalParentRef {
+  round: number;
+  agentId: string;
+}
+
+// ============================================
 // CoordinationSignal — a single agent's complete output for one round
 // ============================================
 
@@ -110,6 +155,17 @@ export interface CoordinationSignal {
   modelId: string;
   providerId: string;
   role?: string;
+  /** 0007a — 0-based position of this agent within its round's fan-out
+   *  (lets a DAG of the run be reconstructed from persisted signals). */
+  participantIndex?: number;
+  /**
+   * 0007b — textual parent edges into this run's DAG. Refs are
+   * `(round, agentId)` pairs that must resolve against signals of the
+   * same run. `[]` is an explicit root; omitted/undefined means the
+   * builder had no basis to derive edges. Derived centrally by the
+   * persistence builders — strategies never set this.
+   */
+  parents?: SignalParentRef[];
 
   /** The agent's decision */
   decision: AgentDecision;
@@ -380,6 +436,15 @@ export interface CoordinationConfig {
    * per-agent flag is on.
    */
   topologyKind: 'fully_connected' | 'ring' | 'small_world' | 'sparse_random';
+  /**
+   * 0007a — per-branch observer events. When enabled, `BaseStrategy.executeModel`
+   * emits one `model_response` observer event per fanned-out execution that
+   * opted in via the `branch` argument, carrying `participantIndex`/`role`
+   * (never model identity — observer chunks bypass branding). Also suppresses
+   * debate-strategy's legacy manual per-debater emission to avoid duplicates.
+   * Default `false`.
+   */
+  branchEventsEnabled: boolean;
 }
 
 // ============================================
@@ -404,6 +469,7 @@ export const DEFAULT_COORDINATION_CONFIG: CoordinationConfig = {
   entropySeedEnabled: false,
   perAgentStateEnabled: false,
   topologyKind: 'fully_connected',
+  branchEventsEnabled: false,
 };
 
 /**
@@ -434,6 +500,7 @@ export function getCoordinationConfigFromEnv(): CoordinationConfig {
     entropySeedEnabled: env('CI_COLLECTIVE_ENTROPY_SEED_ENABLED', 'false') === 'true',
     perAgentStateEnabled: env('CI_COLLECTIVE_PER_AGENT_STATE_ENABLED', 'false') === 'true',
     topologyKind: parseTopologyKind(env('CI_COLLECTIVE_TOPOLOGY_KIND', 'fully_connected')),
+    branchEventsEnabled: env('CI_COLLECTIVE_BRANCH_EVENTS_ENABLED', 'false') === 'true',
   };
 }
 

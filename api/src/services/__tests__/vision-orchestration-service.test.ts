@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * VisionOrchestrationService — LOTE AP.
+ * VisionOrchestrationService — native vision executor.
  *
  * `vision`, `image_captioning` and `visual_question_answering` all DECLARED
  * `executionPath: ['native_adapter', ...]` while no native executor existed,

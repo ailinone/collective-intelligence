@@ -94,7 +94,41 @@ process.stdin.on('end', () => {
   const dir = path.join(root, 'tests', 'evals');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, name);
-  fs.writeFileSync(file, zlib.gunzipSync(Buffer.from(payload, 'base64')));
+
+  // Two payload formats:
+  //  - legacy: a single base64(gzip(script)) — one file, the entry script.
+  //  - current: JSON {"files":[{"path":"<rel>","body":"<base64 gzip>"}]} — the
+  //    entry script plus helper modules it imports (e.g. lib/chat-client.mjs).
+  const SAFE_PATH = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
+  if (payload.startsWith('{')) {
+    let manifest;
+    try {
+      manifest = JSON.parse(payload);
+    } catch (err) {
+      console.error(`eval-overlay-runner: payload is not valid JSON: ${err && err.message ? err.message : err}`);
+      process.exit(2);
+    }
+    const files = Array.isArray(manifest && manifest.files) ? manifest.files : null;
+    if (!files || files.length === 0) {
+      console.error('eval-overlay-runner: JSON payload has no files[] entries');
+      process.exit(2);
+    }
+    for (const f of files) {
+      if (!f || !SAFE_PATH.test(String(f.path)) || String(f.path).split('/').includes('..')) {
+        console.error(`eval-overlay-runner: refusing unsafe staged path '${f && f.path}'`);
+        process.exit(2);
+      }
+      const target = path.join(dir, String(f.path));
+      if (!target.startsWith(dir + path.sep) && target !== dir) {
+        console.error(`eval-overlay-runner: refusing staged path outside evals dir '${f.path}'`);
+        process.exit(2);
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, zlib.gunzipSync(Buffer.from(String(f.body), 'base64')));
+    }
+  } else {
+    fs.writeFileSync(file, zlib.gunzipSync(Buffer.from(payload, 'base64')));
+  }
 
   process.env.EVAL_BEARER_TOKEN = token;
   const args = (process.env.EVAL_ARGS || '').split(' ').filter(Boolean);
@@ -114,6 +148,9 @@ process.stdin.on('end', () => {
   delete process.env.EVAL_SOFT_TIMEOUT_S;
   import(pathToFileURL(file).href).catch((err) => {
     console.error(`eval-overlay-runner: ${name} failed: ${err && err.stack ? err.stack : err}`);
-    process.exit(1);
+    // A benchmark that never loaded (missing local module, bad path) measured
+    // nothing — that is a packaging/harness error, not a quality regression,
+    // so exit 2 (the caller's verdict step fails the job on 2, warns on 1).
+    process.exit(err && (err.code === 'ERR_MODULE_NOT_FOUND' || err.code === 'MODULE_NOT_FOUND') ? 2 : 1);
   });
 });

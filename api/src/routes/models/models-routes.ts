@@ -56,6 +56,13 @@ import { buildStrategyDescriptorById } from './strategy-descriptors';
 // CAT-001/A2: the dedicated chat service identity may not bulk-export the
 // catalog (?all=true / ?scope=all) on these list routes.
 import { rejectCatalogBulkForChatServicePreHandler } from '@/services/chat-service-identity';
+// ci#735: origin-side dedup of duplicate logical-model rows (same model id
+// offered by N providers shipped N rows per page in prod).
+import {
+  dedupRankedEntries,
+  noteCatalogDedupCollapsed,
+  resolveCatalogDedupEnabled,
+} from './models-dedup';
 
 const CHAT_CAPABILITIES = new Set(['chat', 'text_generation', 'streaming']);
 const OPENAI_CHAT_ENDPOINTS = new Set([
@@ -351,7 +358,8 @@ const MODELS_LIST_QUERYSTRING_SCHEMA = {
     },
     modality: {
       type: 'string',
-      description: 'Filter to models whose `modalities` (input or output) contain this value (e.g. text, image).',
+      description:
+        'Filter to models whose `modalities` (input or output) contain this value (e.g. text, image).',
     },
   },
   additionalProperties: false,
@@ -384,7 +392,11 @@ const MODELS_LIST_RESPONSE_200_SCHEMA = {
           description:
             'After applying optional endpoint + search/provider/capability/modality filters (full filtered result set being paged)',
         },
-        returned: { type: 'number', description: 'Rows in THIS page (length of data array, INCLUDING the additive ailin-* alias rows)' },
+        returned: {
+          type: 'number',
+          description:
+            'Rows in THIS page (length of data array, INCLUDING the additive ailin-* alias rows)',
+        },
         aliases: {
           type: 'number',
           description:
@@ -394,6 +406,11 @@ const MODELS_LIST_RESPONSE_200_SCHEMA = {
           type: 'number',
           description:
             'Additive <strategy>:<tier> composite rows (e.g. consensus:large) prepended to data, right after the ailin-* aliases. Same treatment as aliases: NOT included in catalog/runnable/scoped/matched, and exempt from limit/offset.',
+        },
+        dedupCollapsed: {
+          type: 'number',
+          description:
+            'Duplicate logical-model rows removed by the origin-side dedup pass (ci#735). 0 while MODELS_CATALOG_DEDUP is off. matched/total are post-dedup when the flag is on.',
         },
       },
       required: ['catalog', 'runnable', 'scoped', 'matched', 'returned'],
@@ -411,7 +428,8 @@ const MODELS_LIST_RESPONSE_200_SCHEMA = {
         },
         returned: {
           type: 'number',
-          description: 'Rows in this page (== counts.returned == data.length, INCLUDING additive ailin-* alias rows)',
+          description:
+            'Rows in this page (== counts.returned == data.length, INCLUDING additive ailin-* alias rows)',
         },
         hasMore: { type: 'boolean', description: 'True when more rows exist beyond this page' },
         nextOffset: {
@@ -511,6 +529,12 @@ const MODELS_LIST_RESPONSE_200_SCHEMA = {
           },
           performance: { type: 'object' },
           status: { type: 'string' },
+          alsoOfferedBy: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Other providers offering this same logical model (ci#735 origin-side dedup). Present only when this row survived dedup as its group representative AND at least one other provider was collapsed into it; absent for singleton rows.',
+          },
         },
       },
     },
@@ -739,9 +763,39 @@ export async function registerModelRoutes(
           'Applied server-side search filters'
         );
       }
+      // ── Origin-side dedup (ci#735, MODELS_CATALOG_DEDUP) ─────────────────
+      // The DB catalog is provider-scoped (uid = MD5(provider ':' model_id)),
+      // so one logical model offered by N providers is N ranked rows; the chat
+      // frontend dedupes as a palliative (chat#111) while pagination.total
+      // overstated. When the flag is on, collapse to one row per equivalence
+      // group AFTER ranking+filters (the surviving row is the group's
+      // best-ranked representative) so counts.matched, facets and
+      // pagination.total all describe the post-dedup set. Flag off = the
+      // original array reference flows through, byte-identical legacy path.
+      let catalogEntries = filteredEntries;
+      let dedupCollapsed = 0;
+      let alsoOfferedBy: ReadonlyMap<RankedEntry, readonly string[]> | undefined;
+      if (resolveCatalogDedupEnabled()) {
+        const deduped = dedupRankedEntries(filteredEntries);
+        catalogEntries = deduped.entries;
+        alsoOfferedBy = deduped.alsoOfferedBy;
+        dedupCollapsed = deduped.collapsedRows;
+        if (dedupCollapsed > 0) {
+          noteCatalogDedupCollapsed(dedupCollapsed, 'page');
+          requestLog.info(
+            {
+              beforeCount: filteredEntries.length,
+              afterCount: catalogEntries.length,
+              collapsedRows: dedupCollapsed,
+            },
+            'Applied origin-side catalog dedup'
+          );
+        }
+      }
+
       const facets =
         typeof query.search === 'string' && query.search.trim().length > 0
-          ? buildModelsFacets(filteredEntries)
+          ? buildModelsFacets(catalogEntries)
           : undefined;
 
       // ── Ailin first-party virtual aliases (flagship surface) ─────────────
@@ -807,7 +861,7 @@ export async function registerModelRoutes(
       const runnableCount = computation.runnableCount;
       const scopedCount = computation.scopedCount;
       const catalogTotal = models.length;
-      const matchedTotal = filteredEntries.length;
+      const matchedTotal = catalogEntries.length;
       // Operator visibility: when runnable/catalog ratio is very low,
       // surface it. Indicates many providers lack registered adapters
       // (likely missing API keys / plugin not loaded).
@@ -857,10 +911,13 @@ export async function registerModelRoutes(
         const aliasFirstEntries = (function* (): Generator<RankedEntry> {
           yield* ailinAliasEntries;
           yield* strategyTierEntries;
-          yield* filteredEntries;
+          yield* catalogEntries;
         })();
+        if (dedupCollapsed > 0) noteCatalogDedupCollapsed(dedupCollapsed, 'stream');
         return reply.send(
-          Readable.from(streamModelsResponse(head, aliasFirstEntries), { objectMode: false })
+          Readable.from(streamModelsResponse(head, aliasFirstEntries, alsoOfferedBy), {
+            objectMode: false,
+          })
         );
       }
 
@@ -868,14 +925,14 @@ export async function registerModelRoutes(
       // resolveModelsPage clamps limit to [1, MAX_PAGE_SIZE] and offset to >= 0,
       // then slices the matched set. Only THIS page's rows are turned into DTOs
       // and serialized, so peak memory is O(page) not O(catalog).
-      const page = resolveModelsPage(filteredEntries, {
+      const page = resolveModelsPage(catalogEntries, {
         limit: query.limit,
         offset: query.offset,
       });
       const data = [
         ...ailinAliasEntries.map((entry) => buildModelDto(entry)),
         ...strategyTierEntries.map((entry) => buildModelDto(entry)),
-        ...page.pageEntries.map((entry) => buildModelDto(entry)),
+        ...page.pageEntries.map((entry) => buildModelDto(entry, alsoOfferedBy?.get(entry))),
       ];
 
       const counts = {
@@ -886,6 +943,7 @@ export async function registerModelRoutes(
         returned: data.length, // rows in THIS response (page + additive aliases + composites)
         aliases: ailinAliasEntries.length, // additive alias rows, not in the counts above
         strategyComposites: strategyTierEntries.length, // additive <strategy>:<tier> rows, not in the counts above
+        dedupCollapsed, // rows removed by the origin-side dedup pass (0 when MODELS_CATALOG_DEDUP is off) — ci#735
       };
 
       return reply.send({

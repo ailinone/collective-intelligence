@@ -66,3 +66,6 @@ export function resolveDynamicMaxTokens(
   if (Number.isFinite(client) && client > 0) return client;
   return deriveModelMaxOutputTokens(model);
 }
+
+/** The per-role output ceiling and reasoning effort (R2-15) live beside the dynamic budget. */
+export { withRoleBudget } from './role-budget';

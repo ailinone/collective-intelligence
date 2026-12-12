@@ -28,7 +28,12 @@ import { nanoid } from 'nanoid';
 import type { RequestUserContext } from '@/types';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { ResourceNotFoundError } from '@/utils/custom-errors';
+import { ResourceNotFoundError, ValidationError } from '@/utils/custom-errors';
+import {
+  isSafePurposeSlug,
+  normalizeUploadFilename,
+  objectKeyFor,
+} from '@/services/file-upload-policy';
 
 const log = logger.child({ service: 'files' });
 let sharedStorage: Storage | null = null;
@@ -176,7 +181,13 @@ export class FilesService {
    * Upload file to GCS and save metadata to database
    */
   async uploadFile(options: FileUploadOptions): Promise<FileUploadResult> {
-    const { fileBuffer, filename, purpose, userContext, requestId } = options;
+    const { fileBuffer, purpose, userContext, requestId } = options;
+    // Display metadata only: the object key below is built from server ids.
+    const filename = normalizeUploadFilename(options.filename);
+
+    if (!isSafePurposeSlug(purpose)) {
+      throw new ValidationError('Invalid file purpose');
+    }
 
     if (!this.storage || !this.bucketName) {
       throw new Error('File storage is not configured. Set GCS_FILES_BUCKET environment variable.');
@@ -219,8 +230,9 @@ export class FilesService {
         }
       }
 
-      // Generate GCS path: {organizationId}/{purpose}/{fileId}/{filename}
-      const gcsPath = `${userContext.organizationId}/${purpose}/${fileId}/${filename}`;
+      // Generate GCS path from server-generated parts only: {organizationId}/{fileId}.
+      // Neither the purpose nor the client's filename can shape the key.
+      const gcsPath = objectKeyFor(userContext.organizationId, fileId);
 
       // Upload to GCS
       const bucket = this.storage.bucket(this.bucketName);

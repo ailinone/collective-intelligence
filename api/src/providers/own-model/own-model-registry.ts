@@ -20,15 +20,17 @@
  * 3. Registers models with the orchestration engine's model pool
  * 4. Tracks own-model health for circuit breaker integration
  *
- * STATUS (audited 2026-06-11): STAGED, DEAD-BY-CHAIN today — by design, NOT an
- * accidental orphan. This registry currently has no importer, so
- * own-model-adapter.ts is never instantiated and `OWN_MODEL_ENABLED` is not set
- * in any config. That is the EXPECTED state until local/self-hosted inference
- * (vLLM) is turned on: this is the model-stack↔API bridge that Phase P4 of the
- * roadmap depends on. Retained deliberately (product decision, 2026-06-11) —
- * do NOT delete. To activate: wire `startOwnModelRegistry()` into the boot path
- * (index.ts) behind `OWN_MODEL_ENABLED`, provision the serving endpoint, and the
- * C3 experiment arms that reference own/* model ids will resolve.
+ * STATUS (audited 2026-11-06): STAGED, NOT ROUTING. Only items 1 and 2 above are
+ * implemented; items 3 and 4 describe the intended bridge. At boot, `src/index.ts`
+ * imports this module when `OWN_MODEL_ENABLED=true` and calls `refreshOwnModels()` and
+ * `startOwnModelPolling()`, which fill the in-memory map below. Nothing reads that map:
+ * `getOwnModels()` has no caller and `OwnModelAdapter.chatCompletion` has no caller, so
+ * enabling the flag does NOT route traffic to the serving endpoint. The C3 experiment
+ * resolvers also read `OWN_MODEL_ENABLED`, but they select models from the `models`
+ * table, not from here. Retained deliberately (product decision, 2026-06-11) as the
+ * model-stack/API bridge that roadmap Phase P4 depends on: do NOT delete. To make it
+ * live, provision the serving endpoint and add a consumer of `getOwnModels()` to model
+ * selection.
  */
 
 import { logger } from '@/utils/logger';

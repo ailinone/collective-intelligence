@@ -26,6 +26,7 @@
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
 import { resolvePreferredExecutor, assembleExecutors } from './preferred-model-helper';
+import { executeWithDeadline } from './deadline-signal';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import type {
   ChatRequest,
@@ -36,6 +37,7 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import { collectiveTaskText } from '../task-context';
 
 const log = logger.child({ component: 'multi-hop-qa-strategy' });
 const TIMEOUT_MS = Number(process.env.MULTI_HOP_TIMEOUT_MS ?? 120000);
@@ -71,12 +73,9 @@ export class MultiHopQAStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const startTime = Date.now();
-    return Promise.race([
-      this.executeCore(request, context, startTime),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Multi-hop timeout after ${TIMEOUT_MS}ms`)), TIMEOUT_MS)
-      ),
-    ]);
+    return executeWithDeadline('Multi-hop', TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext, startTime)
+    );
   }
 
   private async executeCore(
@@ -209,10 +208,7 @@ export class MultiHopQAStrategy extends BaseStrategy {
     const answerers = sorted.slice(0, Math.min(5, sorted.length));
     const reasoningEnabled = this.isReasoningEnabled(request);
     const executions: ModelExecution[] = [];
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
 
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
 
@@ -489,20 +485,23 @@ export class MultiHopQAStrategy extends BaseStrategy {
       type: 'phase_start',
       summary: 'Multi-Hop QA: decomposing and answering.',
     });
-    yield this.progressChunk('Decomposing question...', 0, 3);
+    yield this.progressChunk('Decomposing question...', 0, 3, { key: 'Decomposing question...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const prep = await this.decomposeAndAnswer(request, context);
 
     if (prep.mode === 'direct') {
-      yield this.progressChunk('Decomposition degenerated — answering directly.', 2, 3);
+      yield this.progressChunk('Decomposition degenerated — answering directly.', 2, 3, { key: 'Decomposition degenerated — answering directly.' });
       for (const c of await this.drainObserverChunks(context)) yield c;
       yield prep.directExec.response;
       for (const c of await this.drainObserverChunks(context)) yield c;
       return;
     }
 
-    yield this.progressChunk(`${prep.hops} reasoning hops complete. Synthesizing...`, 2, 3);
+    yield this.progressChunk(`${prep.hops} reasoning hops complete. Synthesizing...`, 2, 3, {
+      key: '{{count}} reasoning hops complete. Synthesizing...',
+      params: { count: prep.hops },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     this.emitObserverEvent(context, {

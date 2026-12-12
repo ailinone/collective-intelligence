@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * LOTE AZ (2026-09) — regression coverage for the canonical reasoning-effort
+ * Regression coverage (2026-09) for the canonical reasoning-effort
  * resolver: the precedence rule (explicit thinking_budget > reasoning_effort
  * enum > bare enable_reasoning default > nothing) and the documented
  * per-tier token budgets base-strategy.ts now scales by instead of one
@@ -123,7 +123,7 @@ describe('resolveReasoningEffort', () => {
   });
 });
 
-describe('modelHasNativeThinking (LOTE AZ follow-up — extended-thinking real-native activation)', () => {
+describe('modelHasNativeThinking (extended-thinking real-native activation follow-up)', () => {
   it('is true for a model whose capabilities carry the thinking_mode capability — the authoritative, dynamic signal', () => {
     expect(
       modelHasNativeThinking({ id: 'some/opaque-id', name: 'Opaque Model', capabilities: ['thinking_mode'] })

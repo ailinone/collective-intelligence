@@ -18,6 +18,13 @@ export class UpdateOrganizationCommand {
     public readonly requesterUserId: string,
     public readonly requesterOrganizationId: string,
     public readonly name?: string,
-    public readonly tier?: string
+    public readonly tier?: string,
+    /**
+     * True only when the authenticated requester is a PLATFORM admin (admin or
+     * owner of the reserved PLATFORM_ORGANIZATION_ID organization), as decided
+     * by `isPlatformAdminRequest` at the HTTP boundary. Defaults to false so a
+     * caller that forgets to say so can never change a tier.
+     */
+    public readonly requesterIsPlatformAdmin: boolean = false
   ) {}
 }

@@ -26,6 +26,9 @@
  * makes this addressable from ci at all. 200 `{ "tenant_id", "account_id" }`;
  * 404 means the account has no tenant (negative-cached, short TTL).
  *
+ * An organization is only ever mapped to the tenant of one of its OWN users
+ * (see `isUserOfOrganization`).
+ *
  * ## Resolution order (each layer shields the next)
  *
  * 1. `Organization.billingTenantId` (Postgres, write-through on every network
@@ -151,6 +154,32 @@ async function readFromDb(organizationId: string): Promise<string | null> {
       'billing tenant mapping DB read failed -- falling through to the cache/network layers'
     );
     return null;
+  }
+}
+
+/**
+ * True only when `userId` is one of the organization's OWN users.
+ *
+ * Callers pass the acting user, who often is not a member of the organization
+ * being billed: the chat serves every free user through one platform key.
+ * Looking that person's tenant up and writing it onto the organization pinned
+ * the PLATFORM organization to a customer's personal tenant (production,
+ * 2026-10-07), so billing counted the platform's traffic against them.
+ * Unknown or unreadable membership is "no": nothing is looked up or persisted.
+ */
+async function isUserOfOrganization(userId: string, organizationId: string): Promise<boolean> {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { organizationId: true },
+    });
+    return user?.organizationId === organizationId;
+  } catch (error) {
+    log.warn(
+      { error, organizationId },
+      'billing tenant mapping membership read failed -- nothing is looked up or persisted'
+    );
+    return false;
   }
 }
 
@@ -331,8 +360,10 @@ export async function resolveBillingTenantId(
   const negative = await readFromCache(negativeCacheKey(organizationId));
   if (negative) return null;
 
-  // Layer 4: id. Needs the account_id — the ci User.id == id sub invariant.
-  if (!userId) return null;
+  // Layer 4: id. Needs the account_id — the ci User.id == id sub invariant —
+  // and it must be one of THIS organization's users: the answer is persisted on
+  // the organization.
+  if (!userId || !(await isUserOfOrganization(userId, organizationId))) return null;
   return resolveViaId(organizationId, userId);
 }
 

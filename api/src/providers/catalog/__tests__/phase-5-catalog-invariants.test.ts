@@ -224,7 +224,7 @@ describe('Phase 5 invariant: integration-mode-canonical', () => {
     // Belt-and-suspenders for Zod Rule 5: the schema refinement enforces
     // this at boot, but a top-level invariant test catches accidental
     // bypass (e.g. someone adds a row with `as any` casts).
-    // LOTE AJ (2026-09-03, SOTA §16): rows declaring
+    // 2026-09-03 (SOTA §16): rows declaring
     // discoveryStatus='unavailable-upstream' legitimately ship ZERO
     // inventory — the upstream exposes no machine-readable model listing
     // and fabricating /v1/models entries is forbidden.

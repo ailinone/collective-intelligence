@@ -35,16 +35,19 @@ from peft import LoraConfig, TaskType
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from trl import DPOConfig, DPOTrainer
 
+from alignment.chat_format import CHAT_TEMPLATE, render_with_tokenizer
+
 # 2026-10-18 datasets ships no py.typed and the repo's datasets/ data directory
 # shadows the installed package for mypy, so the imports below resolve to Any.
 from datasets import DatasetDict, load_dataset, load_from_disk  # type: ignore[attr-defined]
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 
 # ── Dataset loading ──────────────────────────────────────────
-def load_preference_dataset(cfg: dict[str, Any]) -> DatasetDict:
+def load_preference_dataset(cfg: dict[str, Any], tokenizer: Any) -> DatasetDict:
     """Load preference pairs for DPO training.
 
     Expected format:
@@ -80,7 +83,9 @@ def load_preference_dataset(cfg: dict[str, Any]) -> DatasetDict:
         rejected = example.get("rejected", "")
 
         return {
-            "prompt": f"<|user|>\n{prompt}\n<|assistant|>\n",
+            "prompt": render_with_tokenizer(
+                tokenizer, [{"role": "user", "content": str(prompt)}], prompt=True
+            ),
             "chosen": chosen,
             "rejected": rejected,
         }
@@ -161,7 +166,7 @@ def main(config: str, resume_from: str | None) -> None:
         base_model_path,
         torch_dtype=torch_dtype,
         attn_implementation=attn_impl,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model_path),
     )
 
     # Reference model (DPO needs a frozen copy)
@@ -170,19 +175,21 @@ def main(config: str, resume_from: str | None) -> None:
         base_model_path,
         torch_dtype=torch_dtype,
         attn_implementation=attn_impl,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model_path),
     )
 
     # Tokenizer
     tokenizer = AutoTokenizer.from_pretrained(
         tokenizer_path,
-        trust_remote_code=True,
+        **hub_load_kwargs(tokenizer_path),
         padding_side="left",
     )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
         model.config.pad_token_id = tokenizer.eos_token_id
         ref_model.config.pad_token_id = tokenizer.eos_token_id
+    if tokenizer.chat_template is None:
+        tokenizer.chat_template = CHAT_TEMPLATE
 
     # LoRA (optional)
     peft_config = None
@@ -201,7 +208,7 @@ def main(config: str, resume_from: str | None) -> None:
 
     # Load dataset
     logger.info("Loading preference dataset...")
-    data_splits = load_preference_dataset(cfg)
+    data_splits = load_preference_dataset(cfg, tokenizer)
 
     # W&B
     wb_cfg = log_cfg.get("wandb", {})

@@ -63,6 +63,15 @@ export function loadTestEnvDefaults() {
     process.env.SKIP_PER_PLUGIN_DISCOVERY = 'true';
   }
 
+  // Fixtures (integration/smoke suites, tests/utils/test-server.ts) create their
+  // users through `POST /v1/auth/register`. Production keeps that route CLOSED
+  // (AUTH_SELF_REGISTRATION_ENABLED defaults to off, see
+  // src/config/self-registration.ts); tests that assert the production default
+  // delete this variable themselves.
+  if (process.env.AUTH_SELF_REGISTRATION_ENABLED === undefined) {
+    process.env.AUTH_SELF_REGISTRATION_ENABLED = 'true';
+  }
+
   // Additional test environment variables
   process.env.AUTH_DEFAULT_MODE = process.env.AUTH_DEFAULT_MODE || 'password';
   process.env.AUTH_ALLOW_PASSWORD_FALLBACK = process.env.AUTH_ALLOW_PASSWORD_FALLBACK || 'true';

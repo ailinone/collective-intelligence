@@ -77,3 +77,103 @@ describe('consensus-final-selector — reduced fallback (2026-06-30)', () => {
     ).toBe('best_individual');
   });
 });
+
+// ─── SOTA wave 4.3 — pairwise-informed fallback margin ────────────────
+
+import { resolveInformedFallbackMargin } from '../consensus-final-selector';
+
+describe('resolveInformedFallbackMargin', () => {
+  it('unavailable / tie / missing margin → blind default untouched', () => {
+    expect(resolveInformedFallbackMargin(undefined, 0.05)).toBe(0.05);
+    expect(resolveInformedFallbackMargin({ status: 'unavailable' }, 0.05)).toBe(0.05);
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'tie', margin: 0.9 }, 0.05)
+    ).toBe(0.05);
+    expect(resolveInformedFallbackMargin({ status: 'available', preferred: 'a' }, 0.05)).toBe(0.05);
+  });
+
+  it('prefers individual (b): both signals agree → barrier drops with strength', () => {
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'b', margin: 1 }, 0.05)
+    ).toBe(0);
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'b', margin: 0.5 }, 0.05)
+    ).toBeCloseTo(0.025, 6);
+    // Weak preference ≈ no information.
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'b', margin: 0 }, 0.05)
+    ).toBe(0.05);
+  });
+
+  it('prefers synthesis (a): signals disagree with a pointwise deficit → barrier widens', () => {
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'a', margin: 0.3 }, 0.05)
+    ).toBeCloseTo(0.35, 6);
+    // Clamped at 1.
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'a', margin: 1 }, 0.5)
+    ).toBe(1);
+  });
+
+  it('margin is clamped into [0,1] even with garbage input', () => {
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'b', margin: 5 }, 0.05)
+    ).toBe(0);
+    expect(
+      resolveInformedFallbackMargin({ status: 'available', preferred: 'a', margin: -2 }, 0.05)
+    ).toBeCloseTo(0.05, 6);
+  });
+});
+
+describe('selectFinal — informed margin (wave 4.3)', () => {
+  it('no informedFallbackMargin → legacy behavior AND no marginSource field', () => {
+    const r = selectFinal({
+      synthesisAvailable: true,
+      synthesisEvaluation: evalOf(0.7),
+      bestIndividualScore: 0.88,
+      bestIndividualModelId: 'm1',
+    });
+    expect(r.source).toBe('best_individual');
+    expect(r.marginSource).toBeUndefined();
+  });
+
+  it('informed margin WIDENS tolerance: deficit within informed margin keeps synthesis, tagged pairwise_informed', () => {
+    // delta = -0.18: legacy margin 0.05 would fall back. Judge prefers the
+    // synthesis → informed margin 0.35 → keep the collective product.
+    const r = selectFinal({
+      synthesisAvailable: true,
+      synthesisEvaluation: evalOf(0.7),
+      bestIndividualScore: 0.88,
+      bestIndividualModelId: 'm1',
+      informedFallbackMargin: 0.35,
+    });
+    expect(r.source).toBe('synthesis');
+    expect(r.fallbackTriggered).toBe(false);
+    expect(r.marginSource).toBe('pairwise_informed');
+  });
+
+  it('informed margin SHRINKS to 0: any pointwise deficit falls back, tagged pairwise_informed', () => {
+    const r = selectFinal({
+      synthesisAvailable: true,
+      synthesisEvaluation: evalOf(0.87),
+      bestIndividualScore: 0.88,
+      bestIndividualModelId: 'm1',
+      informedFallbackMargin: 0,
+    });
+    expect(r.source).toBe('best_individual');
+    expect(r.fallbackTriggered).toBe(true);
+    expect(r.marginSource).toBe('pairwise_informed');
+  });
+
+  it('non-finite informed margin is ignored (blind default, no tag)', () => {
+    const r = selectFinal({
+      synthesisAvailable: true,
+      synthesisEvaluation: evalOf(0.7),
+      bestIndividualScore: 0.88,
+      bestIndividualModelId: 'm1',
+      informedFallbackMargin: Number.NaN,
+    });
+    expect(r.source).toBe('best_individual'); // delta -0.18 past blind 0.05
+    expect(r.marginSource).toBeUndefined();
+  });
+});

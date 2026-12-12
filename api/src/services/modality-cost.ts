@@ -31,6 +31,12 @@
 import type { Model } from '@/types';
 import { normalizeCost, type CostRecord } from '@/services/cost-normalization-service';
 import { llmCostUSD } from '@/utils/metrics';
+import {
+  recordModalityCall,
+  recordModalityUnits,
+  type ModalityLabel,
+  type ModalityUnitQuantity,
+} from '@/observability/ci-metrics';
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'modality-cost' });
@@ -57,11 +63,16 @@ function asFiniteNumber(value: unknown): number | undefined {
  * @param response  raw adapter response (may carry `cost` and/or `usage`)
  * @param model     the model that produced the response (for id + DB pricing)
  * @param provider  lowercase provider name (e.g. `adapter.getName().toLowerCase()`)
+ * @param modality  closed-set label for `ci_modality_calls_total` (default `unknown`)
+ * @param units     quantities REQUESTED from the provider, for `ci_modality_units_total`
+ *                  (requested, not necessarily billed)
  */
 export function computeModalityCost(params: {
   response: unknown;
   model: Model;
   provider: string;
+  modality?: ModalityLabel;
+  units?: ReadonlyArray<ModalityUnitQuantity>;
 }): CostRecord {
   const r = (params.response ?? {}) as CostBearingResponse;
   const rawCost = asFiniteNumber(r.cost) ?? null;
@@ -89,6 +100,22 @@ export function computeModalityCost(params: {
     } catch (err) {
       log.debug({ err: String(err) }, 'modality cost metric emit failed (non-fatal)');
     }
+  }
+
+  // Volume visibility: counted for every execution, including the `missing`
+  // ones that the spend counter above skips by design.
+  try {
+    const modality = params.modality ?? 'unknown';
+    recordModalityCall({
+      modality,
+      provider: params.provider,
+      costSource: record.costSource,
+    });
+    if (params.units) {
+      recordModalityUnits({ modality, provider: params.provider, units: params.units });
+    }
+  } catch (err) {
+    log.debug({ err: String(err) }, 'modality volume metric emit failed (non-fatal)');
   }
 
   return record;

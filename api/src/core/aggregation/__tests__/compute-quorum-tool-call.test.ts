@@ -9,15 +9,23 @@
 
 /**
  * `computeQuorumToolCall()` / `toolCallsMatch()` / `normalizeToolArgs()` —
- * media-generation-delegation plan, PR2.
+ * media-generation-delegation plan, PR2; name-majority semantics (F1 fix,
+ * 2026-10-20).
  *
  * `computeQuorumToolCall()` (Elo 3 QUORUM, 2026-06-11) already existed and
  * was already used by `ResponseAggregator.aggregate()` to decide which
  * single tool_call (if any) survives into a collective's synthesized
- * response. PR2 exports it (plus a new `toolCallsMatch()` helper built on
- * the same normalization) so `base-strategy.ts`'s `executeModelWithTools`
+ * response. PR2 exports it (plus a `toolCallsMatch()` helper built on the
+ * same normalization) so `base-strategy.ts`'s `executeModelWithTools`
  * can reuse the SAME mechanism to authorize a `strategyExecutionMode:
  * 'quorumOnly'` tool call, instead of a parallel implementation.
+ *
+ * F1 (2026-10-20): grouping is by tool NAME only. Models essentially never
+ * reproduce identical free-form args (E2E farol, prod), so requiring
+ * identical args made quorumOnly tools unreachable. The canonical args of
+ * the surviving call are those of the FIRST voter in the winning name
+ * group. `toolCallsMatch()` keeps the stricter name+args comparison — it is
+ * no longer used for grouping, only as a comparison helper (tests).
  *
  * This suite exercises the real, exported functions directly.
  */
@@ -72,45 +80,50 @@ describe('computeQuorumToolCall()', () => {
     expect(computeQuorumToolCall(voters)).toBeNull();
   });
 
-  it('returns the winning call when a strict majority (2 of 3) agree', () => {
-    const args = '{"prompt":"a cat"}';
+  it('forms quorum on NAME alone even when every voter phrased args differently — canonical args come from the FIRST majority voter', () => {
     const voters = [
-      voter([toolCall('generate_video', args)], 'v1'),
-      voter([toolCall('generate_video', args)], 'v2'),
-      voter([toolCall('generate_video', '{"prompt":"a dog"}')], 'v3'),
+      voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v1'),
+      voter([toolCall('generate_video', '{"prompt":"a kitten playing"}')], 'v2'),
+      voter([toolCall('generate_video', '{"prompt":"gato"}', 'call_3')], 'v3'),
     ];
     const winner = computeQuorumToolCall(voters);
     expect(winner?.function.name).toBe('generate_video');
-    expect(winner?.function.arguments).toBe(args);
+    expect(winner?.function.arguments).toBe('{"prompt":"a cat"}');
+    expect(winner?.id).toBe('call_1');
   });
 
-  it('returns null when votes split exactly (no strict majority) across 2 voters', () => {
+  it('returns null when no name reaches a strict majority (votes split across different tools)', () => {
+    const voters = [
+      voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v1'),
+      voter([toolCall('generate_media', '{"prompt":"a cat"}')], 'v2'),
+    ];
+    expect(computeQuorumToolCall(voters)).toBeNull();
+  });
+
+  it('requires a STRICT majority of ALL voters — 2 of 4 (exactly half) on one name is not enough', () => {
     const voters = [
       voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v1'),
       voter([toolCall('generate_video', '{"prompt":"a dog"}')], 'v2'),
+      voter([toolCall('generate_media', '{}')], 'v3'),
+      voter([toolCall('web_search', '{}')], 'v4'),
     ];
     expect(computeQuorumToolCall(voters)).toBeNull();
   });
 
-  it('requires a STRICT majority — 2 of 4 (exactly half) is not enough', () => {
-    const catArgs = '{"prompt":"a cat"}';
-    const voters = [
-      voter([toolCall('generate_video', catArgs)], 'v1'),
-      voter([toolCall('generate_video', catArgs)], 'v2'),
-      voter([toolCall('generate_video', '{"prompt":"a dog"}')], 'v3'),
-      voter([toolCall('generate_video', '{"prompt":"a bird"}')], 'v4'),
-    ];
-    expect(computeQuorumToolCall(voters)).toBeNull();
+  it('a single voter trivially meets the threshold (1 of 1) - degraded-path guards live in the callers, not here', () => {
+    const voters = [voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v1')];
+    expect(computeQuorumToolCall(voters)?.function.name).toBe('generate_video');
   });
 
-  it('treats semantically-equal args with different key order as the same call', () => {
+  it('picks the MOST-voted name when several names appear', () => {
     const voters = [
-      voter([toolCall('generate_video', '{"prompt":"p","duration":5}')], 'v1'),
-      voter([toolCall('generate_video', '{"duration":5,"prompt":"p"}')], 'v2'),
+      voter([toolCall('generate_video', '{"prompt":"v"}')], 'v1'),
+      voter([toolCall('generate_video', '{"prompt":"v2"}')], 'v2'),
+      voter([toolCall('generate_media', '{}')], 'v3'),
     ];
     const winner = computeQuorumToolCall(voters);
-    expect(winner).not.toBeNull();
     expect(winner?.function.name).toBe('generate_video');
+    expect(winner?.function.arguments).toBe('{"prompt":"v"}');
   });
 
   it('only considers the PRIMARY (first) tool_call per voter', () => {
@@ -119,7 +132,7 @@ describe('computeQuorumToolCall()', () => {
         [toolCall('generate_video', '{"prompt":"a cat"}', 'c1'), toolCall('web_search', '{}', 'c2')],
         'v1'
       ),
-      voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v2'),
+      voter([toolCall('generate_video', '{"prompt":"a dog"}')], 'v2'),
     ];
     const winner = computeQuorumToolCall(voters);
     expect(winner?.function.name).toBe('generate_video');
@@ -131,7 +144,7 @@ describe('computeQuorumToolCall()', () => {
     // reader doesn't assume an internal filter exists.
     const voters = [
       voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v1'),
-      voter([toolCall('generate_video', '{"prompt":"a cat"}')], 'v2'),
+      voter([toolCall('generate_video', '{"prompt":"a dog"}')], 'v2'),
     ];
     expect(computeQuorumToolCall(voters)).not.toBeNull();
   });

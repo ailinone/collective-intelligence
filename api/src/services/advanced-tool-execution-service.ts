@@ -20,14 +20,14 @@
  */
 
 import type { Logger } from 'pino';
-import { promises as fs } from 'fs';
+import { existsSync, promises as fs } from 'fs';
 import path from 'path';
-import net from 'net';
 import { lookup as dnsLookup } from 'dns/promises';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { safeFetch } from '@/broadcast/infrastructure/destinations/safe-http';
 import { getToolsBaseDir } from '@/utils/tools-workspace-guard';
+import { isNonPublicAddress } from '@/utils/public-address-guard';
 // SECURITY: exact "is this path inside that directory" check
 // (js/path-injection) — reused from tool-execution-service.ts rather than
 // duplicated here. A naked `resolved.startsWith(baseDir)` prefix check is
@@ -35,6 +35,12 @@ import { getToolsBaseDir } from '@/utils/tools-workspace-guard';
 // incorrectly matches "/base-evil"); `isPathWithinDirectory` compares via
 // `path.relative` instead, which is exact.
 import { isPathWithinDirectory } from '@/services/tool-execution-service';
+import { sanitizeEnvForUntrustedExecution } from '@/core/sandbox/sandbox-env-policy';
+import {
+  HostProcessRefusedError,
+  assertHostProcessAllowed,
+  tenantToolHostProcessesAllowed,
+} from '@/core/sandbox/host-process-policy';
 
 const execFileAsync = promisify(execFile);
 
@@ -56,14 +62,55 @@ const MAX_IMAGE_FETCH_BYTES = 20 * 1024 * 1024; // 20 MiB
  * the file path is passed verbatim as a single argv entry — shell
  * metacharacters are inert.
  *
- * On Windows, `npx`/`prettier` resolve to `.cmd` shims that Node only spawns
- * via a shell; we therefore keep `shell: false` but launch them through the
- * platform shim resolver below. The path is still passed as a discrete argv
- * entry, never concatenated into a command string. The startsWith() boundary
- * check + working_directory clamp remain in place at each call site.
+ * Node tools are resolved to this installation's `node_modules/.bin` (never through a package
+ * runner). The path is still passed as a discrete argv entry, never concatenated into a command
+ * string. The boundary check + working_directory clamp remain in place at each call site.
  */
-const NPX_BIN = process.platform === 'win32' ? 'npx.cmd' : 'npx';
 const PYTHON_BIN = process.platform === 'win32' ? 'python' : 'python3';
+
+/**
+ * A Node tool (tsc, eslint, prettier) runs only from this installation's own `node_modules/.bin`.
+ * Nothing is resolved through a package runner, so a package missing from the image is an error, never a
+ * download from the public registry.
+ */
+const LOCAL_NODE_TOOLS: ReadonlySet<string> = new Set(['tsc', 'eslint', 'prettier']);
+
+export function resolveLocalNodeTool(name: string, installRoot: string = process.cwd()): string {
+  if (!LOCAL_NODE_TOOLS.has(name)) {
+    throw new Error(`Unknown local tool: ${name}`);
+  }
+  const binary = path.join(
+    installRoot,
+    'node_modules',
+    '.bin',
+    process.platform === 'win32' ? `${name}.cmd` : name
+  );
+  if (!existsSync(binary)) {
+    throw new Error(`${name} is not installed in this runtime`);
+  }
+  return binary;
+}
+
+/** A local Node tool (see resolveLocalNodeTool), shell-free like runTool. */
+async function runNodeTool(
+  name: string,
+  argv: string[],
+  cwd: string,
+  timeout: number
+): Promise<{ stdout: string; stderr: string }> {
+  assertHostProcessAllowed('tenant-tool');
+  return runTool(resolveLocalNodeTool(name), argv, cwd, timeout);
+}
+
+/** Error result for the tools that start a host process, when this runtime refuses them. */
+function hostProcessRefusal(toolCallId: string): ToolResult | null {
+  if (tenantToolHostProcessesAllowed()) return null;
+  return {
+    tool_call_id: toolCallId,
+    success: false,
+    error: new HostProcessRefusedError('tenant-tool').message,
+  };
+}
 
 async function runTool(
   file: string,
@@ -76,45 +123,19 @@ async function runTool(
   // the client-derived absolute path — is passed to the binary verbatim, so no
   // shell metacharacter can alter the command.
   // `encoding: 'utf8'` makes execFile resolve stdout/stderr as strings.
+  // SECURITY (S0-07, R0-18): Node tools run only from the local node_modules/.bin
+  // (typescript/eslint/prettier are devDependencies, absent from the production image),
+  // so a missing package fails closed instead of being downloaded and executed.
+  assertHostProcessAllowed('tenant-tool');
   const { stdout, stderr } = await execFileAsync(file, argv, {
     cwd,
     timeout,
     shell: false,
     encoding: 'utf8',
-    // `.cmd` shims on Windows are launched by execFile via cmd internally only
-    // when a shell is requested; with shell:false Node resolves the shim image
-    // directly, so PATHEXT resolution still works for npx.cmd.
+    env: sanitizeEnvForUntrustedExecution(),
     windowsHide: true,
   });
   return { stdout, stderr };
-}
-
-/**
- * SECURITY: shell-free execution of a fully user/API-controlled command
- * string (see executeExecuteWorkflowTool's `step.command`, sourced from
- * executeRegisterWorkflowTool with no content validation). Splitting into an
- * argv array and invoking via execFile (shell:false) — instead of exec()'s
- * shell string — means shell metacharacters (`;`, `|`, `&&`, backticks,
- * `$()`, redirects, etc.) are inert literal argument text, not shell syntax.
- * This intentionally drops shell-only features (pipes/chaining/redirection);
- * that is the point — a workflow step is no longer able to run an arbitrary
- * shell pipeline, only a single program with literal arguments. Basic
- * single/double-quoted arguments are still supported.
- */
-function parseCommandToArgv(command: string): string[] {
-  const argv: string[] = [];
-  const tokenPattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  let tokenMatch: RegExpExecArray | null;
-  while ((tokenMatch = tokenPattern.exec(command)) !== null) {
-    argv.push(
-      tokenMatch[1] !== undefined
-        ? tokenMatch[1]
-        : tokenMatch[2] !== undefined
-          ? tokenMatch[2]
-          : tokenMatch[3]
-    );
-  }
-  return argv;
 }
 
 /**
@@ -137,26 +158,6 @@ function escapeRegExp(value: string): string {
  * private, loopback, link-local, or other non-public range. Only plain
  * http/https URLs are permitted.
  */
-const PRIVATE_IP_BLOCKLIST = new net.BlockList();
-// IPv4: this-network, private (RFC1918), CGNAT, loopback, link-local,
-// benchmark, multicast, reserved, broadcast.
-PRIVATE_IP_BLOCKLIST.addSubnet('0.0.0.0', 8, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('10.0.0.0', 8, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('100.64.0.0', 10, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('127.0.0.0', 8, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('169.254.0.0', 16, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('172.16.0.0', 12, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('192.168.0.0', 16, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('198.18.0.0', 15, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('224.0.0.0', 4, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('240.0.0.0', 4, 'ipv4');
-PRIVATE_IP_BLOCKLIST.addSubnet('255.255.255.255', 32, 'ipv4');
-// IPv6: unspecified, loopback, unique-local, link-local, IPv4-mapped.
-PRIVATE_IP_BLOCKLIST.addSubnet('::', 128, 'ipv6');
-PRIVATE_IP_BLOCKLIST.addSubnet('::1', 128, 'ipv6');
-PRIVATE_IP_BLOCKLIST.addSubnet('fc00::', 7, 'ipv6');
-PRIVATE_IP_BLOCKLIST.addSubnet('fe80::', 10, 'ipv6');
-PRIVATE_IP_BLOCKLIST.addSubnet('::ffff:0:0', 96, 'ipv6');
 
 async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   let url: URL;
@@ -183,7 +184,7 @@ async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   }
 
   for (const { address, family } of addresses) {
-    if (PRIVATE_IP_BLOCKLIST.check(address, family === 6 ? 'ipv6' : 'ipv4')) {
+    if (isNonPublicAddress(address, family)) {
       throw new Error(`Refusing to fetch from non-public address: ${hostname}`);
     }
   }
@@ -216,13 +217,23 @@ export interface ToolResult {
   };
   /**
    * Real cost of this tool call, when known (e.g. `generate_media`'s
-   * generation + judge spend via `computeModalityCost`). Same shape as
+   * provider-reported generation spend plus judge spend; costs imputed from a
+   * pricing table or a token estimate are not counted). Same shape as
    * `@/types/tool.ToolResult.cost` — see its doc comment. Absent rather
    * than `0` when no cost signal is known. Aggregated into
    * `OrchestrationResult.totalCost` by the tool-execution loop in
    * `base-strategy.ts`.
    */
   cost?: number;
+  /**
+   * DF-T2/OS-T4 (2026-10-23) — signed execution receipt (hashes only, never
+   * content), attached at the execution conclusion when
+   * TOOL_EXECUTION_RECEIPTS=true (fail-closed on missing TOOL_RECEIPT_SECRET
+   * — see core/execution/tool-execution-receipt.ts). Declared here too so
+   * registry/strategy consumers of THIS ToolResult flavor can read it; same
+   * optional field as services/tool-execution-service.ts's ToolResult.
+   */
+  executionReceipt?: import('@/core/execution/tool-execution-receipt').ToolExecutionReceipt;
 }
 
 export interface ToolExecutionContext {
@@ -231,6 +242,12 @@ export interface ToolExecutionContext {
   log: Logger;
   organizationId?: string;
   userId?: string;
+  /**
+   * F3 (2026-10-19) — the request's observer feed, threaded from the
+   * enclosing strategy's OrchestrationContext so long-running tool handlers
+   * (media_plan) can narrate into the same SSE stream. Optional.
+   */
+  observerFeed?: import('@/core/orchestration/observer/observer-types').ObserverFeed;
 }
 
 // ============================================
@@ -664,6 +681,8 @@ export async function executeHealFileTool(
 ): Promise<ToolResult> {
   const { filePath, dryRun = false } = args;
   const { workingDirectory, log } = context;
+  const refusal = hostProcessRefusal(toolCallId);
+  if (refusal) return refusal;
 
   try {
     const fullPath = path.resolve(workingDirectory, filePath);
@@ -683,9 +702,9 @@ export async function executeHealFileTool(
     if (ext === '.ts' || ext === '.tsx') {
       try {
         // SECURITY: shell-free — fullPath is a discrete argv entry (no shell).
-        const { stderr } = await runTool(
-          NPX_BIN,
-          ['tsc', '--noEmit', fullPath],
+        const { stderr } = await runNodeTool(
+          'tsc',
+          ['--noEmit', fullPath],
           workingDirectory,
           30000
         );
@@ -706,9 +725,9 @@ export async function executeHealFileTool(
     if (ext === '.js' || ext === '.jsx' || ext === '.ts' || ext === '.tsx') {
       try {
         // SECURITY: shell-free — fullPath is a discrete argv entry (no shell).
-        const { stdout } = await runTool(
-          NPX_BIN,
-          ['eslint', fullPath, '--format', 'json'],
+        const { stdout } = await runNodeTool(
+          'eslint',
+          [fullPath, '--format', 'json'],
           workingDirectory,
           30000
         );
@@ -767,7 +786,7 @@ export async function executeHealFileTool(
     if (!dryRun && (ext === '.js' || ext === '.jsx' || ext === '.ts' || ext === '.tsx')) {
       try {
         // SECURITY: shell-free — fullPath is a discrete argv entry (no shell).
-        await runTool(NPX_BIN, ['eslint', fullPath, '--fix'], workingDirectory, 30000);
+        await runNodeTool('eslint', [fullPath, '--fix'], workingDirectory, 30000);
         issues.forEach((i) => {
           if (i.type === 'eslint') i.fixed = true;
         });
@@ -780,7 +799,7 @@ export async function executeHealFileTool(
     if (!dryRun) {
       try {
         // SECURITY: shell-free — fullPath is a discrete argv entry (no shell).
-        await runTool(NPX_BIN, ['prettier', '--write', fullPath], workingDirectory, 30000);
+        await runNodeTool('prettier', ['--write', fullPath], workingDirectory, 30000);
       } catch {
         // Prettier not available
       }
@@ -2099,6 +2118,8 @@ export async function executeDetectErrorsTool(
 ): Promise<ToolResult> {
   const { filePath, includeWarnings = true } = args;
   const { workingDirectory, log } = context;
+  const refusal = hostProcessRefusal(toolCallId);
+  if (refusal) return refusal;
 
   try {
     const fullPath = path.resolve(workingDirectory, filePath);
@@ -2135,9 +2156,9 @@ export async function executeDetectErrorsTool(
         // tsc writes diagnostics to stdout; `--pretty false` keeps the parseable
         // `file(line,col): error TSxxxx:` format. (The old `2>&1` shell redirect
         // is unnecessary without a shell — we read stdout+stderr directly.)
-        const { stdout, stderr } = await runTool(
-          NPX_BIN,
-          ['tsc', '--noEmit', '--pretty', 'false', fullPath],
+        const { stdout, stderr } = await runNodeTool(
+          'tsc',
+          ['--noEmit', '--pretty', 'false', fullPath],
           workingDirectory,
           30000
         );
@@ -2348,6 +2369,8 @@ export async function executeValidateCodeTool(
 ): Promise<ToolResult> {
   const { filePaths, language, skipTypeCheck = false, skipLint = false, autoFix = false } = args;
   const { workingDirectory, log } = context;
+  const refusal = hostProcessRefusal(toolCallId);
+  if (refusal) return refusal;
 
   if (!filePaths || filePaths.length === 0) {
     return {
@@ -2408,7 +2431,7 @@ export async function executeValidateCodeTool(
       if (!skipTypeCheck && (detectedLang === 'typescript' || detectedLang === 'tsx')) {
         try {
           // SECURITY: shell-free — fullPath is a discrete argv entry (no shell).
-          await runTool(NPX_BIN, ['tsc', '--noEmit', fullPath], workingDirectory, 30000);
+          await runNodeTool('tsc', ['--noEmit', fullPath], workingDirectory, 30000);
         } catch (execError: unknown) {
           // Type guard for exec error with stderr/stdout
           // Safely extract stderr/stdout without type assertions
@@ -2452,9 +2475,9 @@ export async function executeValidateCodeTool(
           // The `--fix` flag is a fixed token (never interpolated) and the old
           // `2>/dev/null` redirect is unnecessary without a shell.
           const eslintArgv = autoFix
-            ? ['eslint', '--fix', fullPath, '--format', 'json']
-            : ['eslint', fullPath, '--format', 'json'];
-          await runTool(NPX_BIN, eslintArgv, workingDirectory, 30000);
+            ? ['--fix', fullPath, '--format', 'json']
+            : [fullPath, '--format', 'json'];
+          await runNodeTool('eslint', eslintArgv, workingDirectory, 30000);
         } catch {
           // ESLint may not be available, skip linting
         }
@@ -2560,6 +2583,8 @@ export async function executeGitResolveConflictTool(
 ): Promise<ToolResult> {
   const { filePath, resolution, manualContent } = args;
   const { workingDirectory, log } = context;
+  const refusal = hostProcessRefusal(toolCallId);
+  if (refusal) return refusal;
 
   try {
     const fullPath = path.resolve(workingDirectory, filePath);
@@ -2716,6 +2741,10 @@ interface WorkflowStep {
   id: string;
   name: string;
   tool?: string;
+  /**
+   * Legacy field. Workflow steps never start a host process: registering one is refused and an
+   * already stored one fails at execution (R0-18).
+   */
   command?: string;
   params?: Record<string, unknown>;
   dependsOn?: string[];
@@ -3062,50 +3091,9 @@ export async function executeExecuteWorkflowTool(
         // REAL EXECUTION: Execute based on step type
         let stepResult: { success: boolean; output?: string; error?: string };
 
-        if (step.command) {
-          // Execute command
-          try {
-            // SECURITY: shell-free — step.command is fully user/API-controlled
-            // (registered via executeRegisterWorkflowTool with no content
-            // validation), so running it through a shell (exec) would let any
-            // caller run arbitrary shell pipelines/chained commands
-            // (js/command-line-injection). Parse into an argv array and
-            // invoke via execFile (no shell) instead — shell metacharacters
-            // become inert literal arguments rather than shell syntax.
-            const commandArgv = parseCommandToArgv(step.command);
-            if (commandArgv.length === 0) {
-              throw new Error('Empty command');
-            }
-            const { stdout, stderr } = await execFileAsync(commandArgv[0], commandArgv.slice(1), {
-              cwd: context.workingDirectory,
-              timeout: context.timeout || 30000,
-              shell: false,
-              encoding: 'utf8',
-              windowsHide: true,
-            });
-            stepResult = {
-              success: true,
-              output: stdout || stderr || 'Command completed successfully',
-            };
-          } catch (cmdError: unknown) {
-            const errorMessage =
-              cmdError instanceof Error
-                ? cmdError.message
-                : (() => {
-                    // Safely extract stderr without type assertions
-                    if (typeof cmdError === 'object' && cmdError !== null && 'stderr' in cmdError) {
-                      const stderrDescriptor = Object.getOwnPropertyDescriptor(cmdError, 'stderr');
-                      if (stderrDescriptor) {
-                        return String(stderrDescriptor.value || 'Command failed');
-                      }
-                    }
-                    return 'Command failed';
-                  })();
-            stepResult = {
-              success: false,
-              error: errorMessage,
-            };
-          }
+        if (workflowStepRunsCommand(step)) {
+          // Stored before registration refused it: never executed on the API host.
+          stepResult = { success: false, error: WORKFLOW_COMMAND_REFUSED };
         } else if (step.tool) {
           // Execute tool - dispatch to appropriate tool function
           const toolResult = await executeWorkflowStepTool(
@@ -3245,6 +3233,20 @@ interface RegisterWorkflowArgs {
   workflow: WorkflowDefinition;
 }
 
+export const WORKFLOW_COMMAND_REFUSED =
+  'Workflow steps cannot run host commands; use a tool step (`tool` and `params`) instead.';
+
+/** True when a workflow step asks for a host command (any `command` value other than absent). */
+export function workflowStepRunsCommand(step: unknown): boolean {
+  return (
+    typeof step === 'object' &&
+    step !== null &&
+    'command' in step &&
+    (step as { command?: unknown }).command !== undefined &&
+    (step as { command?: unknown }).command !== null
+  );
+}
+
 /**
  * Register a new workflow
  */
@@ -3272,6 +3274,13 @@ export async function executeRegisterWorkflowTool(
           tool_call_id: toolCallId,
           success: false,
           error: `Invalid step definition. Each step requires: id, name`,
+        };
+      }
+      if (workflowStepRunsCommand(step)) {
+        return {
+          tool_call_id: toolCallId,
+          success: false,
+          error: WORKFLOW_COMMAND_REFUSED,
         };
       }
     }

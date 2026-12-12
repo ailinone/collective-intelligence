@@ -20,8 +20,16 @@
  */
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
+import { renderPeerOutputs } from '../peer-output-blocks';
 import { narrowAs } from '@/utils/type-guards';
 import { resolvePreferredExecutor, withPreferredFirst } from './preferred-model-helper';
+import { executeWithDeadline } from './deadline-signal';
+import {
+  axisCoverageOf,
+  resolveDiversityAxisWeightsFromRequest,
+  selectDiverseExecutors,
+  type DiversityAxisWeights,
+} from '@/core/selection/diversity-scorer';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import type {
   ChatRequest,
@@ -32,6 +40,7 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import { collectiveTaskText } from '../task-context';
 
 const log = logger.child({ component: 'diversity-ensemble' });
 const TIMEOUT_MS = Number(process.env.DIVERSITY_ENSEMBLE_TIMEOUT_MS ?? 300_000);
@@ -55,15 +64,9 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const startTime = Date.now();
-    return Promise.race([
-      this.executeCore(request, context, startTime),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Diversity ensemble timeout after ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
-      ),
-    ]);
+    return executeWithDeadline('Diversity ensemble', TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext, startTime)
+    );
   }
 
   private async executeCore(
@@ -94,7 +97,8 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
     const targetCount = Math.min(5, models.length);
     const diverseFromFallback = this.selectMaxDiversity(
       preference.fallbackPool as Model[],
-      preference.pinnedExecutor ? Math.max(2, targetCount - 1) : targetCount
+      preference.pinnedExecutor ? Math.max(2, targetCount - 1) : targetCount,
+      resolveDiversityAxisWeightsFromRequest(request)
     );
     const diverse = withPreferredFirst(preference, diverseFromFallback);
     const synthesizer =
@@ -179,13 +183,19 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
     });
 
     // Phase 2: Synthesizer merges diverse perspectives
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
-    const respText = responses
-      .map((r, i) => `### Perspective ${i + 1} (${r.name}, provider: ${r.provider}):\n${r.content}`)
-      .join('\n\n---\n\n');
+    const originalQ = collectiveTaskText(request);
+    const respText = renderPeerOutputs(
+      responses.map((r) => ({
+        label: `${r.name}, provider: ${r.provider}`,
+        content: r.content,
+      })),
+      () =>
+        responses
+          .map(
+            (r, i) => `### Perspective ${i + 1} (${r.name}, provider: ${r.provider}):\n${r.content}`
+          )
+          .join('\n\n---\n\n')
+    );
 
     const reasoningTraces = this.isReasoningEnabled(request)
       ? this.formatReasoningForSynthesizer(executions)
@@ -220,6 +230,9 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
         diversityScore: uniqueProviders.length / diverse.length,
         providers: uniqueProviders,
         respondents: respondents.length,
+        // Multi-axis coverage (audit A08b 5.4) - makes the diversity claim
+        // auditable beyond the provider ratio above.
+        diversityAxisCoverage: axisCoverageOf(diverse),
         ...(reasoningEnabled
           ? {
               reasoning_traces: executions
@@ -251,7 +264,8 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
     const targetCount = Math.min(5, models.length);
     const diverseFromFallback = this.selectMaxDiversity(
       preference.fallbackPool as Model[],
-      preference.pinnedExecutor ? Math.max(2, targetCount - 1) : targetCount
+      preference.pinnedExecutor ? Math.max(2, targetCount - 1) : targetCount,
+      resolveDiversityAxisWeightsFromRequest(request)
     );
     const diverse = withPreferredFirst(preference, diverseFromFallback);
     const synthesizer =
@@ -267,7 +281,10 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
       models: respondents.map((m) => m.name || m.id),
       summary: `Diversity ensemble: ${respondents.length} respondents from ${[...new Set(diverse.map((m) => m.provider))].length} providers.`,
     });
-    yield this.progressChunk(`${respondents.length} diverse models responding...`, 0, 2);
+    yield this.progressChunk(`${respondents.length} diverse models responding...`, 0, 2, {
+      key: '{{count}} diverse models responding...',
+      params: { count: respondents.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const executions: ModelExecution[] = [];
@@ -314,16 +331,23 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
       modelName: synthesizer.name || synthesizer.id,
       summary: 'Synthesizer merging diverse perspectives.',
     });
-    yield this.progressChunk(`Synthesizing ${responses.length} perspectives...`, 1, 2);
+    yield this.progressChunk(`Synthesizing ${responses.length} perspectives...`, 1, 2, {
+      key: 'Synthesizing {{count}} perspectives...',
+      params: { count: responses.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
-    const respText = responses
+    const originalQ = collectiveTaskText(request);
+    // Plain text of the perspectives. The degraded-synthesis fallback below
+    // returns it to the caller verbatim, so it must never carry the
+    // <voter_output> framing that exists only for the synthesizer prompt.
+    const legacyRespText = responses
       .map((r, i) => `### Perspective ${i + 1} (${r.name}):\n${r.content}`)
       .join('\n\n---\n\n');
+    const respText = renderPeerOutputs(
+      responses.map((r) => ({ label: r.name, content: r.content })),
+      () => legacyRespText
+    );
     const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
     const synthReq: ChatRequest = {
       ...request,
@@ -345,7 +369,7 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
     yield* this.streamSynthesisWithFallback(
       synthReq,
       [{ adapter: synthAdapter, model: synthesizer }],
-      () => respText.slice(0, 4000)
+      () => legacyRespText.slice(0, 4000)
     );
 
     this.emitObserverEvent(context, {
@@ -355,29 +379,13 @@ export class DiversityEnsembleStrategy extends BaseStrategy {
     for (const c of await this.drainObserverChunks(context)) yield c;
   }
 
-  private selectMaxDiversity(models: Model[], count: number): Model[] {
-    const byProvider = new Map<string, Model[]>();
-    for (const m of models) {
-      const p = m.provider || 'unknown';
-      if (!byProvider.has(p)) byProvider.set(p, []);
-      byProvider.get(p)!.push(m);
-    }
-    for (const ms of byProvider.values())
-      ms.sort((a, b) => (b.performance?.quality ?? 0.5) - (a.performance?.quality ?? 0.5));
-    const queues = [...byProvider.values()];
-    queues.sort(
-      (a, b) => (b[0]?.performance?.quality ?? 0.5) - (a[0]?.performance?.quality ?? 0.5)
-    );
-    const selected: Model[] = [];
-    let qi = 0;
-    while (selected.length < count) {
-      const queue = queues[qi % queues.length];
-      const idx = Math.floor(qi / queues.length);
-      if (idx < queue.length && !selected.includes(queue[idx])) selected.push(queue[idx]);
-      qi++;
-      if (qi > count * queues.length * 2) break;
-    }
-    return selected;
+  /** Shared multi-axis diversity selection (selection/diversity-scorer). */
+  private selectMaxDiversity(
+    models: Model[],
+    count: number,
+    axes?: DiversityAxisWeights
+  ): Model[] {
+    return [...selectDiverseExecutors(models, { count, axes }).selected];
   }
 
   private errorResponse(model: Model): ChatResponse {

@@ -9,163 +9,112 @@
 
 /**
  * Token Revocation Check Middleware
- * SECURITY: Validates that JWT tokens have not been revoked (P1 fix)
  *
- * This middleware checks if a JWT token has been revoked via Redis blacklist.
- * Works in conjunction with auth-middleware.ts to provide complete token validation.
+ * Runs after authentication (global preHandler) for every `Authorization: Bearer <JWT>` request
+ * and refuses the token when it, its `jti`, its session (refresh family, `sid`) or the user's
+ * "tokens issued before" mark has been revoked (logout, refresh-token reuse, password change).
+ * State lives in `session-revocation-store.ts`.
  *
- * Revocation Flow:
- * 1. User logs out via /auth/logout
- * 2. Token hash is added to Redis blacklist with TTL matching token expiration
- * 3. This middleware checks Redis before allowing access
+ * FAILURE POLICY (revocation store unreachable)
+ *  - API keys are never checked here: an API key is not a session token, it has its own
+ *    revocation (status in the database), and a Redis outage must not take API traffic down.
+ *  - Session JWTs fail CLOSED with 503 `revocation_check_unavailable` and `Retry-After`, never with
+ *    401 "revoked": the client knows to retry, not to log in again. The store client reconnects on
+ *    its own with a capped backoff, so the window lasts as long as the outage itself plus at most
+ *    one backoff step (2 s by default), and no restart is needed.
+ *  - `TOKEN_REVOCATION_FAIL_OPEN=true` admits session JWTs during an outage instead (a revoked
+ *    token is then accepted until Redis is back). Explicit opt-in only.
  *
  * Configuration:
- * - REDIS_URL: Redis connection string
- * - TOKEN_REVOCATION_ENABLED: Enable/disable revocation check (default: true)
- * - TOKEN_REVOCATION_FAIL_OPEN: If Redis fails, allow access (default: false)
+ *  - TOKEN_REVOCATION_ENABLED: enable/disable the check (default: true)
+ *  - TOKEN_REVOCATION_FAIL_OPEN: admit session JWTs while the store is down (default: false)
+ *  - TOKEN_REVOCATION_RETRY_AFTER_SECONDS: Retry-After on the 503 (default: 2)
  */
 
 import type { FastifyRequest, FastifyReply } from 'fastify';
-import { createHash } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import promClient from 'prom-client';
 import { logger } from '@/utils/logger';
-import { config } from '@/config';
-import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { getHeaderString } from '@/utils/type-guards';
+import { looksLikeApiKey } from '@/utils/api-key-format';
+import {
+  closeRevocationStore,
+  hashToken,
+  isTokenRevoked,
+  revokeJtiValue,
+  revokeTokenHash,
+  RevocationStoreUnavailableError,
+} from '@/services/session-revocation-store';
 
 const log = logger.child({ component: 'token-revocation-middleware' });
 
-// Redis client for revocation check (InstanceType from ioredis default export)
-let redisClient: InstanceType<typeof import('ioredis').default> | null = null;
+function revocationEnabled(): boolean {
+  return process.env.TOKEN_REVOCATION_ENABLED !== 'false';
+}
 
-// Configuration
-const REVOCATION_ENABLED = process.env.TOKEN_REVOCATION_ENABLED !== 'false';
-const FAIL_OPEN = process.env.TOKEN_REVOCATION_FAIL_OPEN === 'true';
-const REVOKED_TOKEN_PREFIX = 'revoked_token:';
-const REVOKED_JTI_PREFIX = 'revoked_jti:';
+function failOpen(): boolean {
+  return process.env.TOKEN_REVOCATION_FAIL_OPEN === 'true';
+}
 
-/**
- * Initialize Redis client for revocation checks
- */
-async function getRedisClient(): Promise<typeof redisClient> {
-  if (redisClient) {
-    return redisClient;
-  }
+function retryAfterSeconds(): number {
+  const parsed = Number(process.env.TOKEN_REVOCATION_RETRY_AFTER_SECONDS);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 2;
+}
 
+const checkOutcomeTotal =
+  (promClient.register.getSingleMetric('ci_token_revocation_check_total') as
+    | promClient.Counter<string>
+    | undefined) ??
+  new promClient.Counter({
+    name: 'ci_token_revocation_check_total',
+    help: 'Session-token revocation checks by outcome',
+    labelNames: ['outcome'],
+  });
+
+function count(outcome: string): void {
   try {
-    const Redis = (await import('ioredis')).default;
-    const redisUrl = config.redis.password
-      ? `redis://:${config.redis.password}@${config.redis.host}:${config.redis.port}/${config.redis.db}`
-      : `redis://${config.redis.host}:${config.redis.port}/${config.redis.db}`;
-
-    redisClient = new Redis(redisUrl, {
-      maxRetriesPerRequest: 1,
-      retryStrategy: (times) => {
-        if (times > 3) return null;
-        return Math.min(times * 100, 1000);
-      },
-      enableReadyCheck: true,
-      connectTimeout: 5000,
-    });
-
-    redisClient.on('error', (err) => {
-      log.error({ error: err.message }, 'Redis connection error in revocation middleware');
-    });
-
-    redisClient.on('connect', () => {
-      log.info('Redis connected for token revocation checks');
-    });
-
-    return redisClient;
-  } catch (error) {
-    log.error(
-      { error: error instanceof Error ? error.message : String(error) },
-      'Failed to initialize Redis for revocation'
-    );
-    return null;
+    checkOutcomeTotal.inc({ outcome });
+  } catch {
+    // Metrics must never affect authentication.
   }
 }
 
+interface SessionClaims {
+  jti?: string;
+  sid?: string;
+  userId?: string;
+  iat?: number;
+}
+
 /**
- * Hash token for lookup (SHA-256)
+ * Claims needed for the lookup. The signature was verified by the authentication hook that ran
+ * before this one; this only reads the identifiers the revocation keys are built from.
  */
-function hashToken(token: string): string {
-  return createHash('sha256').update(token).digest('hex');
+function readSessionClaims(token: string): SessionClaims {
+  const decoded = jwt.decode(token);
+  if (!decoded || typeof decoded !== 'object') {
+    return {};
+  }
+  const claims = decoded as Record<string, unknown>;
+  const str = (value: unknown) => (typeof value === 'string' && value.length > 0 ? value : undefined);
+  return {
+    jti: str(claims.jti),
+    sid: str(claims.sid),
+    userId: str(claims.userId) ?? str(claims.sub),
+    iat: typeof claims.iat === 'number' ? claims.iat : undefined,
+  };
 }
 
 /**
- * Check if token is revoked
- */
-async function isTokenRevoked(token: string): Promise<boolean> {
-  if (!REVOCATION_ENABLED) {
-    return false;
-  }
-
-  const redis = await getRedisClient();
-  if (!redis) {
-    if (FAIL_OPEN) {
-      log.warn('Redis unavailable, failing open for revocation check');
-      return false;
-    }
-    // Fail closed - treat as revoked if we can't check
-    log.warn('Redis unavailable, failing closed for revocation check');
-    return true;
-  }
-
-  try {
-    const tokenHash = hashToken(token);
-    const isRevoked = await redis.exists(`${REVOKED_TOKEN_PREFIX}${tokenHash}`);
-    return isRevoked === 1;
-  } catch (error) {
-    log.error(
-      { error: error instanceof Error ? error.message : String(error) },
-      'Error checking token revocation'
-    );
-    return !FAIL_OPEN; // Fail closed by default
-  }
-}
-
-/**
- * Check if JTI (JWT ID) is revoked
- */
-async function isJTIRevoked(jti: string): Promise<boolean> {
-  if (!REVOCATION_ENABLED || !jti) {
-    return false;
-  }
-
-  const redis = await getRedisClient();
-  if (!redis) {
-    return !FAIL_OPEN;
-  }
-
-  try {
-    const isRevoked = await redis.exists(`${REVOKED_JTI_PREFIX}${jti}`);
-    return isRevoked === 1;
-  } catch (error) {
-    log.error(
-      { error: error instanceof Error ? error.message : String(error) },
-      'Error checking JTI revocation'
-    );
-    return !FAIL_OPEN;
-  }
-}
-
-/**
- * Revoke a token (add to blacklist)
- * Called when user logs out or token is compromised
+ * Revoke a token (add to blacklist). Called when a user logs out or a token is compromised.
  */
 export async function revokeToken(
   token: string,
   expiresInSeconds: number = 86400
 ): Promise<boolean> {
-  const redis = await getRedisClient();
-  if (!redis) {
-    log.error('Cannot revoke token - Redis unavailable');
-    return false;
-  }
-
   try {
     const tokenHash = hashToken(token);
-    await redis.set(`${REVOKED_TOKEN_PREFIX}${tokenHash}`, '1', 'EX', expiresInSeconds);
+    await revokeTokenHash(tokenHash, expiresInSeconds);
     log.info({ tokenHashPrefix: tokenHash.substring(0, 16) }, 'Token revoked');
     return true;
   } catch (error) {
@@ -178,17 +127,11 @@ export async function revokeToken(
 }
 
 /**
- * Revoke a JTI (JWT ID)
+ * Revoke a JTI (JWT ID).
  */
 export async function revokeJTI(jti: string, expiresInSeconds: number = 86400): Promise<boolean> {
-  const redis = await getRedisClient();
-  if (!redis) {
-    log.error('Cannot revoke JTI - Redis unavailable');
-    return false;
-  }
-
   try {
-    await redis.set(`${REVOKED_JTI_PREFIX}${jti}`, '1', 'EX', expiresInSeconds);
+    await revokeJtiValue(jti, expiresInSeconds);
     log.info({ jti }, 'JTI revoked');
     return true;
   } catch (error) {
@@ -201,31 +144,62 @@ export async function revokeJTI(jti: string, expiresInSeconds: number = 86400): 
 }
 
 /**
- * Token Revocation Check Middleware
- *
- * Should be called AFTER auth-middleware.ts has validated the token signature.
- * Checks if the token has been revoked via Redis blacklist.
+ * Token Revocation Check Middleware. Register AFTER authentication.
  */
 export async function checkTokenRevocation(
   request: FastifyRequest,
   reply: FastifyReply
-): Promise<void> {
-  // Skip if revocation is disabled
-  if (!REVOCATION_ENABLED) {
+): Promise<FastifyReply | void> {
+  if (!revocationEnabled()) {
     return;
   }
 
-  // Get the token from Authorization header
   const authHeader = getHeaderString(request.headers, 'authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return; // No JWT token, skip revocation check (might be API key)
+    return;
   }
 
-  const token = authHeader.substring(7);
+  const token = authHeader.substring(7).trim();
+  // API keys are not session tokens and never depend on this store.
+  if (!token || looksLikeApiKey(token)) {
+    return;
+  }
 
-  // Check if token is revoked
-  const revoked = await isTokenRevoked(token);
+  const claims = readSessionClaims(token);
+  let revoked: boolean;
+  try {
+    revoked = await isTokenRevoked({
+      token,
+      jti: claims.jti,
+      sid: claims.sid,
+      userId: claims.userId,
+      issuedAt: claims.iat,
+    });
+  } catch (error) {
+    if (!(error instanceof RevocationStoreUnavailableError)) {
+      throw error;
+    }
+    if (failOpen()) {
+      count('unavailable_fail_open');
+      log.warn({ error: error.message }, 'Revocation store unavailable, admitting (fail-open)');
+      return;
+    }
+    count('unavailable_fail_closed');
+    log.warn({ error: error.message }, 'Revocation store unavailable, refusing session token');
+    return reply
+      .code(503)
+      .header('Retry-After', String(retryAfterSeconds()))
+      .send({
+        error: {
+          code: 'revocation_check_unavailable',
+          message: 'Session validation is temporarily unavailable. Retry shortly.',
+          type: 'service_unavailable',
+        },
+      });
+  }
+
   if (revoked) {
+    count('revoked');
     log.warn(
       {
         url: request.url,
@@ -234,42 +208,18 @@ export async function checkTokenRevocation(
       },
       'Revoked token used'
     );
-
     return reply.code(401).send({
       error: 'Token revoked',
       message: 'This token has been revoked. Please login again.',
     });
   }
 
-  // Check if we have a JTI in the user context
-  const extendedRequest = request as ExtendedFastifyRequest;
-  const user = extendedRequest.user;
-  if (user && typeof user === 'object' && 'jti' in user && typeof user.jti === 'string') {
-    const jtiRevoked = await isJTIRevoked(user.jti);
-    if (jtiRevoked) {
-      log.warn(
-        {
-          url: request.url,
-          method: request.method,
-          jti: user.jti,
-        },
-        'Revoked JTI used'
-      );
-
-      return reply.code(401).send({
-        error: 'Token revoked',
-        message: 'This token has been revoked. Please login again.',
-      });
-    }
-  }
+  count('valid');
 }
 
 /**
- * Cleanup function to close Redis connection
+ * Cleanup function to close the store connection.
  */
 export async function closeRevocationClient(): Promise<void> {
-  if (redisClient) {
-    await redisClient.quit();
-    redisClient = null;
-  }
+  await closeRevocationStore();
 }

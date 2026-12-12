@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # C3 H-B Mixed Mini-Run — Report (experiment `36183d17-6307-4435-a900-e350b238cbb1`)
 
+> **STATUS (2026-11-28): H-B NOT INSTANTIATED. No claim about the own models is made, in either direction.** By this report's own routing-fidelity audit, 0 of 283 executions were served by the local models. The "quality mechanism replicated" statement below refers to consensus on verifiable tasks; the experiment runner forwards a task's `answer_check` to the engine (`api/src/core/experiment/experiment-runner.ts`), so those consensus rows are oracle-armed selection, and the singles' identity is not confirmed by the provider. It is not independent evidence of superiority; see the correction at the top of `AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`.
+
+
 **Date:** 2026-07-06 · **Config:** `c3-hb-mixed-minirun` · **Judge:** pinned
 `EXPERIMENT_JUDGE_MODEL=deepseek-v4-pro` (serving id `deepseek-ai/DeepSeek-V4-Flash`,
 proof call logged before create) · **State:** completed 03:25Z ·

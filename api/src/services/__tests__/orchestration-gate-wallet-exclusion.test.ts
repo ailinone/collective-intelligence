@@ -57,7 +57,16 @@ function loadCode(relFromSrc: string): string {
     .replace(/\/\/.*$/gm, '');
 }
 
-const CHAT_ROUTES_CODE = loadCode('routes/chat/chat-routes.ts');
+// The chat completions paths: the route, the single-model stream it hands to
+// the engine, and the execution envelope that settles every path.
+const CHAT_ROUTES_CODE = [
+  'routes/chat/chat-routes.ts',
+  'routes/chat/chat-streaming-handler.ts',
+  'core/orchestration/streaming/single-model-stream.ts',
+  'services/chat-execution-envelope.ts',
+]
+  .map(loadCode)
+  .join('\n');
 
 describe('orchestration gate — wallet exclusion', () => {
   it('imports no prepaid-wallet module', () => {
@@ -185,10 +194,21 @@ describe('gated routes — wallet coverage', () => {
     const debits = [...code.matchAll(/\btrackChatUsage\(\{/g)].length;
     const overrides = [...code.matchAll(/tokenUsageOverride:\s*\{/g)].length;
     // Gates also spread a carrier into the hold-estimate shape, so this is a
-    // floor, not an equality.
-    const carriers = [...code.matchAll(/\.\.\.resolveTierCarrier\(/g)].length;
+    // floor, not an equality. Two carrier sources exist: `resolveTierCarrier`
+    // (routes whose hold is priced from the model string) and
+    // `billingCarrierOf` (the carrier of the BUILT request the gate held,
+    // which can also be derived from a collective `strategy`).
+    const carriers = [...code.matchAll(/\.\.\.(?:resolveTierCarrier|billingCarrierOf)\(/g)].length;
     expect(debits).toBe(overrides);
     expect(carriers).toBeGreaterThanOrEqual(debits);
+    // A route whose gate prices the built request must debit that same carrier:
+    // rebuilding it from the model string charged nothing for `model: auto` +
+    // `strategy` and left the hold reserved (audit 2026-11-27).
+    if (code.includes('attachCollectiveStrategyBillingCarrier(')) {
+      expect(code).not.toMatch(/\.\.\.resolveTierCarrier\(/);
+      expect([...code.matchAll(/\.\.\.billingCarrierOf\(/g)].length).toBe(debits);
+      expect(code).not.toMatch(/billingCarrierOf\(response\b/);
+    }
     // The carrier must key on the REQUESTED cell. `response.model` is the
     // executor's pick — typically a raw provider id, which resolves NO tier —
     // so a carrier derived from it silently turns the debit into a no-op
@@ -232,23 +252,27 @@ describe('/v1/chat/completions — untouched by this change', () => {
 });
 
 /**
- * THE SALVAGE, PINNED AS UNWIRED.
+ * THE SALVAGE — FORMERLY PINNED AS UNWIRED, NOW WIRED BEHIND
+ * STREAM_COST_ATTRIBUTION (F4, 2026-10-20). CONTRACT CHANGE, DELIBERATE.
  *
- * `catalog-cost-estimate.ts` survived #271 but its two call sites did not. It is
- * kept because it fixes a real revenue under-report (`totalCostOverride: 0` on
- * the flagship streaming path) — but wiring it there is a BILLING change that
- * this PR is not allowed to make, because that number feeds
+ * `catalog-cost-estimate.ts` survived #271 unwired because its number feeds
  * `recordQuotaUsage` -> `usage_quotas.costUsd` -> `checkQuota`, which
- * `/v1/chat/completions` enforces as a hard 429 with no feature flag.
+ * `/v1/chat/completions` enforces as a hard 429 — wiring it was a BILLING
+ * change allowed only together with (a) a default-off flag and (b) the
+ * pre-deploy quota analysis described in the module header. F4 satisfies
+ * both: `STREAM_COST_ATTRIBUTION` (default false) gates the estimate, and
+ * the TWO zeros (`costUsd` in logRequest + `totalCostOverride` in
+ * trackChatUsage) are replaced in the SAME change so quota and the
+ * governance budget cannot desync.
  *
- * This pin fails the moment someone wires it, which is the point: the wiring is
- * fine, but only together with the flag and the pre-deploy quota analysis
- * described in `catalog-cost-estimate.ts`. See that file's header for the
- * follow-up.
+ * The pin below now enforces the NEW contract: the estimate call exists but
+ * is flag-guarded, and the flag-off path keeps the historical zeros
+ * (byte-identical behavior). It also keeps guarding the invariant the old
+ * pin existed for — nobody wires cost attribution that moves a counter
+ * something enforces on without going through this exact flagged shape.
  *
- * THIS BLOCK IS THE ONLY SAFEGUARD. Do not assume the orphan guard
- * (`scripts/check-orphans.mjs`, a Quality Gates step) is a second one — it is
- * not, in either direction:
+ * Do not assume the orphan guard (`scripts/check-orphans.mjs`, a Quality
+ * Gates step) is a second safeguard — it is not, in either direction:
  *
  *   - It cannot catch the module going dead, because it builds its reference
  *     haystack from ALL TS sources INCLUDING TESTS (`check-orphans.mjs:88-101`;
@@ -267,15 +291,25 @@ describe('/v1/chat/completions — untouched by this change', () => {
  * the orphan guard green for it. Deleting this block does not just remove the
  * pin — it also drops the module toward being reported as an orphan.
  */
-describe('catalog-cost-estimate — deliberately unwired', () => {
-  it('has no production call site yet', () => {
+describe('catalog-cost-estimate — wired behind STREAM_COST_ATTRIBUTION (F4)', () => {
+  it('prices the streaming path only under the flag; zeros intact when off', () => {
     // Positive anchor: the module exists and still exports the estimator.
-    const estimator = loadCode('routes/chat/catalog-cost-estimate.ts');
+    const estimator = loadCode('core/orchestration/streaming/catalog-cost-estimate.ts');
     expect(estimator).toContain('export function estimateStreamCostUsd');
 
-    // And chat-routes has not imported or called it.
-    expect(CHAT_ROUTES_CODE).not.toContain('catalog-cost-estimate');
-    expect(CHAT_ROUTES_CODE).not.toContain('estimateStreamCostUsd');
-    expect(CHAT_ROUTES_CODE).toContain('totalCostOverride: 0');
+    // The estimate is flag-guarded — no unconditional pricing call.
+    expect(CHAT_ROUTES_CODE).toContain('config.billing.streamCostAttribution');
+    expect(CHAT_ROUTES_CODE).toContain('estimateStreamCostUsd(');
+    // Flag-off branch keeps the historical zero (byte-identical behavior).
+    expect(CHAT_ROUTES_CODE).toMatch(
+      /streamCostAttribution\s*\n\s*\? estimateStreamCostUsd[\s\S]{0,300}?: 0;/
+    );
+    // BOTH zeros replaced together (quota/governance synchronization
+    // invariant from the module header) — no known-false zero may return.
+    expect(CHAT_ROUTES_CODE).toContain('costUsd: streamCostUsd');
+    // The stream hands the same estimate to the envelope's completion debit.
+    expect(CHAT_ROUTES_CODE).toContain('costUsd: streamCostUsd,');
+    expect(CHAT_ROUTES_CODE).toContain('totalCostOverride: params.costUsd,');
+    expect(CHAT_ROUTES_CODE).not.toContain('totalCostOverride: 0');
   });
 });

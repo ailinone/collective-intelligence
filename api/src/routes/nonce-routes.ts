@@ -27,6 +27,7 @@ import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-ga
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { generateNonce, storeNonce } from '@/middleware/nonce-middleware';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
+import { getClientIp } from '@/utils/client-ip';
 
 const nonceResponseSchema = {
   type: 'object',
@@ -97,7 +98,7 @@ Nonces are valid for 5 minutes and can only be used once.`,
         const stored = await storeNonce(nonce, {
           user_id: extendedRequest.userId,
           organization_id: extendedRequest.organizationId,
-          ip: request.ip,
+          ip: getClientIp(request),
           user_agent: request.headers['user-agent'],
         });
 

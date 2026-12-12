@@ -31,6 +31,10 @@ import type { EvaluatorConfig } from './evaluator-config';
 export interface EvaluatorFactoryDeps {
   readonly llmClient?: LLMJudgeClient;
   readonly codeRunner?: CodeRunner;
+  /** Dynamic judge resolution — threaded into the LLM judge config so an
+   *  absent `llmJudgeModelId` pin means live-catalog selection per
+   *  decision instead of a skip. */
+  readonly resolveJudgeModelId?: () => Promise<string | undefined>;
 }
 
 export function createStrategyOutputEvaluator(
@@ -52,6 +56,7 @@ export function createStrategyOutputEvaluator(
         {
           enabled: config.llmJudgeEnabled,
           judgeModelId: config.llmJudgeModelId,
+          resolveJudgeModelId: deps.resolveJudgeModelId,
           maxCostUsd: config.maxCostUsd,
           timeoutMs: config.timeoutMs,
           rubricVersion: config.rubricVersion,
@@ -70,6 +75,7 @@ export function createStrategyOutputEvaluator(
               {
                 enabled: config.llmJudgeEnabled,
                 judgeModelId: config.llmJudgeModelId,
+                resolveJudgeModelId: deps.resolveJudgeModelId,
                 maxCostUsd: config.maxCostUsd,
                 timeoutMs: config.timeoutMs,
                 rubricVersion: config.rubricVersion,

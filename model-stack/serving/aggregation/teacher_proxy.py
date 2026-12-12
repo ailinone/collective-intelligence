@@ -42,6 +42,7 @@ from typing import Any
 
 import httpx
 
+from .confidence_kind import ConfidenceKind
 from .tiered_voter import (
     AggregatedDecision,
     CoordinatorVote,
@@ -50,6 +51,11 @@ from .tiered_voter import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Marker the ci-api recognises on this callback (api/src/core/coordination/
+# coordinator-teacher-guard.ts). It makes the call a single model call and keeps the
+# call from opening another coordinator call, so one decision cannot become a chain.
+TEACHER_HEADER = "x-ailin-coord-teacher"
 
 # ---------------------------------------------------------------------------
 # Config — env-driven so dev/staging/prod use different triage backends
@@ -67,8 +73,8 @@ class TeacherProxyConfig:
     # Where the CI gateway exposes triage-service. In prod this is the
     # internal service mesh URL; in dev compose it's ci-api:3000.
     ci_api_endpoint: str = "http://ci-api:3000"
-    # Authentication token for the internal triage call. Must have
-    # `roles=['admin']` to access internal triage routes.
+    # Authentication token for the teacher call: a dedicated API key with the single
+    # permission "chat:write". It is never the experiment runner's admin bearer.
     auth_token: str | None = None
     # HTTP timeout in seconds for the upstream triage call.
     timeout_seconds: float = 5.0
@@ -139,6 +145,7 @@ class TeacherProxy:
                 tiers_activated=(Tier.ENCODER,),
                 final_tier=Tier.ENCODER,
                 short_circuited=True,
+                confidence_kind=vote.confidence_kind,
             )
         except Exception as exc:  # noqa: BLE001 — must NOT propagate
             elapsed_ms = (time.perf_counter() - start) * 1000
@@ -177,6 +184,8 @@ class TeacherProxy:
         }
         return {
             "model": "auto",
+            # One model call: the teacher must not be routed to a collective strategy.
+            "strategy": "single",
             "messages": [
                 {
                     "role": "system",
@@ -207,6 +216,7 @@ class TeacherProxy:
         headers = {
             "content-type": "application/json",
             "accept": "application/json",
+            TEACHER_HEADER: "1",
         }
         if self.config.auth_token:
             headers["authorization"] = f"Bearer {self.config.auth_token}"
@@ -244,6 +254,9 @@ class TeacherProxy:
         role = self._default_role_for(strategy, decision_type)
         reason = "task-type-match"
         confidence = 0.85  # teacher-proxy default — high but not dictatorial
+        # The default above is a constant, not an estimate. It only becomes
+        # the teacher's own number when the response actually carries one.
+        confidence_kind: ConfidenceKind = "heuristic"
 
         if isinstance(content, str):
             try:
@@ -257,6 +270,7 @@ class TeacherProxy:
                         reason = parsed["reason"]
                     if isinstance(parsed.get("confidence"), (int, float)):
                         confidence = max(0.0, min(1.0, float(parsed["confidence"])))
+                        confidence_kind = "self_reported_llm"
             except (ValueError, TypeError) as parse_error:
                 logger.debug("Could not parse triage JSON content: %s", parse_error)
 
@@ -268,6 +282,7 @@ class TeacherProxy:
             reason=reason,
             confidence=confidence,
             rationale=f"teacher-proxy:{strategy}:{decision_type}",
+            confidence_kind=confidence_kind,
         )
 
     @staticmethod
@@ -310,4 +325,6 @@ class TeacherProxy:
             tiers_activated=(Tier.ENCODER,),
             final_tier=Tier.ENCODER,
             short_circuited=True,
+            # 0.0 here means "no teacher answer", a fixed value, not an estimate.
+            confidence_kind="heuristic",
         )

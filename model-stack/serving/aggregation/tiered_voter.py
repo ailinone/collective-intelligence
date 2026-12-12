@@ -47,6 +47,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
 
+from .confidence_kind import ConfidenceKind
+
 logger = logging.getLogger(__name__)
 
 
@@ -83,6 +85,9 @@ class CoordinatorVote:
     confidence: float  # 0.0 - 1.0 self-reported
     rationale: str | None = None
     features: dict[str, Any] = field(default_factory=dict)
+    # What `confidence` is. "unknown" until the producer types it; see
+    # confidence_kind.py. Kept last so positional construction is unchanged.
+    confidence_kind: ConfidenceKind = "unknown"
 
 
 @dataclass(frozen=True)
@@ -137,6 +142,10 @@ class AggregatedDecision:
     tiers_activated: tuple[Tier, ...] = ()
     final_tier: Tier | None = None
     short_circuited: bool = False  # True if Tier 1-3 ended cascade
+    # What `confidence` is (see confidence_kind.py). "unknown" for paths that
+    # have not been typed yet; consumers must not read it as a probability
+    # unless this says "calibrated".
+    confidence_kind: ConfidenceKind = "unknown"
 
 
 # ---------------------------------------------------------------------------

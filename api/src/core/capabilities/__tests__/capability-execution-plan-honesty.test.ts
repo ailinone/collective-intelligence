@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Execution-plan honesty for the capabilities audited in LOTE AP.
+ * Execution-plan honesty for the capabilities whose execution paths were corrected (2026-09-05).
  *
  * Two distinct defects motivated this suite, both caused by
  * `defaultExecutionPath()` guessing from substrings:
@@ -136,7 +136,7 @@ describe('agentic family is executable behind a default-off flag (ADR-024)', () 
   it.each(AGENTIC)('%s declares a real executor, gated at the dispatch point', (capability) => {
     const plan = getCapabilityExecutionPlan(capability)!;
 
-    // As of the ADR-024 reconciliation (LOTE AV), all three have a real
+    // As of the ADR-024 reconciliation, all three have a real
     // implementation — the isolated Docker sandbox — so the plan itself
     // declares them executable. Per-capability enablement (default OFF) is
     // enforced by executeAgenticSandboxMode in capabilities-routes.ts, not

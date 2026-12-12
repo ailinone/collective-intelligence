@@ -74,14 +74,17 @@ interface PlanInternal {
  * using `routesInfo` when supplied, else `breakdown.localPreference`
  * as a proxy (sufficient in `local_preferred` / `local_required`
  * modes, since the MVP 4 scorer populates that field exactly when
- * those modes apply).
+ * those modes apply). When `routesInfo` IS supplied, a route it does not
+ * describe has no metadata and does not count as local.
  */
 function isLocal(
   c: ModelScoreResult,
   routesInfo: ReadonlyMap<string, PlannerRouteMetadata> | undefined
 ): boolean {
-  const meta = routesInfo?.get(c.routeId);
-  if (meta) return SELF_HOSTED_KINDS.has(meta.routeKind);
+  if (routesInfo) {
+    const meta = routesInfo.get(c.routeId);
+    return meta ? SELF_HOSTED_KINDS.has(meta.routeKind) : false;
+  }
   return c.breakdown.localPreference === 1;
 }
 

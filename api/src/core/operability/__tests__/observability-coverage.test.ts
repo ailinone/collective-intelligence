@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Observability coverage contract (LOTE AK, 2026-09-04).
+ * Observability coverage contract (2026-09-04).
  *
  * An audit asked a simple question of the operability plane — "can you see
  * discovery latency, discovery failures, capability-probe outcomes and

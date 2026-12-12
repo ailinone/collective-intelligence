@@ -9,7 +9,7 @@
 
 /**
  * media-planner-types — shared types + zod schemas for `MediaPlannerStrategy`
- * (LOTE AT, Part 2).
+ * (Part 2 of the media-planner work).
  *
  * Split into its own module (mirrors how Part 1 split
  * `media-deterministic-gate.ts` / `evaluation/media-judge-evaluator.types.ts`
@@ -19,17 +19,16 @@
  *
  * IMPORTANT — Part 1 dependency: this file declares STRUCTURAL, type-only
  * mirrors of `MediaConsensusStrategy`'s real public surface
- * (`feat/media-consensus-strategy-lote-at`,
- * `api/src/core/orchestration/strategies/media-consensus-strategy.ts`).
- * That branch has NOT merged into `main` as of this PR (LOTE AT Part 2 was
- * built against `origin/main` per its task brief), so the real class is
+ * (`api/src/core/orchestration/strategies/media-consensus-strategy.ts`).
+ * That branch has NOT merged into `main` as of this PR (Part 2 was
+ * built against `origin/main`), so the real class is
  * never imported here — only its shape is duplicated, verified by reading
  * that branch's source directly. A real `MediaConsensusStrategy` instance
  * already satisfies `MediaConsensusExecutor` structurally (TypeScript
  * structural typing), so once Part 1 merges, wiring a real instance in via
  * `MediaPlannerDeps.mediaConsensusExecutor` requires no changes here.
  */
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import type { ModelCapability } from '@/types';
 
 // ─── Media constraint set (mirrors Part 1's `MediaConstraintSet`) ─────────
@@ -51,21 +50,83 @@ export interface MediaConstraintSet {
   readonly requireAudioTrack?: boolean;
 }
 
-export function hasAnyConstraint(constraints: MediaConstraintSet | undefined): boolean {
+/**
+ * Universal-planner constraint shapes (2026-10-19, owner decision to break
+ * the 2026-09-23 spec freeze). `AudioConstraintSet` covers TTS and music
+ * generation (duration window, container format, voice); `FileConstraintSet`
+ * covers file/document generation (target format is REQUIRED — the file
+ * executor renders bytes per format and cannot guess).
+ */
+export interface AudioConstraintSet {
+  readonly durationSec?: DurationConstraintLike;
+  readonly format?: 'mp3' | 'wav' | 'opus' | 'aac';
+  readonly voice?: string;
+}
+
+export type FileGenerationFormat =
+  | 'csv'
+  | 'json'
+  | 'markdown'
+  | 'docx'
+  | 'xlsx'
+  | 'pdf'
+  | 'pptx'
+  | 'zip'
+  | 'code';
+
+export interface FileConstraintSet {
+  readonly format: FileGenerationFormat;
+  /** Only meaningful when `format: 'code'`. */
+  readonly codeLanguage?: string;
+  readonly maxPages?: number;
+  readonly filenameBase?: string;
+}
+
+export type PlannerConstraintSet = MediaConstraintSet | AudioConstraintSet | FileConstraintSet;
+
+export function hasAnyConstraint(constraints: PlannerConstraintSet | undefined): boolean {
   if (!constraints) return false;
   return Boolean(
-    constraints.durationSec || constraints.resolution || constraints.requireAudioTrack
+    ('durationSec' in constraints && constraints.durationSec) ||
+      ('resolution' in constraints && constraints.resolution) ||
+      ('requireAudioTrack' in constraints && constraints.requireAudioTrack) ||
+      ('format' in constraints && constraints.format)
   );
 }
 
 // ─── MediaConsensusStrategy structural mirror (Part 1) ────────────────────
 
-/** The two generation capabilities Part 1's `MediaConsensusStrategy` accepts. */
-export type MediaGenerationCapability = 'video_generation' | 'image_generation';
+/**
+ * Generation capabilities a `generate` planner action can name. The gate /
+ * safety-net union (`MEDIA_GENERATION_CAPABILITIES`) deliberately EXCLUDES
+ * `file_generation`: file requests keep routing through the engine's
+ * existing `FILE_GEN_FORMAT_CAPS` stage detection, and the planner only
+ * generates files when explicitly offered the capability (see
+ * `PLANNER_UNIVERSAL_GENERATION_CAPABILITIES`).
+ */
+export type MediaGenerationCapability =
+  | 'video_generation'
+  | 'image_generation'
+  | 'audio_generation'
+  | 'music_generation'
+  | 'file_generation';
 
+/** Gate + safety-net union: grows with audio/music (universal planner),
+ *  never with file_generation. */
 export const MEDIA_GENERATION_CAPABILITIES: ReadonlySet<ModelCapability> = new Set<ModelCapability>(
-  ['video_generation', 'image_generation']
+  ['video_generation', 'image_generation', 'audio_generation', 'music_generation']
 );
+
+/** Full set a `MEDIA_PLANNER_UNIVERSAL_GENERATION=on` planner offers as
+ *  `generate` tools (superset of the gate union — adds file_generation). */
+export const PLANNER_UNIVERSAL_GENERATION_CAPABILITIES: ReadonlySet<MediaGenerationCapability> =
+  new Set<MediaGenerationCapability>([
+    'video_generation',
+    'image_generation',
+    'audio_generation',
+    'music_generation',
+    'file_generation',
+  ]);
 
 /**
  * Structural mirror of Part 1's `AilinArtifact`-producing result shape.
@@ -78,6 +139,14 @@ export interface MediaConsensusResultLike {
   readonly bestArtifact?: import('@/types').AilinArtifact;
   readonly candidates: readonly unknown[];
   readonly totalJudgeCostUsd: number;
+  /**
+   * Mirror of `MediaConsensusResult.reportedGenerationCostUsd`: generation cost whose
+   * `cost_source` is provider- or hub-reported. Costs imputed from a static pricing
+   * table or a token estimate are excluded, so a fictitious price can never become the
+   * cost ceiling's baseline. Optional so existing mocks keep compiling; treated as `0`
+   * (no real cost observed) when absent.
+   */
+  readonly reportedGenerationCostUsd?: number;
   readonly totalDurationMs: number;
   readonly degraded: boolean;
   readonly degradedReason?: string;
@@ -93,7 +162,7 @@ export interface MediaConsensusRequestLike {
   readonly stageIndex: number;
   readonly videoOptions?: Record<string, unknown>;
   readonly imageOptions?: Record<string, unknown>;
-  readonly constraints?: MediaConstraintSet;
+  readonly constraints?: PlannerConstraintSet;
   readonly candidateCount?: number;
   readonly userContext: import('@/types').OrchestrationContext;
   readonly requestId: string;
@@ -139,12 +208,53 @@ const CapabilityCallActionSchema = z.object({
   reasoning: z.string().optional(),
 });
 
-/** Dispatch a generation-heavy step through `MediaConsensusStrategy`. */
+/**
+ * Constraint shapes accepted on a `generate` action, discriminated at
+ * runtime by the capability (see the superRefine below): video/image take
+ * the media set, audio/music the audio set, file the file set. The union +
+ * cross-check keeps a malformed combination (e.g. `file_generation` without
+ * a `format`) out of the dispatch code, which can then narrow defensively
+ * instead of re-validating.
+ */
+const GenerateConstraintsSchema = z.union([
+  MediaConstraintSetSchema,
+  z
+    .object({
+      durationSec: z
+        .object({
+          minSec: z.number().positive().optional(),
+          maxSec: z.number().positive().optional(),
+        })
+        .strict()
+        .optional(),
+      format: z.enum(['mp3', 'wav', 'opus', 'aac']).optional(),
+      voice: z.string().max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      format: z.enum(['csv', 'json', 'markdown', 'docx', 'xlsx', 'pdf', 'pptx', 'zip', 'code']),
+      codeLanguage: z.string().max(40).optional(),
+      maxPages: z.number().int().positive().max(500).optional(),
+      filenameBase: z.string().max(120).optional(),
+    })
+    .strict(),
+]);
+
+/** Dispatch a generation-heavy step through `MediaConsensusStrategy`.
+ *  (Cross-field validation lives on `PlannerActionSchema` below — zod v3's
+ *  `discriminatedUnion` requires plain `ZodObject` members.) */
 const GenerateActionSchema = z.object({
   kind: z.literal('generate'),
-  capability: z.enum(['video_generation', 'image_generation']),
+  capability: z.enum([
+    'video_generation',
+    'image_generation',
+    'audio_generation',
+    'music_generation',
+    'file_generation',
+  ]),
   prompt: z.string().min(1),
-  constraints: MediaConstraintSetSchema.optional(),
+  constraints: GenerateConstraintsSchema.optional(),
   reasoning: z.string().optional(),
 });
 
@@ -179,12 +289,28 @@ const ImageEditConstraintSetSchema = z
  * generated." An LLM planner action is a small JSON object, not a place to
  * smuggle megabytes of base64 image data, which is why this references an
  * artifact by index instead of carrying image bytes inline.
+ *
+ * The same action also covers a VIDEO edit. The `video_editing` capability
+ * exists end to end in the live registry (`capability-registry.ts`),
+ * `capabilities-routes.ts`'s generation branch, and provider adapters
+ * (BytePlus Seedance, RunwayML, Google Veo all accept a `video` reference
+ * input). `MediaPlannerStrategy` picks `image_editing` vs `video_editing` at
+ * dispatch time by reading the referenced source artifact's `modality`;
+ * there is no separate action kind or discriminant field here.
+ * `constraints` is therefore a union: the image shape (dimensions/format,
+ * checked by the deterministic image gate) or the video shape
+ * (duration/resolution, the SAME `MediaConstraintSetSchema` a `generate`
+ * video action already accepts). The video shape is currently advisory: the
+ * edit is requested with `response_format: 'url'` and
+ * `runDeterministicMediaGate` only probes inline `b64_json` bytes, so a
+ * video edit succeeds when the provider returns a usable artifact, not when
+ * the artifact was verified against the constraints.
  */
 const EditActionSchema = z.object({
   kind: z.literal('edit'),
   prompt: z.string().min(1),
   sourceArtifactIndex: z.number().int().min(0).optional(),
-  constraints: ImageEditConstraintSetSchema.optional(),
+  constraints: z.union([ImageEditConstraintSetSchema, MediaConstraintSetSchema]).optional(),
   reasoning: z.string().optional(),
 });
 
@@ -201,12 +327,45 @@ const FinalActionSchema = z.object({
   reasoning: z.string().optional(),
 });
 
-export const PlannerActionSchema = z.discriminatedUnion('kind', [
-  CapabilityCallActionSchema,
-  GenerateActionSchema,
-  EditActionSchema,
-  FinalActionSchema,
-]);
+export const PlannerActionSchema = z
+  .discriminatedUnion('kind', [
+    CapabilityCallActionSchema,
+    GenerateActionSchema,
+    EditActionSchema,
+    FinalActionSchema,
+  ])
+  .superRefine((value, ctx) => {
+    if (value.kind !== 'generate') return;
+    const cap = value.capability;
+    const constraints = value.constraints as Record<string, unknown> | undefined;
+    const has = (key: string) =>
+      Boolean(constraints) && Object.prototype.hasOwnProperty.call(constraints, key);
+    const issue = (path: string, message: string) =>
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['constraints', path], message });
+
+    if (cap === 'file_generation') {
+      if (!has('format')) {
+        issue(
+          'format',
+          'file_generation actions require constraints.format (the file renderer cannot guess a format)'
+        );
+      }
+      for (const key of ['durationSec', 'resolution', 'requireAudioTrack', 'voice']) {
+        if (has(key)) issue(key, `"${key}" is not a valid constraint for file_generation`);
+      }
+      return;
+    }
+    if (cap === 'audio_generation' || cap === 'music_generation') {
+      for (const key of ['resolution', 'requireAudioTrack']) {
+        if (has(key)) issue(key, `"${key}" is not a valid constraint for ${cap}`);
+      }
+      return;
+    }
+    // video/image: voice/format belong to audio/file generation.
+    for (const key of ['voice', 'format']) {
+      if (has(key)) issue(key, `"${key}" is not a valid constraint for ${cap}`);
+    }
+  });
 
 export type PlannerAction = z.infer<typeof PlannerActionSchema>;
 export type CapabilityCallAction = z.infer<typeof CapabilityCallActionSchema>;
@@ -224,6 +383,15 @@ export type PlannerTurnOutcome =
       readonly summary: string;
       readonly executionPath?: string;
       readonly fallbackUsed?: boolean;
+      /**
+       * Bounded, sanitized excerpt of what the capability returned (text,
+       * transcript, search results…; binary payloads named, never inlined).
+       * Read back by the planner on its next turn as untrusted data, so a
+       * web_search or transcription result can actually be used.
+       */
+      readonly resultExcerpt?: string;
+      /** True when the excerpt was cut to fit its token budget. */
+      readonly resultTruncated?: boolean;
     }
   | {
       readonly type: 'document_review_result';
@@ -272,11 +440,11 @@ export interface PlannerTurn {
 
 export interface PlannerBudget {
   /** Provisional default, needs a real product/cost decision before raising.
-   *  Per the LOTE AT architecture (§8): "Planner turn/round cap: default 3."
+   *  Per the architecture spec (§8): "Planner turn/round cap: default 3."
    *  Configurable via `MEDIA_PLANNER_MAX_TURNS` / `config.mediaPlanner.maxTurns`. */
   readonly maxTurns: number;
   /** Provisional default, needs a real product/cost decision before raising.
-   *  Per the LOTE AT architecture (§8): "Cost ceiling: express as a
+   *  Per the architecture spec (§8): "Cost ceiling: express as a
    *  multiplier of the cost of a single candidate generation call for the
    *  capability in question ... NOT a fixed currency amount." Configurable
    *  via `MEDIA_PLANNER_COST_CEILING_MULTIPLIER` / `config.mediaPlanner.costCeilingMultiplier`. */

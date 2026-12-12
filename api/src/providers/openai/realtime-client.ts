@@ -91,6 +91,10 @@ export class OpenAIRealtimeClient extends EventEmitter {
   private sessionConfig: RealtimeSessionConfig | null = null;
   private clientSecret: string | null = null;
   private connected = false;
+  // Bumped by disconnect(): a connect() that is still awaiting its client secret
+  // or its handshake sees the change and gives up instead of opening a socket
+  // nobody owns any more.
+  private connectAttempt = 0;
   private sdpAnswer: string | null = null;
   private currentCallId: string | null = null;
   private logger = logger.child({ component: 'OpenAIRealtimeClient' });
@@ -300,6 +304,8 @@ export class OpenAIRealtimeClient extends EventEmitter {
       throw new Error('Model is required for realtime connection. Provide model in sessionConfig.');
     }
 
+    const attempt = ++this.connectAttempt;
+
     // Try client_secret flow first; fall back to direct auth if endpoint doesn't exist
     let useDirectAuth = false;
     if (!this.clientSecret) {
@@ -316,6 +322,10 @@ export class OpenAIRealtimeClient extends EventEmitter {
           throw err;
         }
       }
+    }
+
+    if (attempt !== this.connectAttempt) {
+      throw new Error('Realtime client was disconnected while connecting');
     }
 
     this.sessionConfig = sessionConfig;
@@ -563,6 +573,17 @@ export class OpenAIRealtimeClient extends EventEmitter {
   }
 
   /**
+   * Return the client's result for a function the model called (R3-17).
+   * `response.create` (requestResponse) then lets the model continue.
+   */
+  sendToolResult(callId: string, output: string): void {
+    this.send({
+      type: 'conversation.item.create',
+      item: { type: 'function_call_output', call_id: callId, output },
+    });
+  }
+
+  /**
    * Request a response
    */
   requestResponse(): void {
@@ -762,10 +783,17 @@ export class OpenAIRealtimeClient extends EventEmitter {
    * Disconnect from WebSocket
    */
   disconnect(): void {
-    if (this.ws && this.connected) {
-      this.ws.close(1000, 'Client disconnect');
-      this.connected = false;
-      this.ws = null;
+    // Also closes a socket that is still opening: gating on `connected` left the
+    // upstream session running (and billing) when the caller gave up mid-handshake.
+    this.connectAttempt += 1;
+    const ws = this.ws;
+    this.connected = false;
+    this.ws = null;
+    if (!ws) return;
+    try {
+      ws.close(1000, 'Client disconnect');
+    } catch {
+      /* already closing */
     }
   }
 

@@ -25,7 +25,7 @@
  *     `ProviderModelRoute` that records support for this capability.
  *   - `canonicalUri`: the HCRA/ADR-022 ontology URI (`capability/ontology/seed.ts`).
  *
- * ─── Unification (LOTE AO, 2026-09-05) ──────────────────────────────────
+ * ─── Unification (2026-09-05) ──────────────────────────────────
  * This table used to carry 14 entries while THREE other vocabularies
  * described the same domain:
  *   1. `ModelCapability` / `MODEL_CAPABILITIES` (types/index.ts) — the
@@ -152,8 +152,9 @@ const RAW_CAPABILITIES: readonly RawCapability[] = [
   },
   {
     // Direction-UNSPECIFIED audio tag. Kept as its own id (rather than folded
-    // into `audio_generation`, as it was pre-LOTE-AO) precisely because the
-    // direction is unknown: folding it would have asserted "output".
+    // into `audio_generation`, as it was before the 2026-09-05 unification)
+    // precisely because the direction is unknown: folding it would have
+    // asserted "output".
     id: 'audio',
     aliases: ['audio_modality', 'audio-modality'],
     routeFlag: 'supportsAudio',
@@ -377,7 +378,7 @@ const RAW_CAPABILITIES: readonly RawCapability[] = [
   {
     // Music/soundtrack composition — distinct from `audio_generation` (TTS):
     // structured composition plans, minutes-long output, no "spoken text"
-    // input. Added LOTE AX (2026-09-06), ElevenLabs Music onboarding.
+    // input. Added 2026-09-06, ElevenLabs Music onboarding.
     id: 'music_generation',
     aliases: [
       'music-generation',
@@ -459,7 +460,8 @@ const RAW_CAPABILITIES: readonly RawCapability[] = [
   },
   {
     // INPUT side, task level. Was an ALIAS of `audio_generation` before
-    // LOTE AO — the merge that made STT indistinguishable from TTS.
+    // the 2026-09-05 unification — the merge that made STT indistinguishable
+    // from TTS.
     id: 'speech_to_text',
     aliases: [
       'speech-to-text',

@@ -762,7 +762,7 @@ export async function registerBenchmarkAdminRoutes(server: FastifyInstance): Pro
         return reply.send({
           snapshotId: null,
           rewardRate: null,
-          message: 'Cannot take snapshot — not enough recent execution data (need >= 10)',
+          message: 'Cannot take snapshot — no niche has enough admitted rewards yet',
         });
       }
 
@@ -770,8 +770,8 @@ export async function registerBenchmarkAdminRoutes(server: FastifyInstance): Pro
 
       return reply.send({
         snapshotId: snapshot.snapshotId,
-        rewardRate: snapshot.rewardRate,
-        message: 'Snapshot taken successfully',
+        rewardRate: null,
+        message: `Snapshot taken (${Object.keys(snapshot.niches).length} niches)`,
       });
     }
   );

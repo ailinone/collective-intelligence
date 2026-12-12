@@ -23,7 +23,12 @@
  * Note: the registry singleton is per-test-file (vitest module isolation), so
  * marking it initialized here does not leak to other suites.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
+
+// Tool-argument moderation reads the tenant policy from the database; not under test here.
+vi.mock('@/services/inline-moderation-service', () => ({
+  inlineModerationService: { screen: async () => ({ allowed: true }) },
+}));
 import { narrowAs } from '@/utils/type-guards';
 import type { Logger } from 'pino';
 import type { ToolCall } from '@/types';
@@ -47,6 +52,9 @@ const log = narrowAs<Logger>({
   },
 });
 
+// Strategy tools run only for a tenant (R1-31); the engine stamps the experiment's organization.
+const TENANT = { organizationId: 'org-experiment', userId: 'user-experiment' };
+
 const call = (name: string, args: Record<string, unknown>): ToolCall => ({
   id: 'call_x',
   type: 'function',
@@ -65,7 +73,8 @@ describe('server-side tool loop executes the registered benchmark tools', () => 
   it('executeForStrategy runs getExchangeRate and returns the fictional rate (→ 100 ZRG = 375 USD)', async () => {
     const res = await executeToolForStrategy(
       call('getExchangeRate', { from: 'ZRG', to: 'USD' }),
-      log
+      log,
+      TENANT
     );
     expect(res.success).toBe(true);
     const parsed = JSON.parse(res.output ?? '{}') as { rate: number };
@@ -74,7 +83,7 @@ describe('server-side tool loop executes the registered benchmark tools', () => 
   });
 
   it('executeForStrategy runs lookupInventory and returns the fictional stock (task 167 = 4321)', async () => {
-    const res = await executeToolForStrategy(call('lookupInventory', { sku: 'QX-9' }), log);
+    const res = await executeToolForStrategy(call('lookupInventory', { sku: 'QX-9' }), log, TENANT);
     expect(res.success).toBe(true);
     const parsed = JSON.parse(res.output ?? '{}') as { in_stock: number };
     expect(parsed.in_stock).toBe(TOOL_TASK_EXPECTED[167]);

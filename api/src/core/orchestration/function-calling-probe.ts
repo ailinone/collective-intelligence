@@ -124,7 +124,7 @@ const TOOLS_UNSUPPORTED_PATTERNS: readonly RegExp[] = [
  * The provider-liveness check is shared with every other empirical capability
  * probe — see `probe-liveness-classifier.ts`.
  */
-function classifyProbeError(message: string): FunctionCallingVerdict {
+export function classifyProbeError(message: string): FunctionCallingVerdict {
   const text = message.toLowerCase();
   if (TOOLS_UNSUPPORTED_PATTERNS.some((p) => p.test(text))) return false;
   if (isProviderLivenessError(text)) return 'provider-dead';
@@ -318,7 +318,7 @@ export async function getFunctionCallingVerdict(
     .then((verdict): FunctionCallingVerdict => {
       // Emitted after the catch so a thrown probe is still counted — an
       // uncounted failure is exactly the case that makes probe metrics
-      // untrustworthy. Before this (2026-09-04, LOTE AK) the probe's only
+      // untrustworthy. Before this (2026-09-04) the probe's only
       // observability was `getProbeStats()`, a process-local counter no
       // scrape could reach, plus log lines.
       const outcome = probeOutcome(verdict);

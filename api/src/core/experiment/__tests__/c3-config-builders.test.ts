@@ -28,6 +28,7 @@
  */
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { prisma } from '@/database/client';
 
 // Stub the prisma client BEFORE importing the builders, since the
 // dynamic builders run prisma.model.findFirst/findMany at module load
@@ -54,6 +55,23 @@ vi.mock('@/database/client', () => ({
           capabilities: ['chat'],
           provider: { name: 'anthropic' },
         },
+        // Frontier electables (A07 builders fail-closed without them):
+        // resolveFrontierModels must elect a two-FAMILY pair so A0/A0b and
+        // the forced critique-repair pool resolve in these DB-less tests.
+        {
+          id: 'openai/gpt-5.4',
+          displayName: 'GPT-5.4',
+          capabilities: ['chat'],
+          contextWindow: 400000,
+          provider: { name: 'openai' },
+        },
+        {
+          id: 'anthropic/claude-opus-4-6',
+          displayName: 'Claude Opus 4.6',
+          capabilities: ['chat'],
+          contextWindow: 400000,
+          provider: { name: 'anthropic' },
+        },
       ]),
     },
   },
@@ -61,13 +79,59 @@ vi.mock('@/database/client', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks wipes the factory-time mockResolvedValue implementations
+  // (observed: findMany returns undefined from the 2nd test on), which
+  // silently degraded every DB-dependent builder to "no models" — masked
+  // until the fail-closed A07 builders made it a hard error. Re-hydrate the
+  // prisma mocks every test so the structural loop exercises the REAL
+  // resolution path (frontier election included) each time.
+  const mocked = vi.mocked(prisma);
+  vi.mocked(mocked.model.findFirst).mockResolvedValue({
+    id: 'openai/gpt-4o',
+    displayName: 'GPT-4o',
+    capabilities: ['chat'],
+    provider: { name: 'openai' },
+  } as never);
+  vi.mocked(mocked.model.findMany).mockResolvedValue(
+    [
+      {
+        id: 'openai/gpt-4o-mini',
+        displayName: 'GPT-4o mini',
+        capabilities: ['chat'],
+        provider: { name: 'openai' },
+      },
+      {
+        id: 'anthropic/claude-haiku',
+        displayName: 'Claude Haiku',
+        capabilities: ['chat'],
+        provider: { name: 'anthropic' },
+      },
+      // Frontier electables (A07 builders fail-closed without them):
+      // resolveFrontierModels must elect a two-FAMILY pair so A0/A0b and
+      // the forced critique-repair pool resolve in these DB-less tests.
+      {
+        id: 'openai/gpt-5.4',
+        displayName: 'GPT-5.4',
+        capabilities: ['chat'],
+        contextWindow: 400000,
+        provider: { name: 'openai' },
+      },
+      {
+        id: 'anthropic/claude-opus-4-6',
+        displayName: 'Claude Opus 4.6',
+        capabilities: ['chat'],
+        contextWindow: 400000,
+        provider: { name: 'anthropic' },
+      },
+    ] as never
+  );
 });
 
 describe('C3_CONFIG_BUILDERS — dispatcher invariant', () => {
   it('exposes every key documented in the API contract', async () => {
     const { C3_CONFIG_BUILDERS } = await import('../c3-experiment-configs');
 
-    // The 47 canonical keys. Adding a 48th REQUIRES updating this
+    // The 48 canonical keys. Adding a 49th REQUIRES updating this
     // assertion — that's deliberate so the API surface change goes
     // through code review.
     const expected = [
@@ -88,6 +152,8 @@ describe('C3_CONFIG_BUILDERS — dispatcher invariant', () => {
       'ailin-humaneval',
       // HumanEval+ (EvalPlus augmented tests) — harder differential-test variant
       'ailin-humaneval-plus',
+      // R2-02: execution-verified code (generate, execute, repair, select)
+      'ailin-verified-code',
       'ailin-gsm8k',
       // LiveBench reasoning (2026-07-24): contamination-free, oracle-free axis
       'ailin-livebench-reasoning',
@@ -136,6 +202,12 @@ describe('C3_CONFIG_BUILDERS — dispatcher invariant', () => {
       'c3-longitudinal',
       'c3-adversarial-robustness',
       'c3-adversarial-pilot',
+      // A07 coordination-dividend experiment (2026-10-23): four phases,
+      // dispatched sequentially; judge pin mandatory for all four.
+      'a07-calibration',
+      'a07-singles',
+      'a07-consensus',
+      'a07-critique-repair',
     ].sort();
 
     expect(Object.keys(C3_CONFIG_BUILDERS).sort()).toEqual(expected);
@@ -154,6 +226,21 @@ describe('C3_CONFIG_BUILDERS — dispatcher invariant', () => {
 
     for (const [key, builder] of Object.entries(C3_CONFIG_BUILDERS)) {
       expect(typeof builder, `${key} should be a function`).toBe('function');
+    }
+  });
+});
+
+describe('ailin-verified-code (R2-02)', () => {
+  it('arms verified-code against singles and non-executing contrasts, hidden tests never forwarded', async () => {
+    const { C3_CONFIG_BUILDERS } = await import('../c3-experiment-configs');
+    const config = await C3_CONFIG_BUILDERS['ailin-verified-code']({ limit: 3 });
+    const strategies = config.modes.filter((m) => m.mode === 'collective').map((m) => (m as { strategy: string }).strategy);
+    expect(strategies).toEqual(['verified-code', 'critique-repair', 'consensus']);
+    expect(config.modes.some((m) => m.mode === 'single-model')).toBe(true);
+    for (const task of config.tasks ?? []) {
+      expect(task.codeTest).toBeDefined();
+      // The grading tests stay on the runner side: nothing becomes answer_check.
+      expect(task.answerCheck).toBeUndefined();
     }
   });
 });
@@ -495,5 +582,39 @@ describe('c3-ha-verifiable-minirun — H-A adjudication config (2026-07-04)', ()
     const overridden = await buildC3VerifiableMiniRun({ maxBudgetUsd: 3, repetitions: 1 });
     expect(overridden.maxBudgetUsd).toBe(3);
     expect(overridden.repetitions).toBe(1);
+  });
+});
+
+describe('A07 calibration — prereg Amendment #8 gate semantics', () => {
+  // Prereg §14 (2026-10-31): after two consecutive single-rep band misses in
+  // BOTH directions (terra 0.500 LOW, luna 0.900 HIGH), the gate moved to the
+  // discriminative core at 3 reps. Indices are frozen UNCHANGED — the
+  // Amendment #7 set already sits on the July frontier — so this test pins
+  // exactly what the amendment changed: reps and nothing about the indices.
+  it('runs 3 reps on the unchanged 10-index probe (30 execs, frozen indices)', async () => {
+    const { buildA07Calibration } = await import('../c3-experiment-configs');
+    const { A07_CALIBRATION_TASK_INDICES } = await import('../a07-task-set');
+
+    const config = await buildA07Calibration();
+    expect(config.repetitions).toBe(3);
+    expect(config.taskIndices).toEqual([...A07_CALIBRATION_TASK_INDICES]);
+    expect(config.taskIndices).toHaveLength(10);
+    expect(config.taskIndices).toEqual([
+      117, 120, 123, 134, 133, 131, 132, 146, 152, 150,
+    ]);
+    expect(config.warmupExecutions).toBe(0);
+    expect(config.freezeLearningDuringEval).toBe(true);
+    // Still a cheap gate: 30 execs at observed ~$0.003/exec stays 10x under cap.
+    expect(config.maxBudgetUsd).toBeLessThanOrEqual(8);
+  });
+
+  it('documents the discriminative-core gate in the dispatched description', async () => {
+    const { buildA07Calibration } = await import('../c3-experiment-configs');
+    const config = await buildA07Calibration();
+    // The gate basis travels with the config so the run report is
+    // self-describing: anchors health-check + core band [0.20, 0.85].
+    expect(config.description).toMatch(/134.*152/s);
+    expect(config.description).toMatch(/20-85%/);
+    expect(config.description).toMatch(/6\/9/);
   });
 });

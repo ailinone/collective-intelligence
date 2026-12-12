@@ -262,8 +262,17 @@ describe('Registration-order contract (source guard) — Issue 1', () => {
     );
   });
 
-  it('index.ts registers apiKeyAuthMiddleware as a preHandler', () => {
+  it('index.ts registers apiKeyAuthMiddleware as a preValidation hook (ci#1034: auth gates schema validation)', () => {
+    // Fastify validates body/query schemas BETWEEN preValidation and
+    // preHandler, so auth MUST live in preValidation — a preHandler-registered
+    // auth lets schema-carrying routes answer 400 (validation error, leaking
+    // the schema) to callers with no credentials. preValidation also precedes
+    // preHandler in the lifecycle, which preserves the auth-before-limiter
+    // ordering the functional tests above pin.
     expect(indexSource).toMatch(
+      /addHook\(\s*['"]preValidation['"]\s*,\s*apiKeyAuthMiddleware\s*\)/
+    );
+    expect(indexSource).not.toMatch(
       /addHook\(\s*['"]preHandler['"]\s*,\s*apiKeyAuthMiddleware\s*\)/
     );
   });
@@ -276,7 +285,7 @@ describe('Registration-order contract (source guard) — Issue 1', () => {
 
   it('index.ts registers apiKeyAuthMiddleware BEFORE enforceApiKeyRateLimit', () => {
     const authHookIndex = indexSource.search(
-      /addHook\(\s*['"]preHandler['"]\s*,\s*apiKeyAuthMiddleware\s*\)/
+      /addHook\(\s*['"]preValidation['"]\s*,\s*apiKeyAuthMiddleware\s*\)/
     );
     const rateLimitHookIndex = indexSource.search(
       /addHook\(\s*['"]preHandler['"]\s*,\s*enforceApiKeyRateLimit\s*\)/
@@ -287,6 +296,9 @@ describe('Registration-order contract (source guard) — Issue 1', () => {
     // The load-bearing assertion: if a future refactor moves the rate-limit
     // hook registration back above the auth hook registration (or re-adds it
     // inside createServer(), which the test above also guards), this fails.
+    // (Belt-and-suspenders: across hook PHASES the ordering is already
+    // guaranteed — preValidation always runs before preHandler — so this
+    // mostly guards against the auth hook quietly moving back to preHandler.)
     expect(authHookIndex).toBeLessThan(rateLimitHookIndex);
   });
 });

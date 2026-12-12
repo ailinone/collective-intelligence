@@ -35,13 +35,11 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-<p align="center"><b><a href="https://ailin.chat/">Ailin¹ Chat</a> · <a href="https://ailin.dev/">Ailin¹ Dev</a> · <a href="https://ailin.guide/">Ailin¹ Guide</a></b></p>
+> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
 
-**Catalog size describes discoverable identifiers, not models invoked per request.** The Decision Layer selects only the models a particular strategy needs; the count evolves as discovery runs.
-
-> **TL;DR**: Ailin¹ indexes **100,000+ discoverable model identifiers** and dynamically activates the right models and collective strategies for each task. Its AI Decision Layer combines independent reasoning, verification when applicable, and auditable decision provenance across **31 registered strategies**. On objectively verifiable tasks, its published verified-consensus benchmark measured **37 correct answers out of 38** ([reproduce the evidence](#proven-against-the-frontier-in-the-open)).
+> **TL;DR**: Ailin¹ makes **103,224 AI models** collaborate inside one collective model, coordinated through **32 strategies** instead of routed to a single one. Structured diversity, independent reasoning, and a full decision audit trail on every request: more reliable, resilient, and auditable than any single-model integration, and [evidence against the frontier, in the open (under correction)](#evidence-against-the-frontier-in-the-open-under-correction).
 >
-> **→ [Quickstart](#quickstart) · [See the evidence](#proven-against-the-frontier-in-the-open) · [Full docs](https://ailin.guide)**
+> **→ [Quickstart](#quickstart) · [See the evidence](#evidence-against-the-frontier-in-the-open-under-correction) · [Full docs](https://ailin.guide)**
 
 **Thousands of AI models coordinate inside one collective model.**
 
@@ -58,14 +56,14 @@ together. Full documentation: **[ailin.guide](https://ailin.guide)**.
 [![Contributor Covenant 2.1](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
 [![CodeQL status, click through for current findings](https://github.com/ailinone/collective-intelligence/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/ailinone/collective-intelligence/security/code-scanning)
 [![~90 provider integrations](https://img.shields.io/badge/provider_integrations-~90-8A2BE2)](https://ailin.guide/architecture/provider-ecosystem)
-[![100,000+ models indexed](https://img.shields.io/badge/models_indexed-100k%2B-blueviolet)](#tens-of-thousands-of-models-always-at-the-frontier)
-[![31 registered collective strategies](https://img.shields.io/badge/collective_strategies-31_registered-6A5ACD)](#how-a-request-flows)
+[![103,224 models indexed](https://img.shields.io/badge/models_indexed-103%2C224-blueviolet)](#tens-of-thousands-of-models-always-at-the-frontier)
+[![32 registered collective strategies](https://img.shields.io/badge/collective_strategies-32_registered-6A5ACD)](#how-a-request-flows)
 [![GitHub stars](https://img.shields.io/github/stars/ailinone/collective-intelligence?style=social)](https://github.com/ailinone/collective-intelligence/stargazers)
 [![GitHub Discussions: open](https://img.shields.io/badge/discussions-open-2ea44f?logo=github)](https://github.com/ailinone/collective-intelligence/discussions)
 
 [Quickstart](#quickstart) · [The next frontier](#collective-intelligence-the-next-frontier-of-ai) ·
 [Why a collective](#why-a-collective-beats-the-biggest-single-model) ·
-[The evidence](#proven-against-the-frontier-in-the-open) ·
+[The evidence (under correction)](#evidence-against-the-frontier-in-the-open-under-correction) ·
 [Always at the frontier](#tens-of-thousands-of-models-always-at-the-frontier) ·
 [How it works](#architecture-at-a-glance) ·
 [Contributing](#contributing-collective-intelligence-needs-a-collective) · [Docs](https://ailin.guide)
@@ -73,17 +71,16 @@ together. Full documentation: **[ailin.guide](https://ailin.guide)**.
 ## Collective intelligence: the next frontier of AI
 
 The AI industry has been focused on building bigger individual models.
-Ailin¹ takes a complementary approach: it indexes **100,000+ discoverable
-model identifiers** and dynamically brings the relevant participants into
-a collective that can collaborate, debate, critique, and synthesize,
-applying [structured diversity](https://ailin.guide/architecture/cognitive-diversity) to problems where a
+Ailin¹ takes a complementary approach: a collective of **103,224 AI models**
+(live production count, 2026-08) that can collaborate, debate, critique,
+and synthesize together, applying [structured diversity](https://ailin.guide/architecture/cognitive-diversity) to problems where a
 single model is a single point of training, architecture, bias, and
 failure.
 
 **This is not multi-model routing. This is not an API gateway. This is
 Collective Intelligence**: a system where models from every major
-architecture (frontier APIs, open-weight challengers, and our own model
-family) coordinate through [dozens of strategies](https://ailin.guide/architecture/strategy-catalog), with the goal of higher
+architecture (frontier APIs and open-weight challengers; an own model
+family is planned and has no trained weights today) coordinate through [dozens of strategies](https://ailin.guide/architecture/strategy-catalog), with the goal of higher
 reliability, broader evaluation coverage, and fuller auditability than any
 single-model integration provides.
 
@@ -92,7 +89,7 @@ cognitive diversity: Hong & Page's "diversity trumps ability" result and
 Woolley et al.'s work on collective performance (see the public
 [Bibliography](https://ailin.guide/reference/bibliography)). Ailin¹ applies
 that principle as an engineering platform: a discovery engine that indexes
-100,000+ discoverable model identifiers, dozens of coordination strategies, an [audit substrate](https://ailin.guide/architecture/collective-intelligence) that
+103,224 models, dozens of coordination strategies, an [audit substrate](https://ailin.guide/architecture/collective-intelligence) that
 records every coordination decision, and a closed-loop training pipeline.
 Some of these layers are production-grade today and others are still
 maturing; the docs carry status badges so you always know what is
@@ -120,12 +117,13 @@ The effect compounds. These are not six independent features; they are
 six facets of a single structural choice: coordinate many models well,
 and the result is more reliable, more governable, more durable, and, on
 the expanding set of tasks where correctness can be objectively verified,
-**measurably more accurate than every frontier flagship we tested**
-(97% vs 68–82%, receipts below).
+**reported as more accurate than the frontier arms of one benchmark that
+is now under correction** (97% vs 68–82%; see the status notice at the top,
+the claim is not established).
 
 ---
 
-## Proven against the frontier, in the open
+## Evidence against the frontier, in the open (under correction)
 
 We test the thesis against ourselves, publicly, with objective grading:
 pinned judges, machine-checkable answers wherever a task allows one, and
@@ -134,8 +132,8 @@ the raw per-execution data committed to this repository
 [raw CSVs + scripts](reports/experiments/) ·
 [regenerate every table yourself](docs/experiments/REPRODUCING_THE_BENCHMARK.md)).
 
-**✅ Validated: the collective beats every frontier flagship on verifiable tasks.**
-- **97% objective accuracy (37/38)** vs. **68–82%** pooled for GPT-5.5-pro, Claude Opus 4.8, Gemini 3.1 Pro, and Grok 4.3
+**⚠ Withdrawn pending re-measurement: this comparison is NOT validated (see the status notice at the top).**
+- As published: **97% objective accuracy (37/38)** vs. **68–82%** pooled for GPT-5.5-pro, Claude Opus 4.8, Gemini 3.1 Pro, and Grok 4.3. The collective arm held the answer key of each task, and only the Grok 4.3 arm was answered by the model it names
 - Across every run, **the verifier never selected an objectively wrong answer**
 - A pool of **sub-frontier open-weight models**, coordinated well, out-answered every flagship on the same tasks ([leaderboard with every n and caveat, §3](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md))
 
@@ -144,7 +142,7 @@ roadmap):
 
 | Axis | Today | What we're doing about it |
 |---|---|---|
-| Verifiable correctness | ✅ **Collective wins** (97% vs 68–82%) | Expanding verifier coverage to more task shapes (tool-calling campaign completed 2026-07-18) |
+| Verifiable correctness | ⚠ **Not established** (97% vs 68–82% withdrawn pending re-measurement) | Expanding verifier coverage to more task shapes (tool-calling campaign completed 2026-07-18) |
 | Open-ended prose | Singles still win creative writing & refactoring | Decider selection measurably separates winning from losing runs: a learnable lever ([decider selection, §7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) |
 | Cost | Collective premium as recorded, **except** the verifier short-circuit, which collapses it ~100× when it fires ([cost breakdown, §5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) | Widening the short-circuit path; `ailin-auto` defaults to the cheapest viable strategy |
 | Latency | Multi-round arbitration, with every strategy streaming real-time progress from the first token | `ailin-auto` reserves the deepest strategies for when the quality gate actually demands them; latency-critical traffic routes `single` by design |
@@ -161,8 +159,7 @@ The Ailin¹ collective does not depend on hardcoded model lists or manual
 provider integrations. A continuous discovery engine scans the global AI
 ecosystem and automatically absorbs new models as they are released.
 
-The result: a continuously updated catalog of **100,000+ indexed model
-identifiers** across [~90 provider
+The result: a live collective of **103,224 models** across [~90 provider
 integrations](https://ailin.guide/architecture/provider-ecosystem) that stays current with the ecosystem. When a new model is
 published by a discovered source, the discovery engine absorbs it without
 code changes, configuration, or downtime.
@@ -198,7 +195,7 @@ weights are still in development** ([honest status, always current](https://aili
 
 ### Collective strategies as falsifiable hypotheses
 
-31 registered strategies (consensus with convergence floors, blind
+32 registered strategies (consensus with convergence floors, blind
 debate, expert panels, devil's-advocate consensus, cost-cascade, best-of-N
 with objective verification), each labeled with honest reachability
 (auto-selectable / explicit-only / roadmap), each falsifiable by the
@@ -258,7 +255,7 @@ flowchart LR
     A[OpenAI-compatible request] --> B{Strategy resolution<br/>ailin-auto cascade}
     B -->|simple| C[Single model<br/>cheapest viable]
     B -->|declared answer_check| D[Consensus + verifier]
-    B -->|explicit| E[1 of 31 strategies]
+    B -->|explicit| E[1 of 32 strategies]
     C --> F[Execution + fallback chains]
     D --> F
     E --> F
@@ -266,7 +263,7 @@ flowchart LR
     G --> H[Response + ailin_metadata<br/>full decision provenance]
 ```
 
-*In text: strategy resolution's `ailin-auto` cascade sends a request down one of three paths, a simple request goes to a single, cheapest-viable model; a request that declares `ailin_constraints.answer_check` goes to consensus plus the deterministic verifier; a request that names a strategy explicitly uses that one of the 31 registered strategies. All three paths converge on execution and its fallback chains, then arbitration and its quality gate, producing the response with full `ailin_metadata` provenance.*
+*In text: strategy resolution's `ailin-auto` cascade sends a request down one of three paths, a simple request goes to a single, cheapest-viable model; a request that declares `ailin_constraints.answer_check` goes to consensus plus the deterministic verifier; a request that names a strategy explicitly uses that one of the 32 registered strategies. All three paths converge on execution and its fallback chains, then arbitration and its quality gate, producing the response with full `ailin_metadata` provenance.*
 
 The verifier arms when the request declares a machine-checkable answer via
 `ailin_constraints.answer_check`. The cascade is conservative: the
@@ -371,7 +368,7 @@ Next: [choosing a strategy](docs/guides/strategy-selection.md) · [model aliases
 | Ships today | In development |
 |---|---|
 | OpenAI-compatible API (chat, responses, embeddings, images, files) | Trained coordinator weights (design + audit substrate ship now) |
-| 31 orchestration strategies (incl. single-model baselines) + `ailin-auto` cascade | Proprietary model family production weights (training flywheel built) |
+| 32 orchestration strategies (incl. single-model baselines) + `ailin-auto` cascade | Proprietary model family production weights (training flywheel built) |
 | Discovery engine, health-gated routing, fallback chains | Expanded benchmark campaign with fully audited cost accounting |
 | Full decision provenance (`ailin_metadata`) | Step-by-step campaign guide for independent evaluations |
 | Multimodal + deterministic file generation (DOCX/XLSX/PDF/PPTX/ZIP/code) | |

@@ -87,7 +87,7 @@ describe('detectStreamingMediaGateModality — behavioral coverage across all fo
 });
 
 /**
- * LOTE AT PR4 (2026-09-07): `detectStreamingMediaGateModalities`, the
+ * `detectStreamingMediaGateModalities`, the
  * observability-only plural sibling used for the redirect log line. Does
  * NOT change the redirect gate's own behavior — see its doc comment in
  * chat-routes.ts.

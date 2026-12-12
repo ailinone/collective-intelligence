@@ -104,9 +104,24 @@ const CALIBRATION_CASES = [
     expectedScore: 0.95,
     gated: true,
     taskType: 'code-generation',
+    // INVARIANT (rubric self-consistency): this response must SATISFY the rubric
+    // below. The rubric requires "JSDoc or comments" - when the code shipped
+    // without any, every honest judge deducted ~0.3 and gold 0.95 was
+    // unreachable (cascade mean 0.646, pinned mistral 0.72 on 2026-10-28),
+    // failing the ACCURACY gate for judges that are actually sound.
     response: `\`\`\`typescript
+/**
+ * Clamps a number into the inclusive range [min, max].
+ * @param value - The number to clamp.
+ * @param min - Lower bound (inclusive).
+ * @param max - Upper bound (inclusive).
+ * @returns The clamped number, or NaN when any input is NaN.
+ * @throws RangeError when min is greater than max.
+ */
 function clamp(value: number, min: number, max: number): number {
+  // Reject inverted bounds up front - clamping across them is undefined.
   if (min > max) throw new RangeError("min cannot be greater than max");
+  // Propagate NaN: a non-finite input yields NaN rather than a bound.
   if (Number.isNaN(value) || Number.isNaN(min) || Number.isNaN(max)) return NaN;
   return Math.min(Math.max(value, min), max);
 }
@@ -338,7 +353,7 @@ ${LANGUAGE_MIRROR_DIRECTIVE}`,
 
         const json = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
         const content = json.choices?.[0]?.message?.content ?? '';
-        // J-Final (Lote 4): route through the unified judge normalizer so
+        // J-Final (phase 4): route through the unified judge normalizer so
         // canonical JudgeVerdict JSON, legacy `{score, reasoning}`, and
         // markdown-wrapped JSON are all accepted.
         const verdict = normalizeJudgeOutput(content, { where: 'judge-calibration.case' });

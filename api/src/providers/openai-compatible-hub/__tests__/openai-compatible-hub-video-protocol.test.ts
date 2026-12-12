@@ -372,7 +372,7 @@ describe('hub videoGenerate — payload-wrap request style (Together)', () => {
   });
 });
 
-describe('hub videoGenerate — native audio-in-video forwarding (LOTE AX pt.1)', () => {
+describe('hub videoGenerate — native audio-in-video forwarding', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });

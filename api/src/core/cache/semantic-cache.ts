@@ -38,7 +38,7 @@
  * - Embedding-based similarity matching
  * - Configurable similarity threshold
  * - TTL-based expiration
- * - Organization-scoped isolation
+ * - Isolation per organization AND caller (user, API key, anonymous visitor)
  * - Cache warming and invalidation
  *
  * Use Cases:
@@ -49,7 +49,7 @@
 
 import { nanoid } from 'nanoid';
 import type { Pool } from 'pg';
-import type { ChatRequest, ChatResponse } from '@/types';
+import type { ChatMessage, ChatRequest, ChatResponse } from '@/types';
 import { logger } from '@/utils/logger';
 import { getErrorMessage } from '@/utils/type-guards';
 import { canonicalizeStrategyInput } from '@/core/orchestration/strategy-contract';
@@ -88,6 +88,94 @@ interface CacheSearchResult {
   entry: SemanticCacheEntry;
   similarity: number;
   isExactMatch: boolean;
+}
+
+/**
+ * Precomputed cache key (S0-09). Computed ONCE per request, from the request
+ * as received and before the engine mutates it, so lookup and store always
+ * agree, and so it captures exactly what the caller sent.
+ *
+ * - `requestHash`: SHA-256 over the caller scope plus the full canonical
+ *   request (every message and every generation/routing parameter).
+ * - `partitionKey`: strategy + policy version + a SHA-256 of the caller scope
+ *   and of everything except the last user turn (system prompt, history,
+ *   model, tools, response format, parameters, constraints). The similarity
+ *   search only compares entries inside the same partition, so a hit can only
+ *   differ from the request in how the final question is phrased.
+ * - `embeddingText`: the final user turn alone, or null when it cannot be
+ *   embedded without truncation (then only the exact path is used).
+ */
+export interface SemanticCacheKey {
+  organizationId: string;
+  requestHash: string;
+  partitionKey: string;
+  embeddingText: string | null;
+  preview: string;
+  model: string;
+}
+
+export interface SemanticCacheKeyInput {
+  request: ChatRequest;
+  organizationId: string;
+  /** Acting user (JWT user or the API key's owner/service account). */
+  userId?: string;
+}
+
+/** Longest final user turn that is embedded as a whole (never truncated). */
+const MAX_EMBEDDING_TEXT_CHARS = 2000;
+
+/**
+ * Similarity (non-exact) hits are OFF unless SEMANTIC_CACHE_SIMILARITY_ENABLED
+ * is exactly 'true'. Independent of CACHE_ENABLED, which also drives other
+ * caches. Default off because a near match can still carry content generated
+ * for another conversation.
+ *
+ * Off is a quality decision, not an isolation one: the search never leaves the
+ * caller's partition (organization, user, API key, end user, visitor, plus the
+ * full non-final context). To turn it on safely: keep the threshold at 0.92 or
+ * above, confirm the embedder is healthy (similarity over fallback vectors is
+ * meaningless), and measure answer quality on a shadow sample of hits first.
+ */
+function similarityEnabledByEnv(): boolean {
+  return process.env.SEMANTIC_CACHE_SIMILARITY_ENABLED === 'true';
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/**
+ * A request is cacheable only when its answer depends on nothing but the
+ * request itself: no tools (client or server), no tool results in the
+ * history, no RAG retrieval and no web search. Those inject per-caller data
+ * that the key cannot see.
+ */
+export function isSemanticCacheEligible(request: ChatRequest): boolean {
+  if (request.tools && request.tools.length > 0) return false;
+  if (request.tool_choice !== undefined && request.tool_choice !== 'none') return false;
+  if (request.__serverOfferedToolNames && request.__serverOfferedToolNames.length > 0) return false;
+  if (request.rag_config) return false;
+  if (request.webSearch === true) return false;
+  for (const message of request.messages ?? []) {
+    if (message.role === 'tool') return false;
+    if (message.tool_calls && message.tool_calls.length > 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Text of a message when it is purely textual; null when it carries any
+ * non-text part (image, audio, file) that an embedding of the text would not
+ * represent.
+ */
+function textOnlyContent(content: ChatMessage['content']): string | null {
+  if (typeof content === 'string') return content;
+  const parts: string[] = [];
+  for (const part of content) {
+    if (part.type !== 'text') return null;
+    parts.push(part.text);
+  }
+  return parts.join('\n');
 }
 
 /**
@@ -152,6 +240,103 @@ function vectorToPgLiteral(vec: readonly number[]): string {
   return `[${vec.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`;
 }
 
+function getStrategyKey(request: ChatRequest): string {
+  if (typeof request.strategy !== 'string') {
+    return 'dynamic';
+  }
+  return canonicalizeStrategyInput(request.strategy) || request.strategy;
+}
+
+/**
+ * Cache entries are policy artifacts as well as request artifacts. Partition
+ * them by the execution-policy version so a prompt/identity update becomes a
+ * safe logical invalidation without a schema migration or cache sweep.
+ */
+function getCachePartitionKey(request: ChatRequest): string {
+  return `${getStrategyKey(request)}|policy:${AILIN_EXECUTION_POLICY_VERSION}`;
+}
+
+/**
+ * Compute the cache key for a request (see SemanticCacheKey). The scope is
+ * the organization plus the acting user, the API key and, for anonymous
+ * traffic, the visitor fingerprint, so entries are never shared between
+ * callers that merely belong to the same organization.
+ */
+export function computeSemanticCacheKey(input: SemanticCacheKeyInput): SemanticCacheKey {
+  const { request, organizationId, userId } = input;
+  const messages = request.messages ?? [];
+  // End users behind one API key are separate callers: the end-user subject
+  // (memory-subject.ts) or, when none was derived, the raw `user` field —
+  // only ever inside this digest, never stored.
+  const endUser =
+    request.ailin_end_user?.subjectId ?? (typeof request.user === 'string' ? request.user : null);
+  const scopeDigest = sha256Hex(
+    JSON.stringify({
+      organizationId,
+      userId: userId ?? null,
+      apiKeyId: request.ailin_session_scope?.apiKeyId ?? null,
+      visitorId: request.ailin_anonymous_context?.visitorFingerprint ?? null,
+      endUser,
+    })
+  );
+  const basePartition = getCachePartitionKey(request);
+  const settings = {
+    model: request.model,
+    strategy: basePartition,
+    ailin_alias: request.ailin_alias,
+    ailin_constraints: request.ailin_constraints,
+    ailin_tier: request.ailin_tier,
+    temperature: request.temperature,
+    top_p: request.top_p,
+    max_tokens: request.max_tokens,
+    frequency_penalty: request.frequency_penalty,
+    presence_penalty: request.presence_penalty,
+    stop: request.stop,
+    tools: request.tools,
+    tool_choice: request.tool_choice,
+    response_format: request.response_format,
+    quality_target: request.quality_target,
+    max_cost: request.max_cost,
+    task_type: request.task_type,
+    prefer_speed: request.prefer_speed,
+    reasoning_effort: request.reasoning_effort,
+    thinking_budget: request.thinking_budget,
+    webSearch: request.webSearch,
+    webSearchOptions: request.webSearchOptions,
+    rag_config: request.rag_config,
+  };
+
+  const requestHash = sha256Hex(JSON.stringify({ v: 2, scope: scopeDigest, settings, messages }));
+
+  const lastIndex = messages.length - 1;
+  const lastMessage = lastIndex >= 0 ? messages[lastIndex] : undefined;
+  const lastUserText =
+    lastMessage && lastMessage.role === 'user' ? textOnlyContent(lastMessage.content) : null;
+  const embeddingText =
+    lastUserText !== null &&
+    lastUserText.trim().length > 0 &&
+    lastUserText.length <= MAX_EMBEDDING_TEXT_CHARS
+      ? lastUserText
+      : null;
+  const contextDigest = sha256Hex(
+    JSON.stringify({
+      v: 2,
+      scope: scopeDigest,
+      settings,
+      history: lastIndex >= 0 ? messages.slice(0, lastIndex) : [],
+    })
+  );
+
+  return {
+    organizationId,
+    requestHash,
+    partitionKey: `${basePartition}|ctx:${contextDigest}`,
+    embeddingText,
+    preview: (lastUserText ?? '').substring(0, 500),
+    model: request.model || 'auto',
+  };
+}
+
 /**
  * Semantic Cache Service
  */
@@ -170,7 +355,11 @@ export class SemanticCache {
     private readonly pool: Pool = getCapabilityPool(),
     private readonly embedder: CapabilityEmbedder = getCapabilityEmbedder()
   ) {
-    this.options = { ...DEFAULT_OPTIONS, ...options };
+    this.options = { ...DEFAULT_OPTIONS, exactMatchOnly: !similarityEnabledByEnv(), ...options };
+  }
+
+  computeKey(input: SemanticCacheKeyInput): SemanticCacheKey {
+    return computeSemanticCacheKey(input);
   }
 
   /**
@@ -183,23 +372,24 @@ export class SemanticCache {
   /**
    * Look up cache for a request
    */
-  async lookup(params: {
-    request: ChatRequest;
-    organizationId: string;
-  }): Promise<CacheSearchResult | null> {
+  async lookup(
+    params: SemanticCacheKeyInput & { key?: SemanticCacheKey }
+  ): Promise<CacheSearchResult | null> {
     if (!this.options.enabled) {
       return null;
     }
 
-    const { request, organizationId } = params;
+    const { organizationId } = params;
     const startTime = Date.now();
 
     try {
-      const strategyKey = this.getCachePartitionKey(request);
-      const requestHash = this.generateRequestHash(request);
+      const key = params.key ?? this.computeKey(params);
+      if (key.organizationId !== organizationId) {
+        return null;
+      }
 
       // Try exact match first (fastest) — plain indexed equality lookup.
-      const exactMatch = await this.lookupExact(requestHash, organizationId);
+      const exactMatch = await this.lookupExact(key.requestHash, organizationId);
       if (exactMatch) {
         log.debug({ organizationId, lookupMs: Date.now() - startTime }, 'Semantic cache exact hit');
         return {
@@ -209,22 +399,22 @@ export class SemanticCache {
         };
       }
 
-      if (this.options.exactMatchOnly) {
+      if (this.options.exactMatchOnly || key.embeddingText === null) {
         return null;
       }
 
-      const requestText = this.extractRequestText(request);
-      const embeddingResult = await this.generateEmbedding(requestText);
+      const embeddingResult = await this.generateEmbedding(key.embeddingText);
       if (embeddingResult.source !== 'provider') {
         log.debug({ organizationId }, 'Semantic cache lookup skipped due to fallback embedding');
         return null;
       }
 
-      // ANN search — HNSW-backed, sub-linear (replaces the prior O(N) scan).
+      // ANN search — HNSW-backed, sub-linear (replaces the prior O(N) scan),
+      // restricted to the request's own scope/context partition.
       const similar = await this.searchSimilar(
         embeddingResult.embedding,
         organizationId,
-        strategyKey
+        key.partitionKey
       );
 
       if (similar && similar.similarity >= this.options.similarityThreshold) {
@@ -250,27 +440,33 @@ export class SemanticCache {
   /**
    * Store response in cache
    */
-  async store(params: {
-    request: ChatRequest;
-    response: ChatResponse;
-    organizationId: string;
-    ttlSeconds?: number;
-    metadata?: {
-      tokensSaved?: number;
-      costSaved?: number;
-    };
-  }): Promise<string | null> {
+  async store(
+    params: SemanticCacheKeyInput & {
+      key?: SemanticCacheKey;
+      response: ChatResponse;
+      ttlSeconds?: number;
+      metadata?: {
+        tokensSaved?: number;
+        costSaved?: number;
+      };
+    }
+  ): Promise<string | null> {
     if (!this.options.enabled) {
       return null;
     }
 
-    const { request, response, organizationId, ttlSeconds, metadata } = params;
+    const { response, organizationId, ttlSeconds, metadata } = params;
 
     try {
-      const requestHash = this.generateRequestHash(request);
-      const strategyKey = this.getCachePartitionKey(request);
-      const requestText = this.extractRequestText(request);
-      const embeddingResult = await this.generateEmbedding(requestText);
+      const key = params.key ?? this.computeKey(params);
+      if (key.organizationId !== organizationId) {
+        return null;
+      }
+      // The embedding is only worth computing when it can ever be searched.
+      const embeddingResult: { embedding: number[]; source: 'provider' | 'fallback' } =
+        !this.options.exactMatchOnly && key.embeddingText !== null
+          ? await this.generateEmbedding(key.embeddingText)
+          : { embedding: [], source: 'fallback' };
 
       const id = `sc_${nanoid(16)}`;
       const now = new Date();
@@ -286,9 +482,9 @@ export class SemanticCache {
         [
           id,
           organizationId,
-          requestHash,
-          strategyKey,
-          request.model || 'auto',
+          key.requestHash,
+          key.partitionKey,
+          key.model,
           // NULL (not a hash-based sentinel) when only the fallback
           // "embedding" was available — keeps the HNSW index meaningful,
           // since a fallback vector isn't semantically comparable.
@@ -296,7 +492,7 @@ export class SemanticCache {
             ? vectorToPgLiteral(embeddingResult.embedding)
             : null,
           embeddingResult.source === 'provider' ? this.embedder.id : null,
-          requestText.substring(0, 500),
+          key.preview,
           JSON.stringify(response),
           metadata?.tokensSaved || 0,
           metadata?.costSaved || 0,
@@ -484,71 +680,6 @@ export class SemanticCache {
       log.warn({ error: getErrorMessage(error) }, 'Similar search failed');
       return null;
     }
-  }
-
-  /**
-   * Generate hash for exact matching
-   */
-  private generateRequestHash(request: ChatRequest): string {
-    const hashInput = JSON.stringify({
-      model: request.model,
-      strategy: this.getCachePartitionKey(request),
-      messages: request.messages,
-      temperature: request.temperature,
-      top_p: request.top_p,
-      max_tokens: request.max_tokens,
-      tools: request.tools,
-      tool_choice: request.tool_choice,
-      response_format: request.response_format,
-      quality_target: request.quality_target,
-      max_cost: request.max_cost,
-      task_type: request.task_type,
-      webSearch: request.webSearch,
-      webSearchOptions: request.webSearchOptions,
-    });
-
-    // Simple hash function
-    let hash = 0;
-    for (let i = 0; i < hashInput.length; i++) {
-      const char = hashInput.charCodeAt(i);
-      hash = (hash << 5) - hash + char;
-      hash = hash & hash; // Convert to 32-bit integer
-    }
-
-    return hash.toString(16);
-  }
-
-  /**
-   * Extract text from request for embedding
-   */
-  private extractRequestText(request: ChatRequest): string {
-    const parts: string[] = [`strategy:${this.getCachePartitionKey(request)}`];
-
-    for (const message of request.messages || []) {
-      if (message.role === 'user' || message.role === 'system') {
-        const content =
-          typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
-        parts.push(content);
-      }
-    }
-
-    return parts.join('\n').substring(0, 2000);
-  }
-
-  private getStrategyKey(request: ChatRequest): string {
-    if (typeof request.strategy !== 'string') {
-      return 'dynamic';
-    }
-    return canonicalizeStrategyInput(request.strategy) || request.strategy;
-  }
-
-  /**
-   * Cache entries are policy artifacts as well as request artifacts. Partition
-   * them by the execution-policy version so a prompt/identity update becomes a
-   * safe logical invalidation without a schema migration or cache sweep.
-   */
-  private getCachePartitionKey(request: ChatRequest): string {
-    return `${this.getStrategyKey(request)}|policy:${AILIN_EXECUTION_POLICY_VERSION}`;
   }
 
   /**

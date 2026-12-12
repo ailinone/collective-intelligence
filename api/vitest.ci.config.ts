@@ -87,13 +87,21 @@ export default defineConfig({
     ],
     coverage: {
       provider: 'v8',
-      reporter: ['text', 'json'],
+      // json-summary feeds scripts/coverage-floor.ts (R1-22): the floor per package.
+      reporter: ['text', 'json', 'json-summary'],
+      // Every production file counts, loaded by a test or not: a package nobody tests
+      // must show as 0%, not as absent.
+      include: ['src/**/*.ts'],
       exclude: [
         'node_modules/**',
         'dist/**',
         '**/*.test.ts',
         '**/*.spec.ts',
+        '**/*.d.ts',
         '**/types/**',
+        'src/generated/**',
+        'src/**/__tests__/**',
+        'src/tests/**',
       ],
     },
   },

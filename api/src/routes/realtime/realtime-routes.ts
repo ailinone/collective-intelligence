@@ -32,6 +32,12 @@ import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { OpenAIRealtimeClient } from '@/providers/openai/realtime-client';
 import { GoogleLiveClient } from '@/providers/google/google-live-client';
 import { AilinRealtimeClient } from '@/providers/ailin/ailin-realtime-client';
+import { recordServerTurnMarks } from '@/services/realtime/voice/realtime-turn-metrics';
+import {
+  handleClientTurnMarks,
+  handleToolResultItem,
+  upstreamTools,
+} from './realtime-voice-protocol';
 import { RealtimeTranslationAdapter } from '@/providers/ailin/realtime-translation-adapter';
 import { getProviderRegistry } from '@/providers/provider-registry';
 import { ModelRepository } from '@/services/model-repository';
@@ -40,6 +46,9 @@ import { nanoid } from 'nanoid';
 import { createRealtimeSession } from '@/services/realtime-session-service';
 import { getAuthService } from '@/services/auth-service';
 import { AILIN_IDENTITY_DIRECTIVE } from '@/core/orchestration/prompts/identity-policy';
+import { createRealtimeSessionBilling } from '@/services/realtime-session-billing';
+import { parseMaxCostUsd } from '@/services/paid-route-estimates';
+import { screenInferenceInput } from '@/services/inference-moderation-gate';
 
 const log = logger.child({ module: 'realtime-routes' });
 
@@ -68,12 +77,36 @@ function getUserContext(request: FastifyRequest): RequestUserContext {
  */
 interface RealtimeClient {
   sendText(text: string): void;
+  /** The client's result for a tool call (normalized across the three transports, R3-17). */
+  sendToolResult?(callId: string, output: string): void;
   sendAudio(buffer: Buffer, mimeType?: string): void;
   requestResponse(): void;
   cancelResponse(): void;
   disconnect(): void;
   // EventEmitter methods - using overloaded signatures for compatibility
   on(event: string | symbol, listener: (...args: unknown[]) => void): this;
+  removeAllListeners?(event?: string | symbol): unknown;
+}
+
+/**
+ * Detach a realtime client from the caller's socket and close its upstream.
+ * Listeners go first: a client that is going away still emits `close` (and
+ * possibly late deltas), and those must not reach the socket as events of the
+ * session that replaced it. A no-op `error` listener replaces them because an
+ * `error` emitted with no listener throws. Idempotent and never throws.
+ */
+function retireRealtimeClient(client: RealtimeClient | null, requestId: string): void {
+  if (!client) return;
+  try {
+    client.removeAllListeners?.();
+    client.on('error', () => undefined);
+    client.disconnect();
+  } catch (err) {
+    log.warn(
+      { requestId, error: err instanceof Error ? err.message : String(err) },
+      'Failed to retire realtime upstream client'
+    );
+  }
 }
 
 interface SessionConfig {
@@ -312,6 +345,8 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
   server.post(
     '/v1/realtime/session',
     {
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): issues a single-use session token; the socket is metered.
+      config: { paidGate: 'no-provider-call' },
       preHandler: [
         authenticateRequest,
         rejectAnonymousGuestKeyPreHandler,
@@ -382,6 +417,8 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
     '/v1/realtime',
     {
       websocket: true,
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): per-session meter (createRealtimeSessionBilling) holds and settles.
+      config: { paidGate: 'realtime-session' },
       schema: {
         tags: ['Realtime'],
         summary: 'Realtime WebSocket API',
@@ -400,6 +437,12 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
             sessionId: {
               type: 'string',
               description: 'Session id (rs_) issued together with the ephemeral token.',
+            },
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this session may be charged. Required unless the deployment defines a default: realtime audio has no catalog price, so the session is held and billed at this ceiling unless the provider reports its cost. May also be set on the session.update payload.',
             },
             transport: {
               type: 'string',
@@ -425,14 +468,75 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
         'Realtime WebSocket connection established'
       );
 
+      // Admission, duration ceiling and settlement for this socket (S0-04). The
+      // first upstream connect admits; closing the socket settles the minutes.
+      const billing = createRealtimeSessionBilling({
+        organizationId: userContext.organizationId,
+        userId: userContext.userId ?? '',
+        requestId,
+        onDurationExceeded: () => {
+          try {
+            connection.send(
+              JSON.stringify({
+                type: 'error',
+                error: {
+                  type: 'session_duration_exceeded',
+                  message: 'The realtime session reached its maximum duration.',
+                },
+              })
+            );
+            connection.close(1000, 'session_duration_exceeded');
+          } catch {
+            /* connection may already be closed */
+          }
+        },
+      });
+
+      // At most one upstream client lives behind this socket. It is replaced
+      // by a later session.update and torn down when the socket closes or errors.
       let realtimeClient: RealtimeClient | null = null;
       let currentProvider: string | null = null;
+      let connectionClosed = false;
       // Initialize model from query param (e.g. ?model=ailin-auto)
       let modelName: string | null = (request.query as Record<string, string>)?.model || null;
       const queryTransport = (request.query as Record<string, string>)?.transport;
 
+      /** Close the upstream and settle billing. Safe to call from close, error and cleanup paths. */
+      const teardownSession = (reason: string): void => {
+        if (!connectionClosed) {
+          connectionClosed = true;
+          log.info({ requestId, reason }, 'Realtime session teardown');
+        }
+        const client = realtimeClient;
+        realtimeClient = null;
+        retireRealtimeClient(client, requestId);
+        void billing.close();
+      };
+
+      /**
+       * A client that finished connecting after the socket was already gone, or
+       * that lost a race with a newer session.update, must not keep running.
+       */
+      const discardIfClosed = (client: RealtimeClient | null): boolean => {
+        if (!connectionClosed) return false;
+        retireRealtimeClient(client, requestId);
+        if (client === realtimeClient) realtimeClient = null;
+        return true;
+      };
+
+      // session.update frames are handled strictly one at a time: each one
+      // awaits admission, the factory and the upstream handshake, and two of
+      // them interleaving would both see "no upstream yet" and leave an
+      // orphan connected behind the winner.
+      let sessionUpdateTail: Promise<void> = Promise.resolve();
+      const isSessionUpdateFrame = (message: Buffer): boolean =>
+        message.length < 256 * 1024 &&
+        message.toString('utf8', 0, 64).trimStart().startsWith('{') &&
+        message.includes('"session.update"');
+
       // Handle incoming messages (text JSON or binary audio)
-      connection.on('message', async (message: Buffer) => {
+      const handleMessage = async (message: Buffer): Promise<void> => {
+        if (connectionClosed) return;
         // Try JSON parse first — if it fails AND we have a realtime client,
         // treat as binary audio. This is safer than byte-sniffing because
         // some WebSocket clients send JSON as binary frames.
@@ -456,6 +560,25 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
           // Handle session.update - configure the session
           if (data.type === 'session.update') {
             const sessionConfig = data.session ?? {};
+            // Moderation (R0-22): caller instructions go to the model like any prompt.
+            const instructionsRejection = await screenInferenceInput({
+              organizationId: userContext.organizationId,
+              requestId,
+              route: 'realtime',
+              extraTexts: [sessionConfig.instructions],
+            });
+            if (instructionsRejection) {
+              connection.send(
+                JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: instructionsRejection.body.error.code,
+                    message: instructionsRejection.body.error.message,
+                  },
+                })
+              );
+              return;
+            }
             const hasTranslation = !!(sessionConfig as Record<string, unknown>).translation;
             log.info(
               {
@@ -490,6 +613,31 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
             const translationConfig = (sessionConfig as Record<string, unknown>).translation as
               { enabled: boolean; sourceLanguage: string; targetLanguage: string } | undefined;
 
+            // Pre-authorize before ANY upstream is opened: tenant, governance,
+            // concurrent-session ceiling and a wallet hold for the maximum duration.
+            const admitted = await billing.ensureAdmitted(
+              modelName,
+              parseMaxCostUsd(
+                (sessionConfig as Record<string, unknown>).max_cost ??
+                  (request.query as Record<string, unknown>)?.max_cost
+              )
+            );
+            if (!admitted.ok) {
+              const denial = (admitted.body as { error?: unknown }).error ?? admitted.body;
+              connection.send(
+                JSON.stringify({ type: 'error', status: admitted.status, error: denial })
+              );
+              connection.close(1008, 'admission_denied');
+              return;
+            }
+            if (connectionClosed) return;
+            // A new session.update replaces the upstream; the old one must not
+            // keep running (and billing the platform) behind the caller's back,
+            // nor keep forwarding its events to this socket.
+            const replaced = realtimeClient;
+            realtimeClient = null;
+            retireRealtimeClient(replaced, requestId);
+
             if (translationConfig?.enabled) {
               log.info(
                 {
@@ -519,7 +667,9 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
                   voice: sessionConfig.voice,
                 });
 
+                if (discardIfClosed(narrowAs<RealtimeClient>(translationAdapter))) return;
                 setupEventForwarding(realtimeClient, connection, currentProvider);
+                billing.markUpstreamLive('translation');
 
                 connection.send(
                   JSON.stringify({
@@ -538,6 +688,10 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
               } catch (err) {
                 const msg = err instanceof Error ? err.message : String(err);
                 log.error({ requestId, error: msg }, 'Translation adapter failed');
+                // The adapter may already hold an upstream STT stream: close it and
+                // do not leave a half-started client behind to receive audio.
+                retireRealtimeClient(realtimeClient, requestId);
+                realtimeClient = null;
                 connection.send(
                   JSON.stringify({
                     type: 'error',
@@ -585,6 +739,11 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
               transportPreference
             );
 
+            if (connectionClosed) {
+              retireRealtimeClient(selection?.client ?? null, requestId);
+              return;
+            }
+
             if (!selection) {
               connection.send(
                 JSON.stringify({
@@ -617,6 +776,7 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
               ? `${AILIN_IDENTITY_DIRECTIVE}\n\n${sessionConfig.instructions}`
               : AILIN_IDENTITY_DIRECTIVE;
 
+            const tools = upstreamTools(sessionConfig.tools);
             let connectError: string | null = null;
             try {
               if (realtimeClient instanceof GoogleLiveClient) {
@@ -627,6 +787,7 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
                     'AUDIO',
                   ]) as ('TEXT' | 'AUDIO')[],
                   systemInstruction: effectiveInstructions,
+                  ...tools.google,
                   speechConfig: sessionConfig.voice
                     ? { voiceConfig: { prebuiltVoiceConfig: { voiceName: sessionConfig.voice } } }
                     : undefined,
@@ -652,6 +813,7 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
                   instructions: effectiveInstructions,
                   voice: (sessionConfig.voice ?? 'alloy') as string,
                   temperature: sessionConfig.temperature ?? 1,
+                  ...tools.openai,
                 });
               }
               log.info(
@@ -670,9 +832,13 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
                 { requestId, model: modelName, provider: currentProvider, error: connectError },
                 'Realtime upstream connect failed'
               );
-              realtimeClient.disconnect();
+              retireRealtimeClient(realtimeClient, requestId);
               realtimeClient = null;
             }
+
+            // The socket may have closed while the upstream was connecting: that client
+            // was disconnected by the teardown before it finished, so retire it again.
+            if (discardIfClosed(selection.client)) return;
 
             if (!realtimeClient || connectError) {
               connection.send(
@@ -689,6 +855,7 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
 
             // Forward events from client to WebSocket
             setupEventForwarding(realtimeClient, connection, currentProvider!);
+            billing.markUpstreamLive(selection.transport);
 
             connection.send(
               JSON.stringify({
@@ -724,6 +891,13 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
           // Handle conversation.item.create
           else if (data.type === 'conversation.item.create' && realtimeClient) {
             const item = data.item;
+            const toolResultHandled = await handleToolResultItem(item, {
+              organizationId: userContext.organizationId,
+              requestId,
+              upstream: realtimeClient,
+              send: (frame) => connection.send(JSON.stringify(frame)),
+            });
+            if (toolResultHandled) return;
             if (item?.type === 'message') {
               const content = item.content;
               if (
@@ -732,6 +906,25 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
                 content[0]?.type === 'input_text' &&
                 content[0]?.text
               ) {
+                // Moderation (R0-22): every text item is screened before it reaches the upstream session.
+                const itemRejection = await screenInferenceInput({
+                  organizationId: userContext.organizationId,
+                  requestId,
+                  route: 'realtime',
+                  messages: [{ role: 'user', content }],
+                });
+                if (itemRejection) {
+                  connection.send(
+                    JSON.stringify({
+                      type: 'error',
+                      error: {
+                        type: itemRejection.body.error.code,
+                        message: itemRejection.body.error.message,
+                      },
+                    })
+                  );
+                  return;
+                }
                 realtimeClient.sendText(content[0].text);
                 realtimeClient.requestResponse();
               }
@@ -744,6 +937,10 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
           // Handle response.cancel
           else if (data.type === 'response.cancel' && realtimeClient) {
             realtimeClient.cancelResponse();
+          }
+          // Per-turn latencies measured on the client's clock (R3-17)
+          else if (data.type === 'ailin.turn.client_marks') {
+            handleClientTurnMarks(data, currentProvider);
           }
           // Unknown message type
           else if (!realtimeClient && data.type !== 'session.update') {
@@ -787,19 +984,27 @@ export async function registerRealtimeRoutes(server: FastifyInstance): Promise<v
             /* connection may have closed */
           }
         }
+      };
+
+      connection.on('message', (message: Buffer) => {
+        if (isSessionUpdateFrame(message)) {
+          sessionUpdateTail = sessionUpdateTail.then(() => handleMessage(message)).catch(() => {});
+        } else {
+          void handleMessage(message);
+        }
       });
 
       // Handle connection close
       connection.on('close', () => {
         log.info({ requestId }, 'Realtime WebSocket connection closed');
-        if (realtimeClient) {
-          realtimeClient.disconnect();
-        }
+        teardownSession('socket_closed');
       });
 
-      // Handle connection error
+      // Handle connection error. ws closes the socket after an error, but the
+      // upstream must not depend on that close arriving.
       connection.on('error', (error: Error) => {
         log.error({ requestId, error: error.message }, 'Realtime WebSocket error');
+        teardownSession('socket_error');
       });
 
       // Send initial connection confirmation
@@ -857,6 +1062,18 @@ function setupEventForwarding(
     client.on('response.function_call', (data: unknown) =>
       forwardEvent('response.function_call', data)
     );
+    // Tool calls in the one shape all three transports emit (R3-17).
+    client.on('response.function_call_arguments.done', (data: unknown) =>
+      forwardEvent('response.function_call_arguments.done', data)
+    );
+    // Turn taking of the composite session: commit and per-turn marks.
+    client.on('input_audio_buffer.committed', (data: unknown) =>
+      forwardEvent('input_audio_buffer.committed', data)
+    );
+    client.on('ailin.turn.marks', (data: unknown) => {
+      recordServerTurnMarks(provider, data);
+      forwardEvent('ailin.turn.marks', data);
+    });
     client.on('response.done', (data: unknown) => forwardEvent('response.done', data));
     client.on('response.interrupted', (data: unknown) =>
       forwardEvent('response.interrupted', data)

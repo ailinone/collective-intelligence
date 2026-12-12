@@ -11,6 +11,7 @@ import type { Logger } from 'pino';
 import { RetryPolicy } from '@/core/resilience/retry-policy';
 import { logger } from '@/utils/logger';
 import { getErrorMessage } from '@/utils/type-guards';
+import { allowRouteRetryAfterFailure, runWithPaidSubmitLedger } from '@/utils/media-submit-retry';
 
 export interface RouteRetryOptions {
   operationName: string;
@@ -21,6 +22,12 @@ export interface RouteRetryOptions {
   baseDelayMs?: number;
   maxDelayMs?: number;
   exponentialFactor?: number;
+  /**
+   * Set on routes whose operation can submit a paid asynchronous provider job.
+   * A retry that would resubmit a job a provider already accepted is then
+   * governed by MEDIA_SUBMIT_RETRY_GUARD_MODE (see utils/media-submit-retry).
+   */
+  paidAsyncSubmit?: boolean;
 }
 
 export async function executeRouteWithRetry<T>(
@@ -36,10 +43,22 @@ export async function executeRouteWithRetry<T>(
     idempotentOnly: true,
   });
 
-  const result = await retryPolicy.execute(operation, {
-    operationName: options.operationName,
-    isIdempotent: options.isIdempotent ?? true,
-  });
+  const runPolicy = () =>
+    retryPolicy.execute(operation, {
+      operationName: options.operationName,
+      isIdempotent: options.isIdempotent ?? true,
+      ...(options.paidAsyncSubmit
+        ? {
+            shouldRetry: (_error: Error, attempt: number) =>
+              allowRouteRetryAfterFailure({
+                operation: options.operationName,
+                requestId: options.requestId,
+                attempt,
+              }),
+          }
+        : {}),
+    });
+  const result = await (options.paidAsyncSubmit ? runWithPaidSubmitLedger(runPolicy) : runPolicy());
 
   const routeLog = options.log ?? logger;
 

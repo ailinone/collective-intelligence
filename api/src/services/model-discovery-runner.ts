@@ -21,8 +21,7 @@
  * per-replica-multiplication bug class the REL-01 fix already closed for
  * every other scheduled job (see index.ts's BullMQ-cron comment) and that
  * cache-refresh-ahead.ts's own "catalog-cache-refresh" job closed for the
- * catalog hot-path query (docs/CAPACITY-SCALING-PLAN-10K-USERS.md, Track 1
- * §2.3) — reused here rather than reinvented.
+ * catalog hot-path query — reused here rather than reinvented.
  *
  * The RECURRING sweep now runs exactly once fleet-wide via the
  * "model-discovery-hourly" BullMQ repeatable job (jobs/register-scheduled-jobs.ts),

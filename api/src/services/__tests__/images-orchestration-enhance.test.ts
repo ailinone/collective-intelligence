@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * ImagesOrchestrationService.enhanceImage — LOTE AP.
+ * ImagesOrchestrationService.enhanceImage — real upscale/denoise executor.
  *
  * `image_upscale` and `image_denoise` had no executor: the dispatcher's
  * `image`-substring default routed them to `native_adapter`, which had no
@@ -102,7 +102,7 @@ describe('ImagesOrchestrationService.enhanceImage', () => {
       capabilities: ['image_upscale'],
       status: 'active',
     });
-    // Never the 100-row-capped variant (LOTE AN).
+    // Never the 100-row-capped variant.
     expect(searchModels).not.toHaveBeenCalled();
   });
 

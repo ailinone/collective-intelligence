@@ -33,6 +33,7 @@ import {
 import { createSubscription } from '@/services/billing-service';
 import { prisma } from '@/database/client';
 import { syncDefaultRoles } from '@/services/rbac-sync-service';
+import { requireSecretEnv } from './lib/provisioning-secrets';
 
 const log = logger.child({ script: 'setup-enterprise-organizations' });
 
@@ -52,51 +53,67 @@ interface OrganizationSetup {
  * ou passado como parâmetro. NÃO hardcode dados de clientes aqui.
  * 
  * Para adicionar uma nova organização, configure as variáveis de ambiente:
- * - SETUP_ORG_NAME: Nome da organização
- * - SETUP_OWNER_EMAIL: Email do owner
- * - SETUP_OWNER_NAME: Nome do owner
- * - SETUP_OWNER_PASSWORD: Senha do owner (ou use padrão)
- * - SETUP_TRIAL_DAYS: Dias de trial (opcional)
+ * - SETUP_ORG_<n>_NAME: Nome da organização
+ * - SETUP_ORG_<n>_OWNER_EMAIL: Email do owner
+ * - SETUP_ORG_<n>_OWNER_NAME: Nome do owner
+ * - SETUP_ORG_<n>_OWNER_PASSWORD (ou SETUP_OWNER_PASSWORD): Senha do owner,
+ *   obrigatória (sem valor padrão; o script falha se ausente)
+ * - SETUP_ORG_<n>_TRIAL_DAYS: Dias de trial (opcional)
+ *
+ * A senha só é usada quando o usuário ainda não existe e nunca é impressa.
  */
-const ORGANIZATIONS_TO_SETUP: OrganizationSetup[] = [];
+export function buildOrganizationsToSetup(
+  env: Record<string, string | undefined> = process.env
+): OrganizationSetup[] {
+  const organizations: OrganizationSetup[] = [];
 
-// Carregar configuração da Ailin One, Inc. (organização interna)
-if (process.env.SETUP_AILIN_ORG === 'true' || process.env.SETUP_ALL_ORGS === 'true') {
-  ORGANIZATIONS_TO_SETUP.push({
-    name: process.env.AILIN_ORG_NAME || 'Ailin One, Inc.',
-    ownerEmail: process.env.AILIN_OWNER_EMAIL || 'admin@ailin.one',
-    ownerName: process.env.AILIN_OWNER_NAME || 'Ailin Admin',
-    ownerPassword: process.env.AILIN_OWNER_PASSWORD || process.env.SETUP_OWNER_PASSWORD || 'ChangeMeNow!123',
-    tier: 'enterprise',
-  });
-}
-
-// Permitir configuração via variáveis de ambiente para organizações adicionais
-// Formato: SETUP_ORG_1_NAME, SETUP_ORG_1_OWNER_EMAIL, etc.
-let orgIndex = 1;
-while (process.env[`SETUP_ORG_${orgIndex}_NAME`]) {
-  const name = process.env[`SETUP_ORG_${orgIndex}_NAME`]!;
-  const ownerEmail = process.env[`SETUP_ORG_${orgIndex}_OWNER_EMAIL`];
-  const ownerName = process.env[`SETUP_ORG_${orgIndex}_OWNER_NAME`] || ownerEmail?.split('@')[0] || 'Owner';
-  const ownerPassword = process.env[`SETUP_ORG_${orgIndex}_OWNER_PASSWORD`] || process.env.SETUP_OWNER_PASSWORD || 'ChangeMeNow!123';
-  const trialDays = process.env[`SETUP_ORG_${orgIndex}_TRIAL_DAYS`] ? parseInt(process.env[`SETUP_ORG_${orgIndex}_TRIAL_DAYS`]!, 10) : undefined;
-
-  if (!ownerEmail) {
-    log.warn({ orgIndex, name }, 'Skipping organization: missing owner email');
-    orgIndex++;
-    continue;
+  // Carregar configuração da Ailin One, Inc. (organização interna)
+  if (env.SETUP_AILIN_ORG === 'true' || env.SETUP_ALL_ORGS === 'true') {
+    organizations.push({
+      name: env.AILIN_ORG_NAME || 'Ailin One, Inc.',
+      ownerEmail: env.AILIN_OWNER_EMAIL || 'admin@ailin.one',
+      ownerName: env.AILIN_OWNER_NAME || 'Ailin Admin',
+      ownerPassword: requireSecretEnv(
+        env,
+        ['AILIN_OWNER_PASSWORD', 'SETUP_OWNER_PASSWORD'],
+        'Owner password for the internal organization'
+      ),
+      tier: 'enterprise',
+    });
   }
 
-  ORGANIZATIONS_TO_SETUP.push({
-    name,
-    ownerEmail,
-    ownerName,
-    ownerPassword,
-    tier: 'enterprise',
-    trialDays,
-  });
+  // Formato: SETUP_ORG_1_NAME, SETUP_ORG_1_OWNER_EMAIL, etc.
+  let orgIndex = 1;
+  while (env[`SETUP_ORG_${orgIndex}_NAME`]) {
+    const name = env[`SETUP_ORG_${orgIndex}_NAME`]!;
+    const ownerEmail = env[`SETUP_ORG_${orgIndex}_OWNER_EMAIL`];
+    const ownerName = env[`SETUP_ORG_${orgIndex}_OWNER_NAME`] || ownerEmail?.split('@')[0] || 'Owner';
+    const trialDaysRaw = env[`SETUP_ORG_${orgIndex}_TRIAL_DAYS`];
+    const trialDays = trialDaysRaw ? parseInt(trialDaysRaw, 10) : undefined;
 
-  orgIndex++;
+    if (!ownerEmail) {
+      log.warn({ orgIndex, name }, 'Skipping organization: missing owner email');
+      orgIndex++;
+      continue;
+    }
+
+    organizations.push({
+      name,
+      ownerEmail,
+      ownerName,
+      ownerPassword: requireSecretEnv(
+        env,
+        [`SETUP_ORG_${orgIndex}_OWNER_PASSWORD`, 'SETUP_OWNER_PASSWORD'],
+        `Owner password for SETUP_ORG_${orgIndex}`
+      ),
+      tier: 'enterprise',
+      trialDays,
+    });
+
+    orgIndex++;
+  }
+
+  return organizations;
 }
 
 /**
@@ -250,6 +267,8 @@ async function ensureEnterpriseSubscription(
 async function setupEnterpriseOrganizations(): Promise<void> {
   try {
     log.info('Starting enterprise organization setup');
+
+    const ORGANIZATIONS_TO_SETUP = buildOrganizationsToSetup(process.env);
 
     // Validar que há organizações para configurar
     if (ORGANIZATIONS_TO_SETUP.length === 0) {

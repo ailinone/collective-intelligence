@@ -8,6 +8,9 @@
 # Source: https://github.com/ailinone/collective-intelligence
 
 # ============================================================================
+# FROZEN (api/docs/adr/ADR-030): from-scratch pre-training of this size is not planned. The
+# configuration is kept as research tooling; no checkpoint exists and none is promised.
+# ============================================================================
 # Ailin-7B Model Configuration
 # ============================================================================
 # Large model in the Ailin family. Chinchilla-optimal for ~140B tokens.

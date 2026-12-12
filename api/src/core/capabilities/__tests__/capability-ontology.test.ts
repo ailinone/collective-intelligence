@@ -43,7 +43,7 @@ describe('capabilityOntology — normalize + lookup', () => {
   });
 
   /**
-   * Regression guard (LOTE AO, 2026-09-05). The table used to fold BOTH
+   * Regression guard (2026-09-05). The table used to fold BOTH
    * audio directions into one `audio_generation` id, so a TTS request and a
    * transcription request normalised to the same string and nothing
    * downstream could tell them apart. They are now distinct canonical ids.
@@ -96,7 +96,7 @@ describe('capabilityOntology — normalize + lookup', () => {
 
   it('all() returns the canonical definition table', () => {
     expect(capabilityOntology.all().length).toBe(__CAPABILITIES_TABLE.length);
-    // Was 14 pre-LOTE-AO; the table now covers the whole catalog vocabulary.
+    // Was 14 before the 2026-09-05 unification; the table now covers the whole catalog vocabulary.
     // Coverage itself is asserted in capability-ontology-coverage.test.ts.
     expect(capabilityOntology.all().length).toBeGreaterThanOrEqual(70);
   });

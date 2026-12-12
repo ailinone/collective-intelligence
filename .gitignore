@@ -98,7 +98,7 @@ api/.runtime-evidence/
 # Operational feedback export artifacts (per-day exports, not for VCS)
 api/data/feedback-export/
 
-# Claude Code session data
+# Local assistant session data
 .claude/
 api/gcp-credentials.json
 api/.gcp-credentials.json
@@ -109,6 +109,12 @@ api/.gcp-secrets.env
 #  rotated backups like .gcp-secrets.env.bak.20260510 were leaking through)
 api/.gcp-secrets.env.*
 **/.gcp-secrets.env*
+# Plain-text .env backups and the template written by update-env-for-gcp-secrets.ps1
+**/.env.backup.*
+**/.env.*.backup.*
+api/.env.gcp-template
+# Credential output of operator provisioning scripts (create-prod-user.ps1 etc.)
+**/credentials-*.txt
 # Admin/session credential scratch files (per-session secrets, never for VCS)
 api/.session_admin_key
 **/.session_admin_key
@@ -126,3 +132,7 @@ ci-worktrees/
 
 # Superpowers git worktrees (isolated feature workspaces)
 .worktrees/
+
+# Python bytecode left by the CI-script and model-stack tests
+__pycache__/
+*.py[cod]

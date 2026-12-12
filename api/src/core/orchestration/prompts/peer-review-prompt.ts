@@ -13,7 +13,7 @@
  * Background: the orchestration engine has historically prepended a short
  * "your response will be reviewed by expert peers" system message to every
  * request routed through a collective strategy (social-facilitation prompting).
- * The Lote 1 audit flagged this as partially redundant with the catalog prompts
+ * The phase 1 audit flagged this as partially redundant with the catalog prompts
  * (most collective catalog prompts already state that responses are peer-reviewed),
  * but removing it outright is higher risk because the social-facilitation signal
  * may still be load-bearing for some strategies or for models that skim the
@@ -30,7 +30,7 @@
  *     is exactly one mutation site and one test surface.
  *   - Mode is resolved via env var `AILIN_PEER_REVIEW_MODE` with legacy fallback
  *     to the pre-existing `DISABLE_FACILITATION_PROMPT` flag. The default is `on`
- *     — identical to Lote 1 behavior.
+ *     — identical to phase 1 behavior.
  *
  * To run the future A/B experiment, the benchmark harness sets
  * `AILIN_PEER_REVIEW_MODE=off` for the B arm and `on` for the A arm, measures
@@ -52,12 +52,12 @@ export const PEER_REVIEW_SYSTEM_PROMPT =
 /**
  * Modes for the peer-review prepend.
  *
- * - `'on'`: always inject when the caller asks for it (current Lote 1 behavior).
+ * - `'on'`: always inject when the caller asks for it (current phase 1 behavior).
  * - `'off'`: never inject; used by the B arm of the future A/B benchmark.
  * - `'auto'`: reserved for a future heuristic that skips injection when the
  *   resolved strategy's catalog prompt already mentions peer review. Currently
  *   treated as `'on'` so default behavior is unchanged; flipping it to real
- *   auto-detection is deferred to a later lote.
+ *   auto-detection is deferred to a later phase.
  */
 export type PeerReviewMode = 'on' | 'off' | 'auto';
 
@@ -70,7 +70,7 @@ const MODE_ENV = 'AILIN_PEER_REVIEW_MODE';
  * Precedence:
  *   1. `AILIN_PEER_REVIEW_MODE=on|off|auto` (preferred, new).
  *   2. Legacy `DISABLE_FACILITATION_PROMPT=true` → mapped to `off`.
- *   3. Default: `on` (preserves Lote 1 runtime behavior).
+ *   3. Default: `on` (preserves phase 1 runtime behavior).
  */
 export function resolvePeerReviewMode(env: NodeJS.ProcessEnv = process.env): PeerReviewMode {
   const raw = env[MODE_ENV]?.toLowerCase();

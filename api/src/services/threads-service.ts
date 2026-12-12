@@ -26,6 +26,7 @@ import {
   toPrismaNullableJsonValue,
 } from '@/services/assistants-service-helpers';
 import { threadRunQueueService } from '@/services/thread-run-queue-service';
+import { releasePaidHandOff } from '@/services/paid-route-admission';
 import type {
   CreateThreadRequest,
   ModifyThreadRequest,
@@ -555,6 +556,7 @@ export class ThreadsService {
       response_format,
       userContext,
       requestId,
+      billing,
     } = options;
 
     const runId = `run_${nanoid(24)}`;
@@ -643,6 +645,7 @@ export class ThreadsService {
             maxCompletionTokens: max_completion_tokens || undefined,
             priority,
             queuedAt: Date.now(),
+            billing,
           });
 
           log.info({ requestId, threadId, runId }, 'Run enqueued for async processing');
@@ -651,12 +654,15 @@ export class ThreadsService {
             { requestId, threadId, runId, error: getErrorMessage(enqueueError) },
             'Failed to enqueue run - will remain in queued status'
           );
+          // No job will ever run, so nothing will settle the hold the route reserved.
+          if (billing) await releasePaidHandOff(billing, 'enqueue_failed');
         }
       } else {
         log.warn(
           { requestId, threadId, runId },
           'Queue not available - run will remain in queued status until manually processed'
         );
+        if (billing) await releasePaidHandOff(billing, 'queue_unavailable');
       }
 
       return {
@@ -1066,7 +1072,7 @@ export class ThreadsService {
    * REAL IMPLEMENTATION - Adds tool output messages and continues run execution
    */
   async submitToolOutputs(options: SubmitToolOutputsRequest): Promise<ThreadRun> {
-    const { threadId, runId, tool_outputs, userContext, requestId } = options;
+    const { threadId, runId, tool_outputs, userContext, requestId, billing } = options;
 
     log.info(
       { requestId, threadId, runId, toolOutputCount: tool_outputs.length },
@@ -1193,21 +1199,27 @@ export class ThreadsService {
           const tools = run.tools as ThreadRun['tools'];
           const priority = 1000;
 
-          await threadRunQueueService.enqueue({
-            runId,
-            threadId,
-            assistantId: run.assistantId,
-            organizationId: userContext.organizationId,
-            userId: userContext.userId,
-            model: run.model || undefined,
-            instructions: run.instructions || undefined,
-            tools: tools || undefined,
-            temperature: run.temperature ?? undefined,
-            topP: run.topP ?? undefined,
-            maxCompletionTokens: run.maxCompletionTokens ?? undefined,
-            priority,
-            queuedAt: Date.now(),
-          });
+          // A continuation: it needs its own job id (see enqueue), or BullMQ drops it as
+          // a duplicate of the job that asked for the tool outputs.
+          await threadRunQueueService.enqueue(
+            {
+              runId,
+              threadId,
+              assistantId: run.assistantId,
+              organizationId: userContext.organizationId,
+              userId: userContext.userId,
+              model: run.model || undefined,
+              instructions: run.instructions || undefined,
+              tools: tools || undefined,
+              temperature: run.temperature ?? undefined,
+              topP: run.topP ?? undefined,
+              maxCompletionTokens: run.maxCompletionTokens ?? undefined,
+              priority,
+              queuedAt: Date.now(),
+              billing,
+            },
+            { resumeKey: billing?.holdId ?? requestId }
+          );
 
           log.info({ requestId, threadId, runId }, 'Run re-enqueued for continued processing');
         } catch (enqueueError) {
@@ -1215,12 +1227,14 @@ export class ThreadsService {
             { requestId, threadId, runId, error: getErrorMessage(enqueueError) },
             'Failed to re-enqueue run - will remain in queued status'
           );
+          if (billing) await releasePaidHandOff(billing, 'enqueue_failed');
         }
       } else {
         log.warn(
           { requestId, threadId, runId },
           'Queue not available - run will remain in queued status until manually processed'
         );
+        if (billing) await releasePaidHandOff(billing, 'queue_unavailable');
       }
 
       return {

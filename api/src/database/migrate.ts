@@ -16,7 +16,7 @@ async function main(): Promise<void> {
   logger.info(
     {
       schema: prismaSchemaPath,
-      databaseUrl: process.env.DATABASE_URL,
+      databaseUrl: process.env.DATABASE_URL?.replace(/\/\/[^@/]*@/, '//<redacted>@'),
     },
     'Applying Prisma migrations to database'
   );

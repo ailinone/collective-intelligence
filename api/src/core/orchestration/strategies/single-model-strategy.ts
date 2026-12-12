@@ -14,6 +14,7 @@
  */
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
+import { alternativeProviderEntries, restrictionsFromContext } from '../request-restrictions';
 import type {
   ChatRequest,
   OrchestrationContext,
@@ -30,6 +31,12 @@ import { getUserSpecifiedModelFlag, getTaskType } from '@/types/chat-request-ext
 import { estimateContextSize as estimateContextSizeShared } from '../context-size-estimator';
 import { ContextWindowExceededError } from '@/utils/custom-errors';
 import { extractHttpStatusFromMessage } from '@/core/operability/provider-failure-classification';
+import {
+  StrictModelError,
+  isStrictModelRequest,
+  modelMatchesPin,
+  pinnedModelOf,
+} from '../strict-model';
 
 /**
  * Single Model Strategy
@@ -96,9 +103,12 @@ export class SingleModelStrategy extends BaseStrategy {
 
     const userSpecifiedModel =
       getUserSpecifiedModelFlag(request) && Boolean(request.model) && request.model !== 'auto';
+    // strict_model: the pin is the only candidate. No second selection, which would
+    // fall through to dynamic selection once the pin is excluded.
+    const strictModel = isStrictModelRequest(request);
     // Even user-specified models get retries — if the selected provider fails (402/403),
     // findModel will try other providers for the same model ID dynamically.
-    const maxAttempts = userSpecifiedModel ? 3 : 5;
+    const maxAttempts = strictModel ? 1 : userSpecifiedModel ? 3 : 5;
     const excludedModelIds = new Set<string>();
     const attempts: ModelExecution[] = [];
     let execution: ModelExecution | null = null;
@@ -140,12 +150,36 @@ export class SingleModelStrategy extends BaseStrategy {
         summary: `Single model execution: ${selectedModel.model.name || selectedModel.model.id}.${qualityTarget >= 0.9 ? ' Self-critique enabled.' : ''}${hasTools ? ' Tool execution enabled.' : ''}`,
       });
       const reasoningEnabled = this.isReasoningEnabled(request);
+      // F3: single-voter authorization for `media_plan` requires BOTH halves
+      // of the predicate — the server-constructed flag in the context AND the
+      // provenance marker the engine attached to the request. A client-crafted
+      // marker alone (raw request body) fails here because the engine sets
+      // `__mediaPlannerToolAccess` itself.
+      const singleVoterAuthorizedTools =
+        context.__mediaPlannerToolAccess === true &&
+        requestWithSelectedModel.__serverOfferedToolNames?.includes('media_plan') === true
+          ? new Set<string>(['media_plan'])
+          : undefined;
+      // F3: thread the request's observer feed (runtime-attached by the
+      // engine, not part of the formal type) into the tool loop so the
+      // media_plan handler narrates into the enclosing stream.
+      const observerFeed = (context as { observerFeed?: import('../observer/observer-types').ObserverFeed })
+        .observerFeed;
       const currentExecution = hasTools
         ? await this.executeModelWithTools(
             selectedModel.adapter,
             selectedModel.model,
             requestWithSelectedModel,
-            'primary'
+            'primary',
+            undefined,
+            undefined,
+            undefined,
+            singleVoterAuthorizedTools === undefined && observerFeed === undefined
+              ? undefined
+              : {
+                  ...(singleVoterAuthorizedTools ? { singleVoterAuthorizedTools } : {}),
+                  ...(observerFeed ? { observerFeed } : {}),
+                }
           )
         : qualityTarget >= 0.9
           ? await this.selfCritiqueLoop(
@@ -198,8 +232,14 @@ export class SingleModelStrategy extends BaseStrategy {
         const { modelCatalogService } = await import('@/services/model-catalog-service');
         const allEntries = await modelCatalogService.getAllEntriesForModel(selectedModel.model.id);
         const failedProvider = selectedModel.adapter.getName().toLowerCase();
-        for (const entry of allEntries) {
-          if (entry.provider.toLowerCase() === failedProvider) continue;
+        // R0-23: the same model on another provider is still bound by the
+        // request's excluded providers and price ceilings.
+        const retryEntries = alternativeProviderEntries(
+          allEntries,
+          failedProvider,
+          restrictionsFromContext(context)
+        );
+        for (const entry of retryEntries) {
           const altAdapter = await this.getAdapterForModel(entry, context);
           if (!altAdapter) continue;
           this.log.info(
@@ -254,6 +294,9 @@ export class SingleModelStrategy extends BaseStrategy {
       if (classifyProviderError(new Error(lastError)).errorClass === 'context_exceeded') {
         throw new ContextWindowExceededError(`Model execution failed: ${lastError}`);
       }
+      if (strictModel) {
+        throw new StrictModelError('unavailable', pinnedModelOf(request) ?? String(request.model));
+      }
       throw new Error(`Model execution failed: ${lastError}`);
     }
 
@@ -274,6 +317,18 @@ export class SingleModelStrategy extends BaseStrategy {
         modelCount: attempts.length,
         selectedModel: execution.modelName,
         selectedProvider: selectedProviderName || 'unknown',
+        // A10c item 6 (as-served): the model that actually served the primary
+        // role — after the candidate/balance-retry loop resolved — distinct
+        // from modelsUsed (the full attempt chain). Consumed by the engine's
+        // learning tail (recordOutcome observed_metrics.models_served) and
+        // stamped onto the wire as ailin_metadata.models_served.
+        models_served: [
+          {
+            role: 'primary' as const,
+            modelId: execution.modelId,
+            modelName: execution.modelName,
+          },
+        ],
         ...(execution.reasoning
           ? {
               reasoning_traces: [
@@ -337,7 +392,7 @@ export class SingleModelStrategy extends BaseStrategy {
   ): AsyncGenerator<import('@/types').ChatResponse, void, unknown> {
     const userSpecifiedModel =
       getUserSpecifiedModelFlag(request) && Boolean(request.model) && request.model !== 'auto';
-    const maxAttempts = userSpecifiedModel ? 3 : 5;
+    const maxAttempts = isStrictModelRequest(request) ? 1 : userSpecifiedModel ? 3 : 5;
     const excludedModelIds = new Set<string>();
     const candidates: Array<{ adapter: ProviderAdapter; model: Model }> = [];
 
@@ -349,6 +404,9 @@ export class SingleModelStrategy extends BaseStrategy {
     }
 
     if (candidates.length === 0) {
+      if (isStrictModelRequest(request)) {
+        throw new StrictModelError('unavailable', pinnedModelOf(request) ?? String(request.model));
+      }
       throw new Error('Model execution failed: No suitable model available');
     }
 
@@ -405,10 +463,12 @@ export class SingleModelStrategy extends BaseStrategy {
     // instead of re-running DynamicModelSelector — but never on a retry
     // (excludedModelIds non-empty means a prior candidate just failed, so the
     // precomputed pick is either the one that failed or stale either way).
+    const strictPin = isStrictModelRequest(request) ? pinnedModelOf(request) : null;
     if (
       context.precomputedModelSelection &&
       excludedModelIds.size === 0 &&
-      !excludedModelIds.has(context.precomputedModelSelection.model.id)
+      !excludedModelIds.has(context.precomputedModelSelection.model.id) &&
+      (strictPin === null || modelMatchesPin(strictPin, context.precomputedModelSelection.model))
     ) {
       this.log.info(
         {
@@ -495,6 +555,7 @@ export class SingleModelStrategy extends BaseStrategy {
           );
           return { model: requestedModel, adapter };
         } else {
+          if (strictPin !== null) throw new StrictModelError('unavailable', strictPin);
           this.log.warn(
             {
               model: request.model,
@@ -504,6 +565,7 @@ export class SingleModelStrategy extends BaseStrategy {
           );
         }
       } else {
+        if (strictPin !== null) throw new StrictModelError('not_found', strictPin);
         this.log.warn(
           {
             model: request.model,
@@ -514,6 +576,9 @@ export class SingleModelStrategy extends BaseStrategy {
         );
       }
     }
+    // strict_model never reaches dynamic selection: the pin was excluded (it just
+    // failed) or filtered out, and "another model" is exactly what is refused.
+    if (strictPin !== null) throw new StrictModelError('unavailable', strictPin);
 
     // ✅ DELEGATION: Use DynamicModelSelector for intelligent model selection
     // This ensures ALL 500+ registered models are considered based on real performance data

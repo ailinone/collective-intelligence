@@ -165,7 +165,19 @@ describe('generate_media tool handler', () => {
     // defaults false, and this test suite never sets it — critics must stay
     // empty and buildMediaCritics must never be called.
     expect(buildMediaCriticsMock).not.toHaveBeenCalled();
-    expect((mockConstructorCalls[0] as { critics: unknown[] }).critics).toEqual([]);
+    const deps = mockConstructorCalls[0] as {
+      critics: unknown[];
+      qualityJudgingUnavailableReason: unknown;
+    };
+    expect(deps.critics).toEqual([]);
+    // With judging off, `qualityJudgingUnavailableReason` is still set so the
+    // missing quality check is visible downstream. The handler inlines the
+    // text (the module mock above hides the constant), so compare it with the
+    // real constant to catch drift.
+    const { QUALITY_JUDGING_DISABLED_REASON } = await vi.importActual<
+      typeof import('@/core/orchestration/strategies/media-critics-factory')
+    >('@/core/orchestration/strategies/media-critics-factory');
+    expect(deps.qualityJudgingUnavailableReason).toBe(QUALITY_JUDGING_DISABLED_REASON);
   });
 
   it('routes video generation through MediaConsensusStrategy.execute() with capability:"video_generation"', async () => {
@@ -199,6 +211,89 @@ describe('generate_media tool handler', () => {
     expect(result.success).toBe(true);
     expect(result.artifact?.type).toBe('video');
     expect(result.artifact?.url).toBe('https://example.com/best-video.mp4');
+  });
+
+  describe('ToolResult.cost', () => {
+    const consensusResult = (costs: {
+      totalGenerationCostUsd?: number;
+      reportedGenerationCostUsd?: number;
+      totalJudgeCostUsd?: number;
+    }) => ({
+      bestCandidateIndex: 0,
+      bestArtifact: {
+        modality: 'image',
+        stage_name: 'generate_media_tool',
+        stage_index: 0,
+        url: 'https://example.com/best-image.png',
+        provider: 'test-provider',
+        model: 'test-model',
+      },
+      candidates: [{}, {}],
+      totalJudgeCostUsd: costs.totalJudgeCostUsd ?? 0,
+      ...(costs.totalGenerationCostUsd !== undefined
+        ? { totalGenerationCostUsd: costs.totalGenerationCostUsd }
+        : {}),
+      ...(costs.reportedGenerationCostUsd !== undefined
+        ? { reportedGenerationCostUsd: costs.reportedGenerationCostUsd }
+        : {}),
+      totalDurationMs: 5,
+      degraded: false,
+    });
+
+    const run = async (callId: string) =>
+      toolRegistry.execute('generate_media', { type: 'image', prompt: 'a red bicycle' }, callId, {
+        workingDirectory: process.cwd(),
+        log: makeLog(),
+      });
+
+    it('omits cost entirely when neither reported generation cost nor judge cost is known', async () => {
+      await ensureToolsRegistered();
+      mockExecute.mockResolvedValueOnce(consensusResult({}));
+
+      const result = await run('call_cost_none');
+
+      expect(result.success).toBe(true);
+      expect(result).not.toHaveProperty('cost');
+    });
+
+    it('does not count an imputed generation cost: the unfiltered total is ignored', async () => {
+      await ensureToolsRegistered();
+      // `totalGenerationCostUsd` may hold figures imputed from a pricing table or a
+      // token estimate. None of it is provider-reported, so the tool reports no cost.
+      mockExecute.mockResolvedValueOnce(
+        consensusResult({ totalGenerationCostUsd: 0.5, reportedGenerationCostUsd: 0 })
+      );
+
+      const result = await run('call_cost_estimated');
+
+      expect(result.success).toBe(true);
+      expect(result).not.toHaveProperty('cost');
+    });
+
+    it('reports reported generation cost plus judge cost, leaving the estimated share out', async () => {
+      await ensureToolsRegistered();
+      mockExecute.mockResolvedValueOnce(
+        consensusResult({
+          totalGenerationCostUsd: 0.54,
+          reportedGenerationCostUsd: 0.04,
+          totalJudgeCostUsd: 0.01,
+        })
+      );
+
+      const result = await run('call_cost_reported');
+
+      expect(result.success).toBe(true);
+      expect(result.cost).toBeCloseTo(0.05, 6);
+    });
+
+    it('reports judge cost alone when no generation cost is reported', async () => {
+      await ensureToolsRegistered();
+      mockExecute.mockResolvedValueOnce(consensusResult({ totalJudgeCostUsd: 0.01 }));
+
+      const result = await run('call_cost_judge_only');
+
+      expect(result.cost).toBeCloseTo(0.01, 6);
+    });
   });
 
   it('fails cleanly without calling MediaConsensusStrategy when "type" is missing/invalid', async () => {

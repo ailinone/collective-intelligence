@@ -19,6 +19,9 @@
  *     idempotency key — never a free-form string), future expiresAtMs
  *   - 200 shape {organizationId, grantId, balanceUsd, applied}
  *   - 503 (never 200) when the wallet layer throws
+ *   - optional `source`: 'campaign' (default, the campaign engine sends none)
+ *     or 'subscription' (billing's monthly included credits, grantId in the
+ *     `subscription:` namespace); anything else is rejected
  *
  * Hermetic: prepaid-wallet-gate is stubbed; no DB/network.
  */
@@ -128,7 +131,13 @@ describe('POST /v1/internal/wallet/grant', () => {
 
     const res = await postGrant(app, validPayload);
     expect(res.statusCode).toBe(200);
-    expect(grantMock).toHaveBeenCalledWith(ORG, validPayload.grantId, 5, validPayload.expiresAtMs);
+    expect(grantMock).toHaveBeenCalledWith(
+      ORG,
+      validPayload.grantId,
+      5,
+      validPayload.expiresAtMs,
+      'campaign'
+    );
 
     const body = res.json();
     expect(body).toEqual({
@@ -145,6 +154,92 @@ describe('POST /v1/internal/wallet/grant', () => {
 
     const res = await postGrant(app, validPayload);
     expect(res.statusCode).toBe(503);
+  });
+});
+
+describe('POST /v1/internal/wallet/grant — source', () => {
+  const subscriptionPayload = {
+    organizationId: ORG,
+    amountUsd: 12.34,
+    grantId: 'subscription:sub_1QabcDEF:1760000000',
+    expiresAtMs: Date.now() + 30 * 86_400_000,
+    source: 'subscription',
+  };
+
+  it("an explicit source 'campaign' behaves exactly like no source", async () => {
+    const app = await buildApp();
+    grantMock.mockResolvedValueOnce({ balanceUsd: 5, applied: true });
+    const payload = {
+      organizationId: ORG,
+      amountUsd: 5,
+      grantId: 'campaign:22222222-2222-4222-8222-222222222222',
+      expiresAtMs: Date.now() + 86_400_000,
+      source: 'campaign',
+    };
+
+    const res = await postGrant(app, payload);
+    expect(res.statusCode).toBe(200);
+    expect(grantMock).toHaveBeenCalledWith(ORG, payload.grantId, 5, payload.expiresAtMs, 'campaign');
+  });
+
+  it('applies a subscription grant and tags it as such', async () => {
+    const app = await buildApp();
+    grantMock.mockResolvedValueOnce({ balanceUsd: 12.34, applied: true });
+
+    const res = await postGrant(app, subscriptionPayload);
+    expect(res.statusCode).toBe(200);
+    expect(grantMock).toHaveBeenCalledWith(
+      ORG,
+      subscriptionPayload.grantId,
+      12.34,
+      subscriptionPayload.expiresAtMs,
+      'subscription'
+    );
+    expect(res.json()).toEqual({
+      organizationId: ORG,
+      grantId: subscriptionPayload.grantId,
+      balanceUsd: 12.34,
+      applied: true,
+    });
+  });
+
+  it('reports a replayed subscription grant as 200 applied:false', async () => {
+    const app = await buildApp();
+    grantMock.mockResolvedValueOnce({ balanceUsd: 12.34, applied: false });
+
+    const res = await postGrant(app, subscriptionPayload);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().applied).toBe(false);
+  });
+
+  it('keeps the shared-secret guard for subscription grants', async () => {
+    const app = await buildApp();
+    expect((await postGrant(app, subscriptionPayload, null)).statusCode).toBe(401);
+    expect((await postGrant(app, subscriptionPayload, 'wrong-secret')).statusCode).toBe(401);
+    expect(grantMock).not.toHaveBeenCalled();
+  });
+
+  it.each([['promo'], ['Subscription'], [''], [123], [null], [['subscription']]])(
+    'rejects an unknown source (%j) with 400',
+    async (source) => {
+      const app = await buildApp();
+      const res = await postGrant(app, { ...subscriptionPayload, source });
+      expect(res.statusCode).toBe(400);
+      expect(grantMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it("rejects a subscription grant whose id is outside the 'subscription:' namespace", async () => {
+    const app = await buildApp();
+    const res = await postGrant(app, { ...subscriptionPayload, grantId: 'campaign:abc' });
+    expect(res.statusCode).toBe(400);
+    expect(grantMock).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 (never 200) when a subscription grant fails in the wallet layer', async () => {
+    const app = await buildApp();
+    grantMock.mockRejectedValueOnce(new Error('db down'));
+    expect((await postGrant(app, subscriptionPayload)).statusCode).toBe(503);
   });
 });
 

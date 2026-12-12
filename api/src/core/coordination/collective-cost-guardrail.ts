@@ -98,7 +98,7 @@ export interface RoundCostEstimate {
  * intentionally ignored here because the coordination strategy does not
  * inject tools into its agent prompts.
  */
-function estimateRequestInputTokens(request: ChatRequest): number {
+export function estimateRequestInputTokens(request: Pick<ChatRequest, 'messages'>): number {
   let totalChars = 0;
   for (const message of request.messages) {
     if (typeof message.content === 'string') {

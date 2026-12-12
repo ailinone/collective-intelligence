@@ -10,6 +10,11 @@
 """
 Data ingestion CLI: downloads/loads data from various sources, normalizes to a standard
 schema, validates, and outputs standardized JSONL with a dataset manifest.
+
+Provenance is mandatory (MS2-F11, MS1-F18): every ingestion declares the data's license (the
+manifest no longer says `unknown`), a download must be https from an allowed host and must match
+the SHA-256 the source's manifest promises (a mismatch deletes the file and fails the run), and the
+manifest records the SHA-256 of the file it wrote.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -146,6 +151,58 @@ def _is_serializable(v: Any) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Provenance
+# ---------------------------------------------------------------------------
+
+UNSET_LICENSES = frozenset({"", "unknown", "none", "n/a", "tbd"})
+
+
+def require_license(value: str | None) -> str:
+    """The license a manifest may record; `unknown` and blanks are not licenses."""
+    cleaned = (value or "").strip()
+    if cleaned.lower() in UNSET_LICENSES:
+        raise ValueError(
+            "a license is required (an SPDX id such as apache-2.0, or customer-consent-opt-in); "
+            f"got {value!r}"
+        )
+    return cleaned
+
+
+def validate_download_url(url: str, allowed_hosts: Iterable[str]) -> str:
+    """Accept only https URLs whose host is on the allowlist (no http, no file://)."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https":
+        raise ValueError(f"only https downloads are allowed, got scheme {parsed.scheme!r}")
+    hosts = {h.strip().lower() for h in allowed_hosts if h.strip()}
+    if not hosts:
+        raise ValueError("a download needs at least one --allowed-host")
+    host = (parsed.hostname or "").lower()
+    if host not in hosts:
+        raise ValueError(f"host {host!r} is not in the allowlist {sorted(hosts)}")
+    return url
+
+
+def sha256_file(path: Path) -> str:
+    """SHA-256 of the bytes of a file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_download(path: Path, expected_sha256: str) -> None:
+    """Fail, and delete the file, when its SHA-256 is not the one the source promised."""
+    actual = sha256_file(path)
+    if actual != expected_sha256.strip().lower():
+        path.unlink(missing_ok=True)
+        raise ValueError(
+            f"SHA-256 mismatch for {path.name}: expected {expected_sha256}, got {actual}; "
+            "the download was deleted"
+        )
+
+
+# ---------------------------------------------------------------------------
 # Manifest writer
 # ---------------------------------------------------------------------------
 
@@ -156,12 +213,13 @@ def _write_manifest(
     fmt: str,
     row_count: int,
     sha256: str,
+    license_id: str,
 ) -> Path:
     manifest = {
         "name": output_path.stem,
         "version": "1.0.0",
         "source_url": source,
-        "license": "unknown",
+        "license": require_license(license_id),
         "format": "jsonl",
         "splits": [
             {
@@ -173,6 +231,8 @@ def _write_manifest(
         ],
         "row_count": row_count,
         "created_at": datetime.utcnow().isoformat(),
+        "collection_date": datetime.utcnow().isoformat(),
+        "sha256": sha256,
         "tags": [fmt],
         "pii_status": "not_scanned",
         "contamination_status": "not_checked",
@@ -209,6 +269,23 @@ def _write_manifest(
 @click.option("--max-rows", default=None, type=int, help="Maximum rows to ingest")
 @click.option("--source-name", default=None, help="Override source name in records")
 @click.option(
+    "--license",
+    "license_id",
+    required=True,
+    help="License of the data (SPDX id, or customer-consent-opt-in). `unknown` is refused.",
+)
+@click.option(
+    "--allowed-host",
+    "allowed_hosts",
+    multiple=True,
+    help="Host a https download may come from (repeat). Required for a URL source.",
+)
+@click.option(
+    "--source-sha256",
+    default=None,
+    help="SHA-256 of the file the source's manifest promises. Required for a URL source.",
+)
+@click.option(
     "--log-level",
     default="INFO",
     type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"]),
@@ -220,6 +297,9 @@ def cli(
     split: str,
     max_rows: int | None,
     source_name: str | None,
+    license_id: str,
+    allowed_hosts: tuple[str, ...],
+    source_sha256: str | None,
     log_level: str,
 ) -> None:
     """Ingest data from various sources into standardized JSONL format."""
@@ -227,6 +307,11 @@ def cli(
         level=getattr(logging, log_level),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+
+    try:
+        license_id = require_license(license_id)
+    except ValueError as exc:
+        raise click.UsageError(str(exc)) from exc
 
     output_path = Path(output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -245,8 +330,15 @@ def cli(
         if not source_path.exists():
             # Attempt download if it looks like a URL
             parsed = urlparse(source)
-            if parsed.scheme in ("http", "https"):
-                source_path = _download_file(source, output_path.parent)
+            if parsed.scheme in ("http", "https", "ftp", "file"):
+                if not source_sha256:
+                    raise click.UsageError("a URL source needs --source-sha256")
+                try:
+                    validate_download_url(source, allowed_hosts)
+                    source_path = _download_file(source, output_path.parent)
+                    verify_download(source_path, source_sha256)
+                except ValueError as exc:
+                    raise click.ClickException(str(exc)) from exc
             else:
                 logger.error("Source file not found: %s", source)
                 sys.exit(1)
@@ -257,7 +349,6 @@ def cli(
         records_iter = reader(source_path)
 
     # Process and write
-    sha = hashlib.sha256()
     total_read = 0
     total_written = 0
     total_skipped = 0
@@ -282,11 +373,12 @@ def cli(
 
             line = record.model_dump(mode="json")
             writer.write(line)
-            sha.update(json.dumps(line, sort_keys=True).encode("utf-8"))
             total_written += 1
 
     elapsed = time.time() - start_time
-    file_sha256 = sha.hexdigest()
+    # The SHA-256 of the file itself, not of a re-serialization of its records: this is the value
+    # a later stage (the mix) checks the bytes against.
+    file_sha256 = sha256_file(output_path)
 
     # Write manifest
     manifest_path = _write_manifest(
@@ -295,6 +387,7 @@ def cli(
         fmt=fmt,
         row_count=total_written,
         sha256=file_sha256,
+        license_id=license_id,
     )
 
     logger.info(

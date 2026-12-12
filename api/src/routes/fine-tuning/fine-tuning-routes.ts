@@ -22,13 +22,15 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { logger } from '@/utils/logger';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { requireTenantContext } from '@/api/middleware/tenant-isolation-middleware';
 import { FineTuningService } from '@/services/fine-tuning-service';
+import { paidRouteGuard } from '@/services/paid-route-admission';
+import { readMaxCostUsd } from '@/services/paid-route-estimates';
 import type { RequestUserContext } from '@/types';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import type {
@@ -105,8 +107,42 @@ const FineTuningJobCreateSchema = z.object({
 // Register Routes
 // ============================================
 
+/** Flat USD charge per created job; 0 (unset / invalid) keeps job creation disabled. */
+export function fineTuningJobFlatChargeUsd(): number {
+  const parsed = Number(process.env.FINE_TUNING_JOB_FLAT_CHARGE_USD);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 export async function registerFineTuningRoutes(server: FastifyInstance): Promise<void> {
   const fineTuningService = new FineTuningService();
+  // A fine-tuning job is billed by the provider on trained tokens that nobody
+  // can know when the job is created, so the platform has no safe per-job price
+  // of its own. Creation therefore FAILS CLOSED until the operator sets a flat
+  // per-job charge (FINE_TUNING_JOB_FLAT_CHARGE_USD, a positive USD amount): the
+  // charge is held at admission, debited when the provider accepts the job, and
+  // released when it does not.
+  const paidCreateJob = paidRouteGuard({
+    endpoint: '/v1/fine_tuning/jobs',
+    family: 'fine-tuning',
+    estimate: (request) => ({
+      estimateUsd: fineTuningJobFlatChargeUsd(),
+      maxCostUsd: readMaxCostUsd(request.body),
+    }),
+  });
+  const requireFineTuningPricing = async (
+    _request: FastifyRequest,
+    reply: FastifyReply
+  ): Promise<FastifyReply | undefined> => {
+    if (fineTuningJobFlatChargeUsd() > 0) return undefined;
+    return reply.code(403).send({
+      error: {
+        code: 'fine_tuning_pricing_not_configured',
+        type: 'fine_tuning_error',
+        message:
+          'Fine-tuning job creation is disabled: no per-job charge is configured for this deployment.',
+      },
+    });
+  };
 
   // ==========================================
   // POST /v1/fine_tuning/jobs
@@ -122,6 +158,12 @@ export async function registerFineTuningRoutes(server: FastifyInstance): Promise
         type: 'object',
         required: ['training_file', 'model'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           training_file: {
             type: 'string',
             description: 'ID of uploaded training file (JSONL format)',
@@ -294,7 +336,10 @@ export async function registerFineTuningRoutes(server: FastifyInstance): Promise
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
       requireTenantContext(),
+      requireFineTuningPricing,
+      paidCreateJob.preHandler,
     ],
+    onResponse: paidCreateJob.onResponse,
     handler: async (
       request: FastifyRequest<{
         Body: Omit<CreateFineTuningJobRequest, 'userContext' | 'requestId'>;

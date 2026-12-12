@@ -37,10 +37,8 @@ if (__dnsOverride) {
   if (servers.length > 0) {
     try {
       dns.setServers(servers);
-      // eslint-disable-next-line no-console
       console.log('[dns] override applied:', dns.getServers());
     } catch (err) {
-      // eslint-disable-next-line no-console
       console.warn('[dns] override failed:', err);
     }
   }
@@ -52,6 +50,7 @@ if (__dnsOverride) {
 dns.setDefaultResultOrder?.('ipv4first');
 
 import { config, validateConfig } from '@/config';
+import { checkEnvironmentAtBoot } from '@/config/env-registry';
 import { logger } from '@/utils/logger';
 import {
   connectDatabase,
@@ -60,6 +59,7 @@ import {
 } from '@/database/client';
 import { markSecretAuditPersistenceReady } from '@/services/secret-audit-service';
 import { createServer, startServer, shutdownServer } from './server';
+import { beginShutdown, resolveShutdownTimings } from '@/core/resilience/shutdown-coordinator';
 import {
   disableCacheRuntime,
   initializeCacheRuntime,
@@ -183,6 +183,7 @@ async function bootstrap(): Promise<void> {
     logger.info('Validating configuration...');
     validateConfig();
     logger.info('✅ Configuration valid');
+    checkEnvironmentAtBoot(process.env, logger);
 
     // Validate security configuration
     logger.info('Validating security configuration...');
@@ -474,6 +475,32 @@ async function bootstrap(): Promise<void> {
         logger.warn(
           { err: serializeError(err) },
           '⚠️ Provider health sync bus failed to start — local registry only'
+        );
+      }
+    }
+
+    // Wire the API-key auth cache sync bus. Cross-instance eviction of the
+    // per-process apiKeyAuthCache via Redis pub/sub: a revoke/rotate/role
+    // change evicts the cached auth context on EVERY instance within ms,
+    // instead of after API_KEY_AUTH_CACHE_TTL_MS (default 30s). Same
+    // connection rules as the health sync bus above (subscribe-mode is
+    // exclusive; both clients must target the SAME Redis instance — the
+    // general config.redis one, not config.redisQueue). Failure is
+    // non-fatal — the TTL remains the hard bound, as before this bus.
+    if (config.cache.enabled && process.env.API_KEY_AUTH_CACHE_SYNC_ENABLED !== 'false') {
+      try {
+        const { getRedisClient, createRedisClient } = await import('@/cache/redis-client.js');
+        const { startApiKeyCacheSync } = await import(
+          '@/api/middleware/api-key-auth-middleware.js'
+        );
+        const publisher = getRedisClient();
+        const subscriber = createRedisClient('api-key-cache-sync-sub', config.redis);
+        await startApiKeyCacheSync({ publisher, subscriber });
+        logger.info('✅ API-key auth cache sync bus active (Redis pub/sub)');
+      } catch (err) {
+        logger.warn(
+          { err: serializeError(err) },
+          '⚠️ API-key auth cache sync bus failed to start — TTL-only eviction'
         );
       }
     }
@@ -888,6 +915,13 @@ async function bootstrap(): Promise<void> {
       logger.info('✅ Batch Worker initialized (async batch processing)');
     }
 
+    // Initialize Agent Run Workers (A03 — Agents API async runs, same gate).
+    if (queueRuntime.enabled && queueRuntime.configuration.runWorkersInApiProcess) {
+      const { setupAgentRunWorkers } = await import('./workers/agent-run-worker.js');
+      await setupAgentRunWorkers();
+      logger.info('✅ Agent Run Workers initialized (Agents API async processing)');
+    }
+
     logger.info('✅ Collective Intelligence services ready');
 
     // ==========================================
@@ -913,8 +947,7 @@ async function bootstrap(): Promise<void> {
     //
     // R6.2 (2026-05-10): gated by OUTBOX_POLLER_ENABLED env (default true).
     // Setting false disables the poller — domain events are still WRITTEN
-    // to the outbox table by their producers, but the poll-and-publish
-    // loop doesn't run. Use in dev/staging when the poller's transaction
+    // to the outbox table, but the poll-and-publish loop doesn't run. Use in dev/staging when the poller's transaction
     // pattern competes with auth queries for the Prisma pool. Should
     // remain enabled in production where the load profile justifies the
     // continuous polling.
@@ -948,6 +981,11 @@ async function bootstrap(): Promise<void> {
     logger.info(
       'Request context middleware registered (request/correlation tracing + error envelope)'
     );
+    // R0-32: the coordinator's own teacher call runs as a single model call and never opens a
+    // second coordinator call.
+    const { registerCoordinatorTeacherGuard } =
+      await import('./core/coordination/coordinator-teacher-guard.js');
+    await registerCoordinatorTeacherGuard(server);
 
     if (httpMetricsRegistered) {
       const { registerHttpMetrics } = await import('./utils/metrics.js');
@@ -955,7 +993,7 @@ async function bootstrap(): Promise<void> {
       logger.info('✅ HTTP metrics middleware registered');
     }
 
-    // Inbound admission control (Track 1 §2.1, CAPACITY-SCALING-PLAN-10K-USERS.md).
+    // Inbound admission control.
     // SHADOW MODE by default (ADMISSION_CONTROL_ENFORCE=false) — logs and
     // exposes metrics for resource pressure (@fastify/under-pressure) and
     // raw in-flight concurrency on expensive routes, never rejects a request
@@ -965,6 +1003,14 @@ async function bootstrap(): Promise<void> {
     // src/middleware/admission-control.ts for the full design rationale.
     const { registerAdmissionControl } = await import('./middleware/admission-control.js');
     await registerAdmissionControl(server);
+
+    // Boot invariant (R1-02): from here on, a route that spends provider money
+    // and declares no paid gate makes registration throw, so the server does
+    // not start. PAID_ROUTE_GATE_INVARIANT=warn|off is the rollback.
+    const { installPaidRouteGateInvariant } = await import(
+      './services/paid-route-gate-invariant.js'
+    );
+    installPaidRouteGateInvariant(server);
 
     // ==========================================
     // Middleware Integration (v5.0)
@@ -982,10 +1028,42 @@ async function bootstrap(): Promise<void> {
     // Supports: 100K+ organizations, millions of API keys, sub-50ms latency
     logger.info('Registering API key authentication middleware...');
     const { apiKeyAuthMiddleware } = await import('./api/middleware/api-key-auth-middleware.js');
-    server.addHook('preHandler', apiKeyAuthMiddleware);
+    // preValidation, NOT preHandler: Fastify runs JSON-schema validation
+    // BETWEEN preValidation and preHandler, so a preHandler-registered auth
+    // let routes with a body/query schema answer 400 (validation error) to
+    // UNauthenticated callers — leaking schema surface before any credential
+    // check and inconsistently with schema-less routes, which correctly
+    // returned 401 first. preValidation runs before validation, so auth now
+    // gates every protected route uniformly. The downstream preHandler
+    // rate limiters below still run AFTER auth (they read `request.apiKey`).
+    server.addHook('preValidation', apiKeyAuthMiddleware);
     logger.info(
       '✅ API key authentication middleware registered (enterprise-grade with real user lookup)'
     );
+
+    // Billable routes (inference and other provider-billed work) refuse a principal without an
+    // organization in ONE place, right after authentication and before any route-level hook
+    // (wallet holds included). See billable-route-organization-gate.ts.
+    const { billableRouteOrganizationGate } =
+      await import('./middleware/billable-route-organization-gate.js');
+    server.addHook('preValidation', billableRouteOrganizationGate);
+
+    // API-key scopes, deny-by-default for keys with explicit scopes (api-key-scope-gate.ts).
+    const { apiKeyScopeGate } = await import('./middleware/api-key-scope-gate.js');
+    server.addHook('preValidation', apiKeyScopeGate);
+
+    // Declarative route policy (route-policy-gate.ts): every route added below must be declared in
+    // route-policy-manifest.ts or the boot fails, and each request is judged against its declaration
+    // (dedicated keys, platform-admin routes) after the hooks above have authenticated it.
+    const { registerRoutePolicy } = await import('./middleware/route-policy-gate.js');
+    registerRoutePolicy(server);
+
+    // Connect the session-revocation store before traffic arrives, so the first requests do not
+    // wait for the connection (the store reconnects on its own afterwards).
+    if (process.env.TOKEN_REVOCATION_ENABLED !== 'false') {
+      const { getRevocationRedis } = await import('./services/session-revocation-store.js');
+      getRevocationRedis();
+    }
 
     // API Key Rate Limiting (P2 Security Fix - T7 Replay Attack) — per-key
     // sliding window, tiered by organization (see TIER_RATE_LIMITS in
@@ -1012,6 +1090,11 @@ async function bootstrap(): Promise<void> {
     });
     server.addHook('preHandler', tokenBucketMiddleware);
     logger.info('✅ Token bucket rate limiting enabled (after auth)');
+
+    // Unpriced cost-bearing routes count on the plan's daily allowance (onRoute: before registration).
+    const { registerCostRouteAllowance } = await import('./services/cost-route-allowance.js');
+    registerCostRouteAllowance(server);
+    logger.info('✅ Plan allowance enforced on cost-bearing routes (after route auth)');
 
     // Register API routes
     logger.info('Registering API routes...');
@@ -1050,7 +1133,7 @@ async function bootstrap(): Promise<void> {
     const { registerCapabilitySearchRoutes } =
       await import('@/routes/capabilities/capabilities-search-routes.js');
     const { registerEmbeddingsRoutes } = await import('@/routes/embeddings/embeddings-routes.js');
-    // LOTE AP: rerank (cross-encoder) + retrieval (two-stage over pgvector).
+    // Rerank (cross-encoder) + retrieval (two-stage over pgvector).
     const { registerRerankRoutes } = await import('@/routes/rerank/rerank-routes.js');
     const { registerAudioRoutes } = await import('@/routes/audio/audio-routes.js');
     const { registerVideosRoutes } = await import('@/routes/videos/videos-routes.js');
@@ -1060,6 +1143,10 @@ async function bootstrap(): Promise<void> {
       await import('@/routes/moderations/moderations-routes.js');
     const { registerFilesRoutes } = await import('@/routes/files/files-routes.js');
     const { registerBatchesRoutes } = await import('@/routes/batches/batches-routes.js');
+    const { registerDecisionsRoutes } = await import('@/routes/decisions/decisions-routes.js');
+    const { registerFeedbackRoutes } = await import('@/routes/feedback/feedback-routes.js');
+    const { registerAgentsRoutes } = await import('@/routes/agents/agents-routes.js');
+    const { registerLogsRoutes } = await import('@/routes/logs/logs-routes.js');
     const { registerFineTuningRoutes } = await import('@/routes/fine-tuning/fine-tuning-routes.js');
     const { registerAssistantsRoutes } = await import('@/routes/assistants/assistants-routes.js');
     const { registerVectorStoresRoutes } =
@@ -1125,6 +1212,12 @@ async function bootstrap(): Promise<void> {
     const { registerToolsRoutes } = toolsRoutesModule as {
       registerToolsRoutes: (server: FastifyInstance) => Promise<void>;
     };
+    const toolsCatalogRoutesModule = await import(
+      './routes/tools/tools-catalog-routes.js'
+    );
+    const { registerToolsCatalogRoutes } = toolsCatalogRoutesModule as {
+      registerToolsCatalogRoutes: (server: FastifyInstance) => Promise<void>;
+    };
     const { registerProviderHealthRoutes } =
       await import('./routes/health/provider-health-routes.js');
 
@@ -1175,6 +1268,10 @@ async function bootstrap(): Promise<void> {
     await registerModerationsRoutes(server); // Moderations API (content safety)
     await registerFilesRoutes(server); // Files API (GCS storage)
     await registerBatchesRoutes(server); // Batch API (async processing)
+    await registerDecisionsRoutes(server); // A02: Decisions registry + routing-decisions projection
+    await registerFeedbackRoutes(server); // R2-08: explicit feedback on an answer (learning signal)
+    await registerAgentsRoutes(server); // A03: Agents CRUD + async runs (dark behind AGENTS_API_ENABLED)
+    await registerLogsRoutes(server); // A09: request logs + per-request trace (read-only)
     await registerFineTuningRoutes(server); // Fine-tuning API (7 endpoints)
     await registerAssistantsRoutes(server); // Assistants API (9 endpoints: 5 CRUD + 4 Files)
     await registerVectorStoresRoutes(server); // Vector Stores API (9 endpoints incl. search)
@@ -1217,6 +1314,14 @@ async function bootstrap(): Promise<void> {
     // Enterprise governance control plane (budget cap, access policy, audit query)
     const { registerOrgGovernanceRoutes } = await import('./routes/admin/org-governance-routes.js');
     await registerOrgGovernanceRoutes(server);
+    // F6 (2026-10-20): media-planner canary per-org write/read surface (rollout lever)
+    const { registerOrganizationMediaPlannerRoutes } = await import(
+      './routes/admin/organization-media-planner-routes.js'
+    );
+    await registerOrganizationMediaPlannerRoutes(server);
+    // R0-33 training-data consent (default: not allowed); R4-08 BYOK provider credentials (org admin)
+    await (await import('./routes/admin/training-consent-routes.js')).registerTrainingConsentRoutes(server);
+    await (await import('./routes/admin/provider-credential-routes.js')).registerProviderCredentialRoutes(server);
     // Catalog attribute-drafts admin review (Tier 3 LLM-draft promotion)
     const { registerCatalogAttributeDraftsAdminRoutes } = await import(
       './routes/admin/catalog-attribute-drafts-admin-routes.js'
@@ -1264,6 +1369,9 @@ async function bootstrap(): Promise<void> {
     await server.register(registerStatusRoutes);
     await registerToolsRoutes(server);
     logger.info('✅ Tools API routes registered (50+ tool endpoints)');
+
+    await registerToolsCatalogRoutes(server);
+    logger.info('✅ Tools catalog route registered (/v1/tools/catalog)');
 
     await registerProviderHealthRoutes(server);
     logger.info('✅ Provider health check routes registered (/v1/health/providers)');
@@ -1442,6 +1550,26 @@ async function bootstrap(): Promise<void> {
       }
     }
 
+    // Wallet outbox replayer (#903) — drains wallet_failed_debit (failed
+    // debits + lost billing mirrors) with exactly-once semantics on both
+    // replay kinds. DEFAULT OFF: activation is an owner decision alongside
+    // BILLING_WALLET_CONSUMPTION_REPORT_ENABLED. When off, lost mirrors are
+    // still persisted by the write side — the daily reconciliation surfaces
+    // them, this job is what CLOSES them.
+    if (process.env.BILLING_WALLET_OUTBOX_REPLAYER_ENABLED === 'true') {
+      try {
+        const { startWalletOutboxReplayer } = await import(
+          './services/wallet-outbox-replayer.js'
+        );
+        startWalletOutboxReplayer();
+      } catch (err) {
+        logger.warn(
+          { err },
+          'Failed to start wallet outbox replayer — failed debits and lost mirrors stay queued until the next deploy'
+        );
+      }
+    }
+
     // Per-process provider balance refresh (funding gate + balance score in
     // the selector). It must start AFTER the provider catalog is loaded, or
     // its first sweep probes an incomplete adapter set; with
@@ -1508,11 +1636,14 @@ async function bootstrap(): Promise<void> {
         return;
       }
       shuttingDown = true;
+      // Readiness turns 503 and responses get `Connection: close` from here on.
+      beginShutdown();
       logger.info({ signal }, 'Received shutdown signal');
 
-      const shutdownTimeoutRaw = Number.parseInt(process.env.SHUTDOWN_TIMEOUT_MS || '', 10);
-      const shutdownTimeoutMs =
-        Number.isFinite(shutdownTimeoutRaw) && shutdownTimeoutRaw > 0 ? shutdownTimeoutRaw : 30_000;
+      // SHUTDOWN_TIMEOUT_MS must stay below the orchestrator's stop_grace_period
+      // (docker-compose.production.yml); the drain gets the part of it that is
+      // not reserved for tearing down workers, Redis and the database.
+      const { timeoutMs: shutdownTimeoutMs, drainTimeoutMs } = resolveShutdownTimings();
 
       // Hard backstop: if the graceful sequence hangs, force-exit non-zero.
       const forceExitTimer = setTimeout(() => {
@@ -1537,9 +1668,9 @@ async function bootstrap(): Promise<void> {
       };
 
       // ── Step 1: stop accepting new traffic + drain in-flight requests ──────
-      // Reserve part of the overall budget for teardown (steps 2-4); the
+      // Part of the overall budget is reserved for teardown (steps 2-4); the
       // SHUTDOWN_TIMEOUT_MS guard above is the hard force-exit backstop.
-      const drainTimeoutMs = Math.max(1_000, Math.floor(shutdownTimeoutMs * 0.8));
+      logger.info({ shutdownTimeoutMs, drainTimeoutMs }, 'Draining in-flight requests');
       await runStep('http-server-close', () => shutdownServer(server, drainTimeoutMs));
 
       // ── Step 2: stop workers, pollers and scheduled jobs ───────────────────
@@ -1634,6 +1765,8 @@ async function bootstrap(): Promise<void> {
           await stopThreadRunWorkers();
           const { stopBatchWorker } = await import('./workers/batch-worker.js');
           await stopBatchWorker();
+          const { stopAgentRunWorkers } = await import('./workers/agent-run-worker.js');
+          await stopAgentRunWorkers();
           logger.info('✅ Queue workers stopped');
         }
       });

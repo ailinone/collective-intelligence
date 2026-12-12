@@ -59,7 +59,7 @@
  *
  *   - Whether a provider is reachable RIGHT NOW (covered by consolidation matrix).
  *   - Whether a provider's adapter exists (covered by registry tests).
- *   - Whether a provider's secret is mapped (covered by sublote-e1-runtime-wiring).
+ *   - Whether a provider's secret is mapped (covered by e1-runtime-wiring).
  *
  *   This test is purely about "is the inventory's origin honest in the public
  *   `/v1/models` response".

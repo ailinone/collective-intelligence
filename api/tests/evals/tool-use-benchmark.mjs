@@ -24,6 +24,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { fetchWith429Retry } from './lib/chat-client.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '../..');
@@ -44,9 +45,12 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-const API_BASE = process.env.EVAL_API_BASE_URL
-  ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
-  : 'https://api.ailin.one/v1/chat/completions';
+// No default API: these benchmarks send real, billed requests, so the target must be named (R1-22).
+if (!process.env.EVAL_API_BASE_URL) {
+  console.error('usage error: set EVAL_API_BASE_URL to the API to measure (there is no default).');
+  process.exit(2);
+}
+const API_BASE = `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`;
 const DELAY_MS = 2000;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -62,11 +66,11 @@ async function callAPI(messages, tools, extra = {}) {
     ...extra,
   };
   const start = Date.now();
-  const resp = await fetch(API_BASE, {
+  const resp = await fetchWith429Retry(API_BASE, {
     method: 'POST',
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }, { onRetry: (n, ms) => console.log(`  [rate-limit] 429, retry ${n} in ${ms}ms`) });
   const latencyMs = Date.now() - start;
   const json = await resp.json();
   return { latencyMs, status: resp.status, json };
@@ -710,6 +714,26 @@ mkdirSync(outDir, { recursive: true });
 const outPath = join(outDir, `tool-use-benchmark-${timestamp}.json`);
 writeFileSync(outPath, JSON.stringify({ timestamp, summary, cases: results }, null, 2));
 console.log(`\nFull results saved to: ${outPath}`);
+
+// ─── Infra-vacuity gate ──────────────────────────────────────────────────────
+// Live incident 2026-10-22/23: ci#827 activated plan-quota enforcement and the
+// eval org (free tier) has api_requests_daily=60, so the ~300-call audit run
+// burned the daily quota in its first benchmark and every later case got an
+// instant HTTP 429 — yet the run still reported "composite 5%" and the job
+// stayed green. A run where >20% of HTTP calls never reached a model measured
+// nothing: save the JSON (done above), then exit 4. The workflow verdict step
+// turns exit 4 into a red 📊 Full Eval Audit job; quality regressions below
+// stay exit 1 (non-blocking by design).
+if (isCiMode) {
+  const nonOk = results.filter((r) => r.status && r.status !== 200);
+  const infraRate = results.length ? nonOk.length / results.length : 0;
+  if (infraRate > 0.2) {
+    const byStatus = {};
+    for (const r of nonOk) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+    console.error(`\n⛔ INFRA-DEAD RUN: ${nonOk.length}/${results.length} cases (${(infraRate * 100).toFixed(0)}%) got HTTP non-200 (${Object.entries(byStatus).map(([s, n]) => `${s}×${n}`).join(', ')}) — e.g. plan-quota or rate-limit 429s. This run measured nothing; failing the audit (exit 4) instead of reporting a fake quality score.`);
+    process.exit(4);
+  }
+}
 
 // ─── CI gate ─────────────────────────────────────────────────────────────────
 if (isCiMode) {

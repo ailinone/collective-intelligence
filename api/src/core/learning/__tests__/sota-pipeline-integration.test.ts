@@ -358,7 +358,17 @@ describe('SOTA Pipeline Integration', () => {
     const rates = strategyBandit.getWinRates('code-generation', 'medium', ['single']);
     expect(rates['single']).toBeGreaterThan(0.6);
 
-    // Snapshot should succeed (10 >= minimum for reward rate)
+    // R2-09: a snapshot is per niche and needs BANDIT_MIN_EXECUTIONS (30)
+    // admitted rewards in the niche; 10 are not enough, 30 are.
+    expect(strategyBandit.takeSnapshot()).toBeNull();
+    for (let i = 0; i < 20; i++) {
+      strategyBandit.update({
+        taskType: 'code-generation',
+        complexity: 'medium',
+        strategy: 'single',
+        qualityScore: 0.8,
+      });
+    }
     const snapshot = strategyBandit.takeSnapshot();
     expect(snapshot).not.toBeNull();
   });

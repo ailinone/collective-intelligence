@@ -31,6 +31,11 @@ import { logger } from '@/utils/logger';
 import { getErrorMessage } from '@/utils/type-guards';
 import { safeResponseContent } from '@/core/orchestration/base-strategy';
 import { normalizeJudgeOutput } from '@/core/quality/judge-schema';
+import { learningJudgeCandidates, learningJudgePrompt } from '@/core/quality/judge-integrity/learning-judge-prompt';
+import {
+  applyRequestRestrictions,
+  restrictionsFromContext,
+} from '@/core/orchestration/request-restrictions';
 
 const log = logger.child({ component: 'quality-scorer' });
 
@@ -278,7 +283,17 @@ export class QualityScorer {
   ): Promise<LLMJudgeEvaluation> {
     const { getProviderRegistry } = await import('@/providers/provider-registry.js');
     const registry = getProviderRegistry();
-    const allModels = await registry.getAllModels();
+    // R0-23: the judge reads the prompt and the answer, so it is bound by the
+    // request's excluded providers and price ceilings like any other call. When
+    // they leave no model the judge does not run (the caller keeps the
+    // heuristic score); it never falls back to the unrestricted catalog.
+    const allModels = applyRequestRestrictions(
+      await registry.getAllModels(),
+      restrictionsFromContext(context)
+    );
+    if (allModels.length === 0) {
+      throw new Error('No judge model satisfies the request restrictions');
+    }
 
     // Judge routing (2026-06-19): the judge dynamically selects a FUNCTIONAL
     // provider — the same operability/health awareness the main execution path
@@ -459,47 +474,16 @@ export class QualityScorer {
       );
       throw new Error('No suitable judge model available');
     }
+    // R1-18: no judge of the family of an author of the response (fails closed, see JUDGE_INTEGRITY_MODE).
+    const independentCandidates = learningJudgeCandidates(candidates, { response });
 
     // Build the (candidate-independent) evaluation prompt once.
     const responseContent = this.getResponseContent(response);
-    const evaluationPrompt = this.buildLLMJudgePrompt(responseContent, context, originalRequest);
-    const judgeSystemPrompt = `You are an expert AI response evaluator. Your task is to objectively evaluate AI-generated responses.
-Score each dimension from 0.0 to 1.0 where:
-- 0.0-0.3: Poor quality
-- 0.3-0.5: Below average
-- 0.5-0.7: Average
-- 0.7-0.9: Good quality
-- 0.9-0.95: Excellent quality
-- 0.95-1.0: Flawless — reserve ONLY for a response with nothing left to improve
-
-Calibration: a very good, thorough response that could STILL be marginally
-improved (more depth, an edge case, tighter prose) is EXCELLENT (0.9-0.95), NOT
-flawless. Do not default to 1.0 for strong answers.
-
-CRITICAL — correctness gates the overall score, but distinguish WRONG from
-INCOMPLETE:
-- If the response produces an INCORRECT result, is factually wrong, or does not
-  address the task, the OVERALL score MUST be <= 0.1, regardless of how clean or
-  well-formatted it is. Do not award presentation credit for a wrong answer.
-- A response that is CORRECT for the core task but incomplete or basic (e.g.
-  omits edge cases, validation, or depth the rubric also asks for) is NOT wrong
-  — give proportional partial credit (commonly 0.4-0.7), never a failing score.
-
-COMPLETENESS & COVERAGE (2026-06-30 — rewards genuine synthesis, not verbosity):
-- Among CORRECT responses, reward those that cover MORE of what the task genuinely
-  needs: more correct sub-points addressed, relevant edge cases handled, valid
-  alternative approaches noted, and trade-offs/tensions reconciled — each addition
-  must be correct and on-task.
-- A correct answer that integrates multiple valid perspectives into ONE coherent,
-  well-supported whole is BETTER (score higher) than an equally-correct but
-  narrower or shallower answer. This is how a synthesized/collective answer earns
-  its score over a single strong model.
-- Do NOT reward padding, repetition, hedging, or irrelevant tangents — coverage
-  must be correct and relevant. Length alone is NEVER quality, and an incorrect
-  addition LOWERS the score (correctness still gates).
-
-Be objective and fair. Consider the context and requirements carefully.
-Respond ONLY with valid JSON, no other text.`;
+    const { system: judgeSystemPrompt, user: evaluationPrompt } = learningJudgePrompt({
+      responseContent,
+      taskType: context.taskType,
+      originalRequest,
+    });
 
     // Cascade: try operable providers in order; the FIRST to respond wins. Each
     // failed attempt is recorded to the operability hub (classifyError buckets it
@@ -522,7 +506,7 @@ Respond ONLY with valid JSON, no other text.`;
     // models that emit multi-dimension JSON + reasoning; a 10s cap truncated
     // those mid-object → unparseable JSON → judgeFailed. Still env-overridable.
     const JUDGE_ATTEMPT_TIMEOUT_MS = Number(process.env.JUDGE_ATTEMPT_TIMEOUT_MS) || 30000;
-    const attempts = candidates.slice(0, MAX_JUDGE_PROVIDER_ATTEMPTS);
+    const attempts = independentCandidates.slice(0, MAX_JUDGE_PROVIDER_ATTEMPTS);
     const hub = getProviderOperabilityHub();
     let lastErr: unknown;
     for (let i = 0; i < attempts.length; i++) {
@@ -630,54 +614,9 @@ Respond ONLY with valid JSON, no other text.`;
   }
 
   /**
-   * Build the prompt for LLM judge evaluation
-   */
-  private buildLLMJudgePrompt(
-    responseContent: string,
-    context: OrchestrationContext,
-    originalRequest?: ChatRequest
-  ): string {
-    let prompt = `Evaluate the following AI response for quality.\n\n`;
-
-    // Add original request context if available
-    if (originalRequest?.messages) {
-      const userMessages = originalRequest.messages
-        .filter((m) => m.role === 'user')
-        .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
-        .join('\n');
-
-      if (userMessages) {
-        prompt += `=== ORIGINAL USER REQUEST ===\n${userMessages.substring(0, 1000)}\n\n`;
-      }
-    }
-
-    prompt += `=== TASK TYPE ===\n${context.taskType}\n\n`;
-    prompt += `=== AI RESPONSE TO EVALUATE ===\n${responseContent.substring(0, 3000)}\n\n`;
-
-    prompt += `=== EVALUATION CRITERIA ===\n`;
-    prompt += `1. Correctness: Is the response accurate, syntactically correct, and logically sound?\n`;
-    prompt += `2. Completeness: Does it fully address the request with sufficient detail?\n`;
-    prompt += `3. Clarity: Is it well-structured, readable, and easy to understand?\n`;
-    prompt += `4. Relevance: Does it directly address the user's request without being off-topic?\n\n`;
-
-    prompt += `Respond with JSON in this exact format:\n`;
-    prompt += `{\n`;
-    prompt += `  "correctness": 0.0-1.0,\n`;
-    prompt += `  "completeness": 0.0-1.0,\n`;
-    prompt += `  "clarity": 0.0-1.0,\n`;
-    prompt += `  "relevance": 0.0-1.0,\n`;
-    prompt += `  "overall": 0.0-1.0,\n`;
-    prompt += `  "reasoning": ["reason 1", "reason 2", ...],\n`;
-    prompt += `  "confidence": 0.0-1.0\n`;
-    prompt += `}\n`;
-
-    return prompt;
-  }
-
-  /**
    * Parse LLM judge response into structured evaluation.
    *
-   * J-Final (Lote 4): the parser now routes through `normalizeJudgeOutput`
+   * J-Final (phase 4): the parser now routes through `normalizeJudgeOutput`
    * first so the quality pipeline gets canonical verdict metric signal and
    * shared vocabulary. The canonical `dimensions` record carries the
    * quality-scorer's four axes (correctness / completeness / clarity /

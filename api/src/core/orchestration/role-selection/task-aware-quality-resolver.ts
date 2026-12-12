@@ -67,6 +67,14 @@ const TASK_TYPE_CATEGORY_PRIORITY: Readonly<Record<TaskType, readonly QualityCat
   'factual-qa': ['chat_text', 'chat_search'],
   adversarial: ['chat_text'],
   'document-understanding': ['chat_document', 'chat_text'],
+  cybersecurity: ['code_webdev', 'chat_text'],
+  'agentic-tool-use': ['chat_text', 'code_webdev'],
+  translation: ['chat_text'],
+  math: ['chat_text'],
+  'realtime-voice': ['chat_text'],
+  'media-image': ['image_t2i', 'image_edit'],
+  'media-audio': ['chat_text'],
+  'media-video': ['video_t2v', 'video_i2v'],
 };
 
 /**

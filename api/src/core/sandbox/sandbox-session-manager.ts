@@ -53,8 +53,28 @@ export interface SandboxScopeKey {
   userId?: string;
 }
 
+export class SandboxTenantRequiredError extends Error {
+  readonly code = 'tenant_context_required';
+
+  constructor() {
+    super('A sandbox session needs the caller organization and user');
+    this.name = 'SandboxTenantRequiredError';
+  }
+}
+
+function present(value: string | undefined): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * Scope directory key. R1-31: there is no shared fallback directory any more; a caller without an
+ * organization and a user gets no session (two tenants can never meet in a `no-org` scope).
+ */
 export function scopeKeyOf(key: SandboxScopeKey): string {
-  return `${key.organizationId ?? 'no-org'}:${key.userId ?? 'no-user'}`;
+  if (!present(key.organizationId) || !present(key.userId)) {
+    throw new SandboxTenantRequiredError();
+  }
+  return `${key.organizationId}:${key.userId}`;
 }
 
 /** Evict sessions idle for longer than the TTL. */

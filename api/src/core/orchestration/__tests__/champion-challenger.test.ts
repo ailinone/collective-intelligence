@@ -12,6 +12,12 @@
  *
  * Tests the core evaluation logic WITHOUT database dependency.
  * Mocks prisma and ci-metrics to isolate pure business logic.
+ *
+ * R2-09 (CI7-F09): promotion now needs CC_MIN_CHALLENGER_SAMPLES (30) results
+ * and the 95% lower bound of (challenger - champion) above zero; a niche with
+ * no established champion is not promoted; a promotion merges the means by
+ * sample count. The cases below that used to promote on 5 samples, or to
+ * auto-promote without a champion, were rewritten to that contract.
  */
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
@@ -46,7 +52,7 @@ beforeEach(() => {
 function makeResults(
   overrides: Partial<BenchmarkResult> & { count?: number } = {}
 ): BenchmarkResult[] {
-  const count = overrides.count ?? 5;
+  const count = overrides.count ?? 40;
   const base: BenchmarkResult = {
     taskType: 'code-generation',
     complexity: 'medium',
@@ -56,7 +62,8 @@ function makeResults(
     durationMs: 1000,
     ...overrides,
   };
-  return Array.from({ length: count }, () => ({ ...base }));
+  // A small spread around the requested quality, so the interval has a width.
+  return Array.from({ length: count }, (_, i) => ({ ...base, qualityScore: base.qualityScore + ((i % 5) - 2) * 0.01 }));
 }
 
 describe('evaluateChallenger', () => {
@@ -75,7 +82,7 @@ describe('evaluateChallenger', () => {
     ]);
 
     const { evaluateChallenger } = await import('../champion-challenger');
-    const result = await evaluateChallenger(makeResults({ qualityScore: 0.8, count: 5 }));
+    const result = await evaluateChallenger(makeResults({ qualityScore: 0.8 }));
 
     expect(result.overallVerdict).toBe('promoted');
     expect(result.promoted).toHaveLength(1);
@@ -96,7 +103,7 @@ describe('evaluateChallenger', () => {
     ]);
 
     const { evaluateChallenger } = await import('../champion-challenger');
-    const result = await evaluateChallenger(makeResults({ qualityScore: 0.81, count: 5 }));
+    const result = await evaluateChallenger(makeResults({ qualityScore: 0.81 }));
 
     expect(result.overallVerdict).toBe('no-change');
     expect(result.promoted).toHaveLength(0);
@@ -118,7 +125,7 @@ describe('evaluateChallenger', () => {
 
     const { evaluateChallenger } = await import('../champion-challenger');
     // Quality drops from 0.90 to 0.80 = -0.10 which exceeds degradation limit (0.05)
-    const result = await evaluateChallenger(makeResults({ qualityScore: 0.8, count: 5 }));
+    const result = await evaluateChallenger(makeResults({ qualityScore: 0.8 }));
 
     expect(result.overallVerdict).toBe('rejected');
     expect(result.rejected.length).toBeGreaterThan(0);
@@ -156,7 +163,6 @@ describe('evaluateChallenger', () => {
         complexity: 'high',
         strategy: 'single',
         qualityScore: 0.85,
-        count: 5,
       }),
       // debate degrades (0.90 → 0.75 = -0.15, beyond limit)
       ...makeResults({
@@ -164,7 +170,6 @@ describe('evaluateChallenger', () => {
         complexity: 'high',
         strategy: 'debate',
         qualityScore: 0.75,
-        count: 5,
       }),
     ];
 
@@ -176,29 +181,49 @@ describe('evaluateChallenger', () => {
     expect(result.rejected.length).toBe(2);
   });
 
-  it('auto-promotes new entries with no champion', async () => {
+  it('does not promote a niche with no champion: there is nothing to beat', async () => {
     mockFindMany.mockResolvedValue([]); // No existing champions
 
     const { evaluateChallenger } = await import('../champion-challenger');
-    const result = await evaluateChallenger(makeResults({ qualityScore: 0.85, count: 5 }));
+    const result = await evaluateChallenger(makeResults({ qualityScore: 0.85 }));
 
-    expect(result.overallVerdict).toBe('promoted');
-    expect(result.promoted).toHaveLength(1);
-    expect(result.promoted[0].championQuality).toBe(0);
+    expect(result.overallVerdict).toBe('no-change');
+    expect(result.promoted).toHaveLength(0);
+    expect(result.unchanged).toBe(1);
+  });
+
+  it('does not promote on few samples, however large the delta (winner\'s curse)', async () => {
+    mockFindMany.mockResolvedValue([
+      { taskType: 'code-generation', complexity: 'medium', strategy: 'single', avgQuality: 0.5, successRate: 0.8, weight: 1.25, sampleCount: 50 },
+    ]);
+    const { evaluateChallenger } = await import('../champion-challenger');
+    const result = await evaluateChallenger(makeResults({ qualityScore: 0.95, count: 5 }));
+    expect(result.overallVerdict).toBe('no-change');
+  });
+
+  it('does not promote when the margin is met but the 95% lower bound is not above zero', async () => {
+    mockFindMany.mockResolvedValue([
+      { taskType: 'code-generation', complexity: 'medium', strategy: 'single', avgQuality: 0.7, successRate: 0.8, weight: 1.35, sampleCount: 50 },
+    ]);
+    const { evaluateChallenger } = await import('../champion-challenger');
+    // Mean 0.74 (delta +0.04 >= 0.03) but scores spread over [0.24, 1.0]: the interval includes zero.
+    const noisy = makeResults({ qualityScore: 0.74 }).map((r, i) => ({ ...r, qualityScore: i % 2 === 0 ? 1.0 : 0.48 }));
+    const result = await evaluateChallenger(noisy.slice(0, 30));
+    expect(result.overallVerdict).toBe('no-change');
   });
 
   it('skips challengers with insufficient samples', async () => {
     mockFindMany.mockResolvedValue([]);
 
     const { evaluateChallenger } = await import('../champion-challenger');
-    // Only 2 samples — below minChallengerSamples (3)
+    // Only 2 samples — below minChallengerSamples (30)
     const result = await evaluateChallenger(makeResults({ qualityScore: 0.85, count: 2 }));
 
     expect(result.overallVerdict).toBe('no-change');
     expect(result.unchanged).toBe(1);
   });
 
-  it('auto-promotes when champion has insufficient samples', async () => {
+  it('does not promote over a champion with too few samples', async () => {
     mockFindMany.mockResolvedValue([
       {
         taskType: 'code-generation',
@@ -212,16 +237,19 @@ describe('evaluateChallenger', () => {
     ]);
 
     const { evaluateChallenger } = await import('../champion-challenger');
-    const result = await evaluateChallenger(makeResults({ qualityScore: 0.7, count: 5 }));
+    const result = await evaluateChallenger(makeResults({ qualityScore: 0.7 }));
 
-    // Should auto-promote even though quality is lower — champion not established
-    expect(result.overallVerdict).toBe('promoted');
+    // The champion is not established: no comparison, no promotion.
+    expect(result.overallVerdict).toBe('no-change');
   });
 });
 
 describe('promoteChallenger', () => {
-  it('upserts weights for promoted strategies only', async () => {
+  it('upserts weights for promoted strategies only, merging the means by sample count', async () => {
     mockUpsert.mockResolvedValue({});
+    mockFindMany.mockResolvedValue([
+      { taskType: 'code-gen', complexity: 'high', strategy: 'single', avgQuality: 0.7, successRate: 0.8, weight: 1.35, sampleCount: 60 },
+    ]);
 
     const { promoteChallenger } = await import('../champion-challenger');
 
@@ -247,13 +275,15 @@ describe('promoteChallenger', () => {
       complexity: 'high',
       strategy: 'single',
       qualityScore: 0.85,
-      count: 5,
+      count: 40,
     });
 
     await promoteChallenger(evaluation, results);
 
     expect(mockUpsert).toHaveBeenCalledTimes(1);
     expect(mockUpsert.mock.calls[0][0].where.taskType_complexity_strategy.strategy).toBe('single');
+    // (0.7 * 60 + 0.85 * 40) / 100 = 0.76, not the challenger's 0.85.
+    expect(mockUpsert.mock.calls[0][0].update.avgQuality).toBeCloseTo(0.76, 2);
   });
 
   it('skips upsert when verdict is not promoted', async () => {

@@ -26,12 +26,14 @@ vi.mock('@/core/orchestration/strategies/media-planner-gate', async (importOrigi
     ...actual,
     evaluateMediaPlannerGate: vi.fn(actual.evaluateMediaPlannerGate),
     resolveEffectiveMediaPlannerEnabled: vi.fn(),
+    resolveEffectiveMediaPlannerLlmRouting: vi.fn(),
   };
 });
 
 import {
   evaluateMediaPlannerGate,
   resolveEffectiveMediaPlannerEnabled,
+  resolveEffectiveMediaPlannerLlmRouting,
 } from '@/core/orchestration/strategies/media-planner-gate';
 
 type MaybeRoute = (
@@ -68,6 +70,14 @@ function makeEngine(): OrchestrationEngine {
       findModel: async () => null,
       findModelByName: async () => null,
       getProviderNames: () => [],
+      // execute() filters the chat-eligible pool through this (engine
+      // getModelOperability call site): without it the stub throws
+      // TypeError the moment the local dev DB yields a non-empty model
+      // pool. runnable:false keeps the stub's "no providers" contract.
+      getModelOperability: () => ({
+        runnable: false,
+        nonOperationalReasons: ['test-stub-registry-has-no-providers'],
+      }),
     } as unknown as ProviderRegistry,
     enableTriaging: false,
   });
@@ -101,6 +111,7 @@ describe('OrchestrationEngine.maybeRouteToMediaPlannerSafetyNet', () => {
   beforeEach(() => {
     gateSpy.mockClear();
     enabledSpy.mockReset();
+    vi.mocked(resolveEffectiveMediaPlannerLlmRouting).mockReset();
   });
 
   it('returns undefined WITHOUT calling the gate or the effective-flag resolver for a plain, successfully-triaged non-media request', async () => {
@@ -162,7 +173,52 @@ describe('OrchestrationEngine.maybeRouteToMediaPlannerSafetyNet', () => {
 
     const result = await callMaybeRoute(engine, request, context);
 
-    expect(executeSpy).toHaveBeenCalledWith(request, context);
+    // The safety net runs before execute() injects its own execution system
+    // prompt, so it has to prepend the identity/guardrails/language prompt
+    // itself.
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    const [calledRequest, calledContext] = executeSpy.mock.calls[0]!;
+    expect(calledContext).toBe(context);
+    expect(calledRequest).not.toBe(request);
+    expect(calledRequest.messages[0]).toEqual(expect.objectContaining({ role: 'system' }));
+    expect(calledRequest.messages.slice(1)).toEqual(request.messages);
+    expect(result).toBe(mockResult);
+  });
+
+  it('also prepends the system prompt on the ambiguous route that the LLM classifier sends to the planner', async () => {
+    const engine = makeEngine();
+    enabledSpy.mockResolvedValue(true);
+    vi.mocked(resolveEffectiveMediaPlannerLlmRouting).mockResolvedValue(true);
+    gateSpy.mockReturnValueOnce({
+      route: false,
+      decision: 'ambiguous',
+      reason: 'single-capability-with-hidden-evidence',
+      detectedCapabilities: ['image_generation'],
+      detectedConstraints: {},
+    } as ReturnType<typeof evaluateMediaPlannerGate>);
+    const classifyMediaRouting = vi.fn().mockResolvedValue({
+      capabilities: ['image_generation'],
+      recommendedFlow: 'planner',
+      confidence: 0.9,
+      source: 'llm',
+    });
+    (engine as unknown as { triageService: unknown }).triageService = { classifyMediaRouting };
+    const context = baseContext({ requiredCapabilities: ['image_generation'] });
+    const request: ChatRequest = {
+      messages: [{ role: 'user', content: 'make me a poster for the launch' }],
+    };
+    const strategy = await getStrategy(engine);
+    const mockResult = { strategyUsed: 'single' } as OrchestrationResult;
+    const executeSpy = vi.spyOn(strategy, 'execute').mockResolvedValue(mockResult);
+
+    const result = await callMaybeRoute(engine, request, context);
+
+    expect(classifyMediaRouting).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    const [calledRequest, calledContext] = executeSpy.mock.calls[0]!;
+    expect(calledContext).toBe(context);
+    expect(calledRequest.messages[0]).toEqual(expect.objectContaining({ role: 'system' }));
+    expect(calledRequest.messages.slice(1)).toEqual(request.messages);
     expect(result).toBe(mockResult);
   });
 

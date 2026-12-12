@@ -44,7 +44,12 @@ const { debitChatRequestMock, recordUsageEventsMock, recordQuotaUsageMock } = vi
   recordQuotaUsageMock: vi.fn(),
 }));
 
-vi.mock('@/services/prepaid-wallet-gate', () => ({ debitChatRequest: debitChatRequestMock }));
+vi.mock('@/services/prepaid-wallet-gate', () => ({
+  debitChatRequest: debitChatRequestMock,
+  // Total-only policy (P1-3, #878): these tests pin the historical full/analytics
+  // behavior, so the tracker must run with the policy OFF here.
+  isWalletTotalOnlyDebitEnabled: () => false,
+}));
 vi.mock('@/services/usage-analytics-service', () => ({ recordUsageEvents: recordUsageEventsMock }));
 vi.mock('@/services/quota-service', () => ({ recordQuotaUsage: recordQuotaUsageMock }));
 

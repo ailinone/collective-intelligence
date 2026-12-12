@@ -337,14 +337,28 @@ describe('orchestration gate', () => {
       expect(result).toMatchObject({ status: 403 });
     });
 
-    it('allows immediately when there is no organization context', async () => {
+    // This used to pin `{ allowed: true }`: an org-less principal skipped quota, governance and
+    // metering entirely (TE143-F05). It is now a denial in enforce mode.
+    it('denies in enforce mode when there is no organization context', async () => {
       vi.stubEnv('ORCHESTRATION_GATE_MODE', 'enforce');
 
       const result = await evaluateOrchestrationGate(input({ organizationId: '' }));
 
-      expect(result).toEqual({ allowed: true });
+      expect(result).toMatchObject({ allowed: false, status: 403 });
       expect(checkQuotaMock).not.toHaveBeenCalled();
       expect(evaluateGovernanceMock).not.toHaveBeenCalled();
+    });
+
+    it('records a would-be denial in shadow mode when there is no organization context', async () => {
+      vi.stubEnv('ORCHESTRATION_GATE_MODE', 'shadow');
+
+      const result = await evaluateOrchestrationGate(input({ organizationId: '' }));
+
+      expect(result).toEqual({
+        allowed: true,
+        shadowDenial: { code: 'tenant_context_required', status: 403 },
+      });
+      expect(checkQuotaMock).not.toHaveBeenCalled();
     });
   });
 

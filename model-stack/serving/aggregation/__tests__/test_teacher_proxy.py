@@ -208,3 +208,153 @@ class TestTeacherProxyDecide:
         assert "tri-role-collective" in user_msg["content"]
         assert "role-for-turn" in user_msg["content"]
         assert "turn" in user_msg["content"]
+
+
+# ---------------------------------------------------------------------------
+# Isolation of the teacher call (R0-32)
+# ---------------------------------------------------------------------------
+
+
+class _FakeResponse:
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, Any]:
+        return _triage_response("auditor")
+
+
+def _fake_client_class(captured: dict[str, Any]) -> type:
+    class _FakeAsyncClient:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+        async def __aenter__(self) -> _FakeAsyncClient:
+            return self
+
+        async def __aexit__(self, *exc: Any) -> None:
+            return None
+
+        async def post(self, url: str, json: dict[str, Any], headers: dict[str, str]) -> Any:
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return _FakeResponse()
+
+    return _FakeAsyncClient
+
+
+class TestTeacherCallIsolation:
+    def test_payload_forces_a_single_model_call(self) -> None:
+        proxy = TeacherProxy(TeacherProxyConfig())
+        payload = proxy._build_triage_payload("debate", "moderator-selection", {})
+        assert payload["strategy"] == "single"
+
+    def test_callback_carries_the_marker_and_only_the_dedicated_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from serving.aggregation import teacher_proxy as module
+
+        captured: dict[str, Any] = {}
+        monkeypatch.setattr(httpx, "AsyncClient", _fake_client_class(captured))
+        proxy = TeacherProxy(
+            TeacherProxyConfig(ci_api_endpoint="http://stub", auth_token="dedicated-key")
+        )
+        asyncio.run(proxy._call_triage({"model": "auto"}))
+
+        assert captured["url"] == "http://stub/v1/chat/completions"
+        assert captured["headers"][module.TEACHER_HEADER] == "1"
+        assert captured["headers"]["authorization"] == "Bearer dedicated-key"
+
+    def test_marker_header_name_matches_the_api_guard(self) -> None:
+        from pathlib import Path
+
+        from serving.aggregation.teacher_proxy import TEACHER_HEADER
+
+        guard = (
+            Path(__file__).resolve().parents[4]
+            / "api/src/core/coordination/coordinator-teacher-guard.ts"
+        )
+        assert f"'{TEACHER_HEADER}'" in guard.read_text()
+
+
+# ---------------------------------------------------------------------------
+# Confidence provenance
+# ---------------------------------------------------------------------------
+
+
+def _triage_response_with_content(content: str) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content},
+            }
+        ],
+    }
+
+
+class TestConfidenceKind:
+    """`confidence` is never calibrated here; the kind says which number it is."""
+
+    @staticmethod
+    async def _decide(response: dict[str, Any] | Exception) -> Any:
+        proxy = TeacherProxy(TeacherProxyConfig())
+        mock = (
+            AsyncMock(side_effect=response)
+            if isinstance(response, Exception)
+            else AsyncMock(return_value=response)
+        )
+        with patch.object(proxy, "_call_triage", new=mock):
+            return await proxy.decide(
+                strategy="debate", decision_type="moderator-selection", context={}
+            )
+
+    @pytest.mark.asyncio
+    async def test_teacher_supplied_number_is_self_reported_llm(self) -> None:
+        decision = await self._decide(_triage_response("moderator", confidence=0.9))
+        assert decision.confidence == 0.9
+        assert decision.confidence_kind == "self_reported_llm"
+
+    @pytest.mark.asyncio
+    async def test_clamped_teacher_number_is_still_self_reported_llm(self) -> None:
+        decision = await self._decide(_triage_response("moderator", confidence=99.5))
+        assert decision.confidence == 1.0
+        assert decision.confidence_kind == "self_reported_llm"
+
+    @pytest.mark.asyncio
+    async def test_unparseable_content_uses_fixed_default_typed_heuristic(self) -> None:
+        decision = await self._decide(_malformed_triage_response())
+        assert decision.confidence == 0.85
+        assert decision.confidence_kind == "heuristic"
+
+    @pytest.mark.asyncio
+    async def test_json_without_confidence_uses_fixed_default_typed_heuristic(self) -> None:
+        content = json.dumps({"role": "solver", "reason": "task-type-match"})
+        decision = await self._decide(_triage_response_with_content(content))
+        assert decision.role == "solver"
+        assert decision.confidence == 0.85
+        assert decision.confidence_kind == "heuristic"
+
+    @pytest.mark.asyncio
+    async def test_non_numeric_confidence_uses_fixed_default_typed_heuristic(self) -> None:
+        content = json.dumps({"role": "solver", "reason": "task-type-match", "confidence": "high"})
+        decision = await self._decide(_triage_response_with_content(content))
+        assert decision.confidence == 0.85
+        assert decision.confidence_kind == "heuristic"
+
+    @pytest.mark.asyncio
+    async def test_upstream_error_fallback_is_typed_heuristic(self) -> None:
+        decision = await self._decide(httpx.ConnectError("boom"))
+        assert decision.confidence == 0.0
+        assert decision.confidence_kind == "heuristic"
+
+    @pytest.mark.asyncio
+    async def test_vote_and_decision_carry_the_same_kind(self) -> None:
+        decision = await self._decide(_triage_response("moderator", confidence=0.4))
+        vote = decision.tier_results[0].votes[0]
+        assert vote.confidence_kind == decision.confidence_kind == "self_reported_llm"

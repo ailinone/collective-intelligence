@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * PDFService — LOTE AP.
+ * PDFService — real document understanding.
  *
  * These are NOT fixture-driven: every case builds a REAL PDF with pdfkit and
  * runs the real pdf-parse (pdfjs) extractor over it. That is the only way to
@@ -28,7 +28,7 @@
  *   - the document is delimited as untrusted data before reaching a model;
  *   - non-PDF and oversized input are rejected locally.
  */
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import PDFDocument from 'pdfkit';
 import type { Model, OrchestrationContext } from '@/types';
 
@@ -37,7 +37,7 @@ vi.mock('@/core/orchestration/orchestration-engine', () => ({
   getOrchestrationEngine: () => ({ execute: engineExecute }),
 }));
 
-// Task 11 (LOTE AZ, 2026-09-23): attribute-aware `pdf_understanding`
+// Task 11 (2026-09-23): attribute-aware `pdf_understanding`
 // candidate pre-filter. Mocking pattern mirrors
 // images-orchestration-attribute-filter.test.ts (Task 10) — a mocked
 // `ModelRepository.searchModelsComplete` plus a mocked `PROVIDER_CATALOG`
@@ -527,6 +527,52 @@ describe('PDFService', () => {
           requestId: 'req_11',
         })
       ).rejects.toBeInstanceOf(ValidationError);
+    });
+  });
+
+  describe('parse limits (R1-37)', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('a document the parser cannot finish in time is a 422 pdf_parse_timeout, not "no text could be extracted"', async () => {
+      const pdf = await buildPdf([{ text: LONG_TEXT_A }]);
+      vi.stubEnv('PDF_PARSE_OP_TIMEOUT_MS', '1');
+      const service = makeService();
+      await expect(
+        service.analyzePDF({
+          pdfBuffer: pdf,
+          filename: 'slow.pdf',
+          userContext: USER_CONTEXT,
+          requestId: 'req_12',
+        })
+      ).rejects.toMatchObject({ code: 'pdf_parse_timeout', statusCode: 422 });
+    });
+
+    it('PDF_PARSE_MAX_PAGES caps how many pages are extracted', async () => {
+      const pdf = await buildPdf([{ text: LONG_TEXT_A }, { text: LONG_TEXT_B }]);
+      vi.stubEnv('PDF_PARSE_MAX_PAGES', '1');
+      const result = await makeService().analyzePDF({
+        pdfBuffer: pdf,
+        filename: 'two-pages.pdf',
+        userContext: USER_CONTEXT,
+        requestId: 'req_13',
+      });
+      expect(result.metadata.pageCount).toBe(2);
+      expect(result.text).toContain('quarterly report');
+      expect(result.text).not.toContain('Appendix B');
+    });
+
+    it('PDF_PARSE_ISOLATION=off is the rollback: the same document parses in-process', async () => {
+      const pdf = await buildPdf([{ text: LONG_TEXT_A }]);
+      vi.stubEnv('PDF_PARSE_ISOLATION', 'off');
+      const result = await makeService().analyzePDF({
+        pdfBuffer: pdf,
+        filename: 'inline.pdf',
+        userContext: USER_CONTEXT,
+        requestId: 'req_14',
+      });
+      expect(result.extraction.nativeTextPages).toBe(1);
     });
   });
 });

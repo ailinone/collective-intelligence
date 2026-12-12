@@ -612,7 +612,56 @@ export const trainingDataExportErrors = getOrCreateMetric(
     new promClient.Counter({
       name: 'ailin_dev_training_data_export_errors_total',
       help: 'Total errors during training-data export by stream and stage',
-      labelNames: ['stream', 'stage'], // stage: 'fetch' | 'write' | 'watermark'
+      labelNames: ['stream', 'stage'], // stage: 'fetch' | 'write' | 'watermark' | 'pii_residual' | 'erasure_sweep'
+    })
+);
+
+/** 1 while the last export run of a stream stopped at its page limit with rows still waiting. */
+export const trainingDataExportBacklog = getOrCreateMetric(
+  'ailin_dev_training_data_export_backlog',
+  () =>
+    new promClient.Gauge({
+      name: 'ailin_dev_training_data_export_backlog',
+      help: 'Whether the last training-data export run of a stream left rows unread (1) or drained it (0)',
+      labelNames: ['stream'],
+    })
+);
+
+/**
+ * Unix time of the OLDEST stream state update of the training export, read from the database at
+ * each scrape (so it survives restarts and is the same on every replica). Each successful run moves
+ * every stream's state forward, so this is the last time the whole export advanced; the alert
+ * fires when it is more than a day and two hours old (R1-44).
+ */
+export const trainingDataExportLastSuccess = getOrCreateMetric(
+  'ailin_dev_training_data_export_last_success_timestamp_seconds',
+  () =>
+    new promClient.Gauge({
+      name: 'ailin_dev_training_data_export_last_success_timestamp_seconds',
+      help: 'Unix time at which the training-data export last advanced every stream',
+      async collect() {
+        try {
+          const { prisma } = await import('@/database/client');
+          const rows = await prisma.$queryRaw<Array<{ ts: number | null }>>`
+            SELECT EXTRACT(EPOCH FROM MIN(updated_at))::float8 AS ts FROM feedback_extraction_state
+          `;
+          const ts = rows[0]?.ts;
+          if (typeof ts === 'number' && Number.isFinite(ts)) this.set(ts);
+        } catch {
+          // keep the previous value: a database blip must not read as a stale export
+        }
+      },
+    })
+);
+
+/** What the engine's trace capture did for each finished request (R1-44). */
+export const trainingTraceCaptureTotal = getOrCreateMetric(
+  'ailin_dev_training_trace_capture_total',
+  () =>
+    new promClient.Counter({
+      name: 'ailin_dev_training_trace_capture_total',
+      help: 'Training trace v2 capture attempts by result',
+      labelNames: ['result'], // captured | skipped_no_consent | skipped_disabled | skipped_no_pepper | error
     })
 );
 
@@ -776,7 +825,6 @@ export function getPerformanceProfiler(): PerformanceProfiler {
   return profilerInstance;
 }
 
-
 /**
  * Strategy target-policy decision telemetry (OPS-001a) — the A3 gate
  * (strategy-target-policy.ts) turns every `(org, family)` decision into a
@@ -850,8 +898,7 @@ export const failOpenEvents = getOrCreateMetric(
   () =>
     new promClient.Counter({
       name: 'ailin_dev_fail_open_events_total',
-      help:
-        'Degradation events where a billing/quota integration failed open (allowed) instead of erroring',
+      help: 'Degradation events where a billing/quota integration failed open (allowed) instead of erroring',
       labelNames: ['gate'],
     })
 );
@@ -866,5 +913,58 @@ export function noteFailOpen(gate: string, context?: Record<string, unknown>): v
   }
   if (context) {
     log.debug({ gate, ...context }, 'fail-open degradation recorded');
+  }
+}
+
+/**
+ * Usage-invoicing runs REFUSED by a safety interlock (audit 2026-11-27). Today's
+ * only reason is `prepaid_wallet_gate_enabled`: the daily Stripe usage-invoice
+ * job would re-bill usage the prepaid wallet already debited. ANY increment is
+ * an operator-facing event (a config that would double-bill reached the job) —
+ * alert on `increase(...[1d]) > 0`.
+ */
+export const usageInvoicingSkipped = getOrCreateMetric(
+  'ailin_dev_usage_invoicing_skipped_total',
+  () =>
+    new promClient.Counter({
+      name: 'ailin_dev_usage_invoicing_skipped_total',
+      help: 'Daily usage-invoicing runs refused by a safety interlock instead of risking a double bill',
+      labelNames: ['reason'],
+    })
+);
+
+/** Record one refused usage-invoicing run (never throws — telemetry must not). */
+export function recordUsageInvoicingSkipped(reason: string): void {
+  try {
+    usageInvoicingSkipped.inc({ reason });
+  } catch {
+    // Metrics registry unavailable: the caller already logged at error level.
+  }
+}
+
+/**
+ * Origin-side catalog dedup (ci#735): duplicate logical-model rows collapsed
+ * per GET /v1[,/list] request while MODELS_CATALOG_DEDUP is on. The rate is
+ * the user-visible duplication the catalog aggregation used to ship — near
+ * zero on a healthy discovery pass, spiky when a provider mass-relists the
+ * same ids. The counter only exports after the first increment (prom-client
+ * semantics), which is expected while the flag is off.
+ */
+export const catalogDedupCollapsed = getOrCreateMetric(
+  'ailin_dev_catalog_dedup_collapsed_total',
+  () =>
+    new promClient.Counter({
+      name: 'ailin_dev_catalog_dedup_collapsed_total',
+      help: 'Duplicate catalog rows collapsed by the origin-side dedup pass on GET /v1/models (ci#735)',
+      labelNames: ['path'],
+    })
+);
+
+/** Record collapsed rows for one request (never throws — telemetry must not). */
+export function recordCatalogDedupCollapsed(collapsedRows: number, path: 'page' | 'stream'): void {
+  try {
+    catalogDedupCollapsed.inc({ path }, collapsedRows);
+  } catch {
+    // Registry unavailable — the request log line already carries the count.
   }
 }

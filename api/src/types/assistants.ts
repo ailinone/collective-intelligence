@@ -352,6 +352,10 @@ export interface SearchVectorStoreRequest {
   top_k?: number;
   /** Optional restriction to specific file ids within the store. */
   file_ids?: string[];
+  /** `hybrid` (default), `vector` or `lexical`. */
+  search_mode?: 'hybrid' | 'vector' | 'lexical';
+  /** HNSW `ef_search` for this query. */
+  ef_search?: number;
   userContext: RequestUserContext;
   requestId: string;
 }
@@ -368,11 +372,14 @@ export interface VectorStoreSearchResult {
   content: VectorStoreSearchResultContent[];
   chunk_index: number;
   metadata: Record<string, unknown>;
+  /** How the hit got its place in a hybrid search. */
+  ranking?: { fused_score?: number; vector_rank?: number | null; lexical_rank?: number | null };
 }
 
 export interface SearchVectorStoreResponse {
   object: 'vector_store.search_results';
   search_query: string;
+  search_mode?: 'hybrid' | 'vector' | 'lexical';
   data: VectorStoreSearchResult[];
   has_more: boolean;
   next_page: string | null;

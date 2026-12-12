@@ -25,8 +25,12 @@ import {
 import { buildEnsembleRequest } from '@/core/coordination/ensemble-coordinator-client';
 import { runEnsembleInShadow } from '@/core/coordination/ensemble-coordinator-shadow';
 import { logger } from '@/utils/logger';
-import { narrowAs } from '@/utils/type-guards';
+import { withEvidenceLimitation, withGateMethod } from '../evidence-vocabulary';
 import { resolvePreferredExecutor, withPreferredFirst } from './preferred-model-helper';
+import {
+  resolveDiversityAxisWeightsFromRequest,
+  selectDiverseExecutors,
+} from '@/core/selection/diversity-scorer';
 import {
   type EvaluationResult,
   type StrategyEvaluationTask,
@@ -35,9 +39,22 @@ import {
 } from './evaluation/strategy-output-evaluator';
 import { UnavailableStrategyOutputEvaluator } from './evaluation/unavailable-evaluator';
 import { detectOutlier, type OutlierDetectionResult } from './consensus/consensus-outlier-detector';
-import { selectFinal, type FinalSelectionResult } from './consensus/consensus-final-selector';
+import {
+  resolveInformedFallbackMargin,
+  selectFinal,
+  type FinalSelectionResult,
+} from './consensus/consensus-final-selector';
+import type {
+  PairwiseCapableEvaluator,
+  PairwisePreferenceResult,
+} from './evaluation/llm-judge-evaluator';
 import { selectWithVerification } from '../verification/verified-selection';
-import { selfConsistency } from '../verification/best-of-n-verifier';
+import { consensusStreamsEarly, earlyExitVoterRequest, streamConsensusWithEarlyExit } from './consensus/consensus-early-exit-stream';
+import { answerForScope, selfConsistency } from '../verification/best-of-n-verifier';
+import {
+  distillInternalOracle,
+  type InternalOracleProvenance,
+} from '../verification/internal-oracle';
 import type {
   ConsensusParticipantArtifact,
   ConsensusPlanParityArtifact,
@@ -50,6 +67,8 @@ import type {
 } from './consensus/consensus-artifacts';
 import type { ConsensusExecutionPlan } from './consensus-execution-planner';
 import { resolveReasoningEffort } from '@/utils/reasoning-effort';
+import { guardRoundBudget, participantForRequest } from './round-budget-guard';
+import { internalCostUsd, pushJudgeExecution } from '../internal-call-cost';
 
 const log = logger.child({ component: 'consensus-strategy' });
 
@@ -71,6 +90,12 @@ const DEFAULT_CONSENSUS_EVALUATOR: StrategyOutputEvaluator =
  *
  * Best for: Decision-making tasks requiring balanced judgment
  */
+/** R1-21: record the consensus's own score of a voter on its execution (exposed as subcalls[].voter_score). */
+function withVoterScore(execution: ModelExecution, score: number | undefined): ModelExecution {
+  if (typeof score === 'number' && Number.isFinite(score)) execution.voterScore = score;
+  return execution;
+}
+
 export class ConsensusStrategy extends BaseStrategy {
   /**
    * Quality evaluator used to score voter and synthesis outputs. Unset until
@@ -98,9 +123,10 @@ export class ConsensusStrategy extends BaseStrategy {
 
   /**
    * Resolve the active evaluator, falling back to the Unavailable default when
-   * none was injected.
+   * none was injected. Public so engine-level wiring tests (V3-0004) can
+   * assert which evaluator production registration installed.
    */
-  protected getEvaluator(): StrategyOutputEvaluator {
+  getEvaluator(): StrategyOutputEvaluator {
     return this.evaluator ?? DEFAULT_CONSENSUS_EVALUATOR;
   }
 
@@ -246,6 +272,12 @@ export class ConsensusStrategy extends BaseStrategy {
     }
 
     // Voter selection — plan wins when present, legacy diversity otherwise.
+    // SOTA wave 4.4: with COLLECTIVE_ADAPTIVE_FANOUT_ENABLED and an objective
+    // answerVerifier, wave 1 starts at the MINIMUM viable panel (3) — more
+    // voters join only while nobody verifiably passes and budget remains.
+    const adaptiveFanout =
+      process.env.COLLECTIVE_ADAPTIVE_FANOUT_ENABLED === 'true' &&
+      typeof context.answerVerifier === 'function';
     let selectedModels: Model[];
     if (plan && plan.participants.length >= 3) {
       // Honor the plan's participants exactly. They were already
@@ -254,8 +286,10 @@ export class ConsensusStrategy extends BaseStrategy {
       planSource = 'dynamic_role_resolver';
     } else {
       // Legacy path (or plan with too-few participants — degraded).
-      const numModels = Math.min(5, Math.max(3, models.length));
-      selectedModels = await this.selectDiverseModels(models, numModels, context);
+      const numModels = adaptiveFanout
+        ? Math.min(3, models.length)
+        : Math.min(5, Math.max(3, models.length));
+      selectedModels = await this.selectDiverseModels(models, numModels, context, request);
       planSource = plan ? 'legacy_selection' : 'none';
     }
 
@@ -283,97 +317,38 @@ export class ConsensusStrategy extends BaseStrategy {
 
     const reasoningEnabled = this.isReasoningEnabled(request);
 
-    // Lote 6: resolve prompt slots from triage execution plan (if feature-flagged ON)
+    // Prompt slots: resolve from triage execution plan (if feature-flagged ON)
     const promptSlots =
       process.env.ENABLE_PROMPT_SLOTS === 'true'
         ? (context.executionPlan ?? context.triage?.executionPlan)?.stages?.[0]?.promptSlots
         : undefined;
 
-    // Lote 6: try prompt variant selection via LinUCB bandit (if feature-flagged ON).
+    // Try prompt variant selection via LinUCB bandit (if feature-flagged ON).
     // selectPromptVariant returns PromptVariant | null (not a wrapper object).
     const selectedVariant = this.selectPromptVariant('consensusVoter', context);
     const activeVariantId = selectedVariant?.id;
 
-    const executionPromises = selectedModels.map(async (model) => {
-      try {
-        if (!this.getAdapterForModel) {
-          throw new Error('getAdapterForModel not injected by orchestration engine');
-        }
-        const adapter = await this.getAdapterForModel(model, context);
-        if (!adapter) {
-          throw new Error(`No adapter found for model: ${model.id}`);
-        }
-        // Independent-voter framing: each voter needs clear independent framing.
-        // Lote 6: if the bandit selected a variant, use its content;
-        // otherwise use the canonical prompt (optionally augmented by slots).
-        const basePrompt = selectedVariant
-          ? selectedVariant.content
-          : PROMPTS.consensusVoter(promptSlots);
-        const voterSystemPrompt = this.withReasoningPrompt(basePrompt, request, model);
-        const voterRequest: ChatRequest = {
-          ...request,
-          messages: [{ role: 'system', content: voterSystemPrompt }, ...request.messages],
-        };
+    // Round budget guard (ROUND_BUDGET_GUARD_MODE): the initial wave opens only
+    // with the voters that fit the request ceiling (at least one, so the request
+    // still gets an answer). The voter system prompt is added inside the wave and
+    // is not part of this estimate.
+    const waveBudget = guardRoundBudget(
+      'consensus',
+      context,
+      () => ({ participants: selectedModels.map((m) => participantForRequest(m, request)) }),
+      { minParticipants: 1 }
+    );
+    if (waveBudget.keep < selectedModels.length) {
+      selectedModels = selectedModels.slice(0, waveBudget.keep);
+    }
 
-        // Use BaseStrategy.executeModel() for bulkhead, retry, metrics, tracing
-        const execution = reasoningEnabled
-          ? await this.executeModelWithReasoning(adapter, model, voterRequest, 'voter')
-          : await this.executeModel(adapter, model, voterRequest, 'voter');
-
-        // Lote 6: tag execution with variant/slot metadata for the feedback loop.
-        // F4-INT: promptKey is required alongside promptVariantId for the bandit
-        // to know which arm to reward. Without it, the feedback collector silently
-        // skips the bandit update.
-        if (activeVariantId) {
-          execution.promptVariantId = activeVariantId;
-          execution.promptKey = 'consensusVoter';
-        }
-        if (promptSlots) {
-          const { hashSlotValues } = await import('../prompts/prompt-slots');
-          execution.promptSlotHash = hashSlotValues(promptSlots);
-        }
-
-        executions.push(execution);
-
-        return execution;
-      } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        this.log.error(
-          { error: errorMessage, model: model.name },
-          'Model execution failed in consensus'
-        );
-
-        const execution: ModelExecution = {
-          modelId: model.id,
-          modelName: model.name,
-          role: 'voter',
-          request,
-          response: {
-            id: `error-${Date.now()}`,
-            object: 'chat.completion',
-            created: Math.floor(Date.now() / 1000),
-            model: model.name,
-            choices: [
-              {
-                index: 0,
-                message: { role: 'assistant', content: '' },
-                finish_reason: 'stop',
-                logprobs: null,
-              },
-            ],
-          },
-          cost: 0,
-          durationMs: 0,
-          success: false,
-          error: errorMessage,
-        };
-
-        executions.push(execution);
-        return execution;
-      }
+    await this.dispatchVoterWave(selectedModels, request, context, {
+      reasoningEnabled,
+      selectedVariant,
+      activeVariantId,
+      promptSlots,
+      executions,
     });
-
-    await Promise.all(executionPromises);
 
     // ci#752: a failed voter is a narratable milestone, not just a log line.
     // The catch above builds a success:false execution, and `executeModel`
@@ -401,7 +376,7 @@ export class ConsensusStrategy extends BaseStrategy {
     // quantitatively justified.
     const evaluator = this.getEvaluator();
     const evalTask = this.buildEvaluationTask(request, context);
-    // LOTE AZ (2026-09) — resolve ONCE from the original request and thread
+    // Resolve ONCE from the original request and thread
     // into every evaluate() call below (voters + synthesis) so a high-effort
     // original request doesn't silently get a low-effort judge.
     const resolvedReasoning = resolveReasoningEffort(request);
@@ -416,30 +391,105 @@ export class ConsensusStrategy extends BaseStrategy {
     // 149.9s vs single 6-19s). Evaluations are independent and order is
     // preserved by map(); voter count is bounded (3-5), so concurrent judge
     // calls stay within provider limits.
-    const evaluated: EvaluatedVoterRecord[] = await Promise.all(
-      executions.map(async (e) => {
-        const output = e.success ? (safeResponseContent(e.response) ?? '') : '';
-        const evaluation = await evaluator.evaluate({
-          task: evalTask,
-          output,
-          modelId: e.modelId,
-          executionFailed: !e.success,
-          executionError: e.success ? undefined : (e.error ?? 'execution_failed'),
-          strategyName: 'consensus',
-          role: 'voter',
-          // Plan-driven judge id flows through to LLMJudgeEvaluator; other
-          // evaluators ignore the field by contract.
-          judgeModelOverride: plannedJudgeModelId,
-          originalRequestReasoning,
-        });
-        const outlierDetection = detectOutlier({
-          executionFailed: !e.success,
-          evaluation,
-          modelId: e.modelId,
-        });
-        return { execution: e, output, evaluation, outlierDetection };
-      })
-    );
+    //
+    // SOTA wave 4.4 — adaptive verifier-first expansion. With the flag OFF
+    // this runs exactly one wave (bit-identical legacy behavior). With the
+    // flag ON + an objective answerVerifier: if nobody verifiably passed,
+    // add the next tranche of up to 3 unused eligible models and repeat —
+    // until a passer exists, the COGS budget can't cover the next tranche,
+    // or the 9-voter hard cap (3 waves × 3) is hit.
+    const evaluated: EvaluatedVoterRecord[] = [];
+    const usedVoterIds = new Set(selectedModels.map((m) => m.id));
+    const verifier = context.answerVerifier;
+    let expansionWave = 0;
+    // Wave 1 was already dispatched above — the cursor starts at 0 so the
+    // first iteration evaluates the whole wave.
+    let evaluatedUpTo = 0;
+    for (;;) {
+      const waveEvaluated: EvaluatedVoterRecord[] = await Promise.all(
+        executions.slice(evaluatedUpTo).map(async (e) => {
+          const output = e.success ? (safeResponseContent(e.response) ?? '') : '';
+          const evaluation = await evaluator.evaluate({
+            task: evalTask,
+            output,
+            modelId: e.modelId,
+            executionFailed: !e.success,
+            executionError: e.success ? undefined : (e.error ?? 'execution_failed'),
+            strategyName: 'consensus',
+            role: 'voter',
+            // Plan-driven judge id flows through to LLMJudgeEvaluator; other
+            // evaluators ignore the field by contract.
+            judgeModelOverride: plannedJudgeModelId,
+            originalRequestReasoning,
+          });
+          const outlierDetection = detectOutlier({
+            executionFailed: !e.success,
+            evaluation,
+            modelId: e.modelId,
+          });
+          return { execution: withVoterScore(e, evaluation.score), output, evaluation, outlierDetection };
+        })
+      );
+      evaluated.push(...waveEvaluated);
+
+      if (!adaptiveFanout) break;
+
+      const waveValid = waveEvaluated.filter(
+        (v) => v.execution.success && !v.outlierDetection.outlier
+      );
+      // Same contract as detectPreSynthesisShortCircuit: the checker sees the
+      // SCOPED answer (extracted FINAL line / last number for 'final', the
+      // whole reply for 'full') — not the raw voter text.
+      const hasVerifiedPasser = waveValid.some((v) => {
+        const answer = answerForScope(v.output, context.answerVerifierScope);
+        return answer != null && verifier!(answer) === true;
+      });
+      if (hasVerifiedPasser) break; // verified passer — stop expanding
+
+      expansionWave++;
+      const MAX_EXPANSION_WAVES = 2; // 3 initial + 2×3 = up to 9 voters
+      if (expansionWave > MAX_EXPANSION_WAVES) break;
+
+      // Budget gate: the projected cost of the next tranche must fit the cap
+      // (same projected-wave-cost semantics as the hierarchical COGS guard).
+      const cap = context.cogsBudgetUsd ?? context.budget ?? context.maxCost;
+      const spent = executions.reduce((s, e) => s + e.cost, 0) + internalCostUsd(evaluated.map((v) => v.evaluation.judgeCostUsd));
+      if (cap !== undefined) {
+        const perCallAvg = executions.length ? spent / executions.length : 0;
+        if (spent + perCallAvg * 3 > cap) {
+          this.log.info(
+            { requestId: context.requestId, spentUsd: spent, capUsd: cap },
+            'Adaptive fan-out: budget cannot cover the next tranche — stopping expansion'
+          );
+          break;
+        }
+      }
+
+      const tranche = models.filter((m) => !usedVoterIds.has(m.id)).slice(0, 3);
+      if (tranche.length === 0) break; // pool exhausted
+      tranche.forEach((m) => usedVoterIds.add(m.id));
+      selectedModels.push(...tranche);
+
+      this.emitObserverEvent(context, {
+        type: 'phase_start',
+        models: tranche.map((m) => m.name),
+        summary: `Adaptive fan-out: no verified passer yet — adding ${tranche.length} more voter(s).`,
+      });
+      await this.dispatchVoterWave(tranche, request, context, {
+        reasoningEnabled,
+        selectedVariant,
+        activeVariantId,
+        promptSlots,
+        executions,
+      });
+      // Cursor = how many executions have ALREADY been evaluated (evaluated
+      // grew by the previous wave) — NOT executions.length, which now includes
+      // the just-dispatched tranche and would skip it on the next pass.
+      evaluatedUpTo = evaluated.length;
+    }
+
+    // The voters' judge is a paid call: it enters modelsUsed and totalCost (R1-06).
+    pushJudgeExecution(executions, request, internalCostUsd(evaluated.map((v) => v.evaluation.judgeCostUsd)), 'voters');
 
     const successes = evaluated.filter((v) => v.execution.success);
     const validVoters = evaluated.filter((v) => v.execution.success && !v.outlierDetection.outlier);
@@ -728,6 +778,7 @@ export class ConsensusStrategy extends BaseStrategy {
       success: true,
     }));
     const aggregator = getResponseAggregator();
+    const synthesisStartedAt = Date.now();
     const aggregated = await aggregator.aggregate(synthesisInputs, 'synthesis', {
       requestId: context.requestId,
       taskType: context.taskType,
@@ -740,12 +791,15 @@ export class ConsensusStrategy extends BaseStrategy {
       // ignores credentials, operability and adapter registration — which is how
       // synthesis silently degraded to the concatenation digest.
       coordinatorCandidateModelIds: validVoters.map((v) => v.execution.modelId),
-      // LOTE AZ (2026-09) — thread the original request's reasoning-effort
+      // Thread the original request's reasoning-effort
       // signal onto the coordinator's own ChatRequest (see
       // response-aggregator.ts). Previously the synthesis call was built
       // from scratch with no knowledge of the caller's effort intent.
       reasoningEffort: resolvedReasoning.effort,
       thinkingBudget: resolvedReasoning.thinkingBudget,
+      // The coordinator writes the answer the client gets: it needs the task
+      // itself (system prompt, history, media), not just the voters' outputs.
+      taskMessages: request.messages,
     });
 
     // Cost-accounting integrity (TIER 0): the synthesizer/coordinator is a real
@@ -761,8 +815,17 @@ export class ConsensusStrategy extends BaseStrategy {
         request,
         response: aggregated.response,
         cost: synthesizerCost,
-        durationMs: 0,
+        durationMs: Math.max(0, Date.now() - synthesisStartedAt), // not 0 ms (R1-06)
         success: true,
+        // Estimated-cost marker (CFM_EFFECTIVE_COST, Task 4): this literal
+        // bypasses the createModelExecution funnel, and the aggregator
+        // resolves the coordinator from the REGISTRY copy (no
+        // pricingProvenance) — so inherit the stamp from the coordinator's
+        // own voter execution when it served this run (the aggregator
+        // prefers exactly those via coordinatorCandidateModelIds above).
+        ...(synthesizerPricingUncertain(aggregated.coordinator, validVoters)
+          ? { pricingUncertain: true as const }
+          : {}),
       };
       executions.push(synthExecution);
     }
@@ -772,8 +835,6 @@ export class ConsensusStrategy extends BaseStrategy {
     // totalCost and the evaluator scores the executed result, not the call
     // intent.
     await this.executeQuorumToolCall(aggregated, context, request, executions);
-
-    const totalCost = executions.reduce((sum, e) => sum + e.cost, 0);
 
     // Evaluate synthesis with the SAME evaluator so comparison is apples-
     // to-apples. role='synthesis' lets the evaluator apply a synthesis-
@@ -789,6 +850,54 @@ export class ConsensusStrategy extends BaseStrategy {
       judgeModelOverride: plannedJudgeModelId,
     });
 
+    // ─── SOTA wave 4.3: pairwise-informed fallback margin ──────────────
+    // Flag-gated (default OFF = exact legacy blind-margin behavior). When
+    // ON and the evaluator can compare two outputs head-to-head, the
+    // synthesis vs best-individual preference strength slides the
+    // selector's fallback tolerance instead of the blind 0.05 default.
+    const pairwiseEnabled = process.env.COLLECTIVE_PAIRWISE_MARGIN_ENABLED === 'true';
+    let informedFallbackMargin: number | undefined;
+    let pairwisePreference: PairwisePreferenceResult | undefined;
+    let pairwiseCostUsd = 0;
+    // Single-cast structural probe (lint: no `as unknown as` laundering) —
+    // the typeof guard below narrows the optional method before the call.
+    const pairwiseCapableEvaluator = evaluator as Partial<PairwiseCapableEvaluator>;
+    if (
+      pairwiseEnabled &&
+      synthesisText.trim().length > 0 &&
+      bestVoter.output.trim().length > 0 &&
+      typeof pairwiseCapableEvaluator.evaluatePairwise === 'function'
+    ) {
+      const pairwise = await pairwiseCapableEvaluator.evaluatePairwise({
+        task: evalTask,
+        candidateA: synthesisText,
+        candidateB: bestVoter.output,
+        judgeModelOverride: plannedJudgeModelId,
+      });
+      pairwiseCostUsd = pairwise.costUsd;
+      if (pairwise.status === 'available') {
+        informedFallbackMargin = resolveInformedFallbackMargin(
+          pairwise,
+          Number(process.env.CONSENSUS_SYNTHESIS_FALLBACK_MARGIN) || 0.05
+        );
+        pairwisePreference = pairwise;
+        this.log.info(
+          {
+            requestId: context.requestId,
+            preferred: pairwise.preferred,
+            margin: pairwise.margin,
+            informedFallbackMargin,
+            pairwiseCostUsd: pairwise.costUsd,
+          },
+          'Consensus: pairwise preference informed the fallback margin'
+        );
+      }
+    }
+
+    // The synthesis judge and the pairwise comparison are paid calls too.
+    pushJudgeExecution(executions, request, internalCostUsd([synthesisEvaluation.judgeCostUsd, pairwiseCostUsd]), 'synthesis');
+    const totalCost = executions.reduce((sum, e) => sum + e.cost, 0);
+
     let selection: FinalSelectionResult = selectFinal({
       // Was hardcoded `true`, which made the final selector's
       // `synthesis_not_available` rule permanently unreachable — so when
@@ -798,19 +907,47 @@ export class ConsensusStrategy extends BaseStrategy {
       synthesisEvaluation,
       bestIndividualScore: bestVoter.evaluation.score,
       bestIndividualModelId: bestVoter.execution.modelId,
+      ...(informedFallbackMargin !== undefined ? { informedFallbackMargin } : {}),
     });
 
     // ─── Best-of-N verification (#2): an objective checker beats the judge ──
-    // Only when the request carries an `answerVerifier` (verifiable task). A
-    // verified voter overrides an unverified synthesis; a verified synthesis
-    // stands; no checker signal leaves the judge-driven decision untouched.
+    // Only when the request carries an `answerVerifier` (verifiable task) OR the
+    // internal oracle was distilled from voter agreement (D-15). A verified voter
+    // overrides an unverified synthesis; a verified synthesis stands; no checker
+    // signal leaves the judge-driven decision untouched. The external spec ALWAYS
+    // wins — the distiller only arms when no `answerVerifier` is present.
     let finalVoter = bestVoter;
     let verificationArtifact: ConsensusStrategyArtifacts['verification'];
-    if (context.answerVerifier) {
+    let effectiveVerifier = context.answerVerifier;
+    let internalProvenance: InternalOracleProvenance | undefined;
+    if (
+      !effectiveVerifier &&
+      process.env.COLLECTIVE_INTERNAL_ANSWER_CHECK_ENABLED === 'true'
+    ) {
+      const internal = distillInternalOracle(validVoters.map((v) => v.output));
+      if (internal) {
+        effectiveVerifier = internal.checker;
+        internalProvenance = internal.provenance;
+        this.log.info(
+          {
+            requestId: context.requestId,
+            agreement: internal.provenance.agreement,
+            parseableCount: internal.provenance.parseableCount,
+          },
+          'Internal answer check distilled from voter agreement (weak oracle)'
+        );
+      }
+    }
+    if (effectiveVerifier) {
+      // Provenance stamped on EVERY D-15+ verification artifact; absent only on
+      // legacy pre-D-15 rows (always external).
+      const source: 'external_spec' | 'internal_self_consistency' = internalProvenance
+        ? 'internal_self_consistency'
+        : 'external_spec';
       const verified = selectWithVerification({
         synthesisText,
         candidateTexts: validVoters.map((v) => v.output),
-        checker: context.answerVerifier,
+        checker: effectiveVerifier,
         among: context.answerVerifierAmong,
         scope: context.answerVerifierScope,
         // Judge scores rank equally-verified passers (code/full-scope: the binary
@@ -832,6 +969,8 @@ export class ConsensusStrategy extends BaseStrategy {
         totalCount: verified.verify.totalCount,
         synthesisVerified: verified.synthesisVerified,
         verifiedModelId: verifiedVoter?.execution.modelId,
+        source,
+        ...(internalProvenance ? { internalProvenance } : {}),
       };
       if (verifiedVoter) {
         finalVoter = verifiedVoter;
@@ -913,6 +1052,17 @@ export class ConsensusStrategy extends BaseStrategy {
         outputLength: bestVoter.output.length,
       },
       ...(verificationArtifact ? { verification: verificationArtifact } : {}),
+      ...(pairwisePreference
+        ? {
+            pairwisePreference: {
+              preferred: pairwisePreference.preferred!,
+              margin: pairwisePreference.margin!,
+              informedFallbackMargin: informedFallbackMargin!,
+              judgeModelId: pairwisePreference.judgeModelId,
+              costUsd: pairwisePreference.costUsd,
+            },
+          }
+        : {}),
       planParity,
     };
 
@@ -992,6 +1142,114 @@ export class ConsensusStrategy extends BaseStrategy {
   // ─── Helpers ─────────────────────────────────────────────────────────
 
   /**
+   * One parallel wave of independent voter dispatches (SOTA wave 4.4 —
+   * extracted verbatim from the former inline `executionPromises` block so
+   * the adaptive fan-out loop can dispatch additional tranches). Failures
+   * become success:false executions appended to `executions` — never throws
+   * for provider errors.
+   */
+  private async dispatchVoterWave(
+    waveModels: readonly Model[],
+    request: ChatRequest,
+    context: OrchestrationContext,
+    opts: {
+      readonly reasoningEnabled: boolean;
+      readonly selectedVariant: ReturnType<ConsensusStrategy['selectPromptVariant']>;
+      readonly activeVariantId: string | undefined;
+      readonly promptSlots: Parameters<typeof PROMPTS.consensusVoter>[0];
+      readonly executions: ModelExecution[];
+    }
+  ): Promise<void> {
+    // 0007a wave 2 — one roster event per wave dispatch, before any
+    // participant responds (flag-gated inside the helper; no-op when
+    // CI_COLLECTIVE_BRANCH_EVENTS_ENABLED is off).
+    this.emitBranchRoster(context, {
+      models: waveModels.map((m) => m.id),
+      round: 0,
+    });
+    await Promise.all(
+      waveModels.map(async (model, i) => {
+        try {
+          if (!this.getAdapterForModel) {
+            throw new Error('getAdapterForModel not injected by orchestration engine');
+          }
+          const adapter = await this.getAdapterForModel(model, context);
+          if (!adapter) {
+            throw new Error(`No adapter found for model: ${model.id}`);
+          }
+          // Independent-voter framing: each voter needs clear independent framing.
+          // Bandit arm: when a variant was selected, use its content;
+          // otherwise use the canonical prompt (optionally augmented by slots).
+          const basePrompt = opts.selectedVariant
+            ? opts.selectedVariant.content
+            : PROMPTS.consensusVoter(opts.promptSlots);
+          const voterSystemPrompt = this.withReasoningPrompt(basePrompt, request, model);
+          const voterRequest: ChatRequest = {
+            ...request,
+            messages: [{ role: 'system', content: voterSystemPrompt }, ...request.messages],
+          };
+
+          // Use BaseStrategy.executeModel() for bulkhead, retry, metrics, tracing.
+          // Branch identity (F3-EXPAND parity, preserved from the pre-wave-4.4
+          // inline block during reconciliation): voter position feeds tracing.
+          const branch = { index: i, total: waveModels.length, round: 0, context };
+          const execution = opts.reasoningEnabled
+            ? await this.executeModelWithReasoning(adapter, model, voterRequest, 'voter', context.signal, branch)
+            : await this.executeModel(adapter, model, voterRequest, 'voter', context.signal, branch);
+
+          // Tag execution with variant/slot metadata for the feedback loop.
+          // F4-INT: promptKey is required alongside promptVariantId for the bandit
+          // to know which arm to reward. Without it, the feedback collector silently
+          // skips the bandit update.
+          if (opts.activeVariantId) {
+            execution.promptVariantId = opts.activeVariantId;
+            execution.promptKey = 'consensusVoter';
+          }
+          if (opts.promptSlots) {
+            const { hashSlotValues } = await import('../prompts/prompt-slots');
+            execution.promptSlotHash = hashSlotValues(opts.promptSlots);
+          }
+
+          opts.executions.push(execution);
+        } catch (error: unknown) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          this.log.error(
+            { error: errorMessage, model: model.name },
+            'Model execution failed in consensus'
+          );
+
+          const execution: ModelExecution = {
+            modelId: model.id,
+            modelName: model.name,
+            role: 'voter',
+            request,
+            response: {
+              id: `error-${Date.now()}`,
+              object: 'chat.completion',
+              created: Math.floor(Date.now() / 1000),
+              model: model.name,
+              choices: [
+                {
+                  index: 0,
+                  message: { role: 'assistant', content: '' },
+                  finish_reason: 'stop',
+                  logprobs: null,
+                },
+              ],
+            },
+            cost: 0,
+            durationMs: 0,
+            success: false,
+            error: errorMessage,
+          };
+
+          opts.executions.push(execution);
+        }
+      })
+    );
+  }
+
+  /**
    * Pre-synthesis short-circuit detection (2026-07-03). Returns the voter to
    * serve directly — skipping the synthesizer subcall and its evaluation —
    * when a signal stronger than the judge already determines the answer, or
@@ -1002,12 +1260,29 @@ export class ConsensusStrategy extends BaseStrategy {
     context: OrchestrationContext,
     validVoters: readonly EvaluatedVoterRecord[]
   ): PreSynthesisShortCircuit | null {
-    // 1) Objective checker — the best-of-N verification lever (#2).
-    if (context.answerVerifier) {
+    // 1) Objective checker — the best-of-N verification lever (#2). D-15: with
+    // COLLECTIVE_INTERNAL_ANSWER_CHECK_ENABLED and NO external spec, a weak
+    // oracle distilled from voter agreement arms here too (supermajority of
+    // explicit FINAL answers) — a strongly-agreed voter can then skip the
+    // synthesis. The external spec ALWAYS wins.
+    let verifier = context.answerVerifier;
+    let internalProvenance: InternalOracleProvenance | undefined;
+    if (!verifier && process.env.COLLECTIVE_INTERNAL_ANSWER_CHECK_ENABLED === 'true') {
+      const internal = distillInternalOracle(validVoters.map((v) => v.output));
+      if (internal) {
+        verifier = internal.checker;
+        internalProvenance = internal.provenance;
+      }
+    }
+    if (verifier) {
+      // Same provenance contract as the post-synthesis site.
+      const source: 'external_spec' | 'internal_self_consistency' = internalProvenance
+        ? 'internal_self_consistency'
+        : 'external_spec';
       const verified = selectWithVerification({
         synthesisText: null, // no synthesis yet — voters-only decision
         candidateTexts: validVoters.map((v) => v.output),
-        checker: context.answerVerifier,
+        checker: verifier,
         among: context.answerVerifierAmong,
         scope: context.answerVerifierScope,
         // Same passer re-ranking as the post-synthesis site: serve the best
@@ -1032,10 +1307,19 @@ export class ConsensusStrategy extends BaseStrategy {
             totalCount: verified.verify.totalCount,
             synthesisVerified: false,
             verifiedModelId: voter.execution.modelId,
+            source,
+            ...(internalProvenance ? { internalProvenance } : {}),
           },
-          observerSummary:
-            `Synthesis skipped: checker-verified answer from ${voter.execution.modelId} ` +
-            `(${verified.verify.verifiedCount}/${verified.verify.totalCount} candidates passed).`,
+          observerSummary: withGateMethod(
+            internalProvenance
+              ? `Synthesis skipped: WEAK internal oracle (self-consistency of ` +
+                  `${internalProvenance.parseableCount} FINAL voters, agreement ` +
+                  `${(internalProvenance.agreement * 100).toFixed(0)}%) verified the answer from ` +
+                  `${voter.execution.modelId} — NOT an objective external check.`
+              : `Synthesis skipped: checker-verified answer from ${voter.execution.modelId} ` +
+                `(${verified.verify.verifiedCount}/${verified.verify.totalCount} candidates passed).`,
+            verified.verify.method
+          ),
         };
       }
     }
@@ -1074,9 +1358,11 @@ export class ConsensusStrategy extends BaseStrategy {
               parseableCount: parseable.length,
               voterCount: validVoters.length,
             },
-            observerSummary:
+            observerSummary: withEvidenceLimitation(
               `Synthesis skipped: ${(agreement * 100).toFixed(0)}% voter agreement on the same ` +
-              `answer (${parseable.length}/${validVoters.length} parseable).`,
+                `answer (${parseable.length}/${validVoters.length} parseable).`,
+              'agreement'
+            ),
           };
         }
       }
@@ -1177,43 +1463,43 @@ export class ConsensusStrategy extends BaseStrategy {
   }
 
   supportsStreaming(): boolean {
-    // Streaming is disabled until the evaluator/outlier/fallback pipeline
-    // is wired into the streaming path. Engines MUST fall back to
-    // execute() for consensus. See `executeStream()` below for the
-    // explicit block + rationale.
-    return false;
+    // R2-14: off by default, the engine runs execute() (see consensus-early-exit-stream.ts).
+    return consensusStreamsEarly();
   }
 
   /**
-   * Streaming path is BLOCKED.
-   *
-   * The previous streaming implementation fanned-out + synthesised without
-   * going through the evaluator, outlier detector, or final-selector —
-   * meaning it could silently emit a synthesis response that the
-   * non-streaming execute() would have rejected via best-individual
-   * fallback. Until parity is implemented, calling executeStream()
-   * throws explicitly so callers don't accidentally bypass evaluation.
-   *
-   * Engines should check `supportsStreaming()` before calling this path
-   * (it returns false). If you reach this method, that contract was
-   * violated upstream.
+   * Streaming consensus (CONSENSUS_STREAM_MODE=early_exit): streams a voter an
+   * objective verifier passed or a strict majority agreed on, after aborting
+   * the other voters; otherwise the full execute() pipeline answers. With the
+   * mode off the engine never calls this (supportsStreaming() is false), and a
+   * caller that does gets the explicit error instead of an unevaluated answer.
    */
-  async *executeStream(
-    _request: ChatRequest,
-    _context: OrchestrationContext
-  ): AsyncGenerator<ChatResponse, void, unknown> {
-    throw new Error(
-      'ConsensusStrategy.executeStream() is disabled: streaming would bypass the ' +
-        'evaluator/outlier/fallback pipeline. Engines must use execute() until ' +
-        'streaming parity lands. supportsStreaming() returns false to enforce this.'
-    );
-    // Original streaming body removed (deletion preserves the property
-    // that there is exactly ONE runtime path through consensus, and it
-    // goes through evaluator + outlier + fallback). Re-enabling streaming
-    // requires implementing the full pipeline in the streaming variant.
-    // Unreachable (the throw above always fires). Kept only to satisfy the
-    // require-yield lint rule; narrowAs is the sanctioned cast (no `as unknown as`).
-    yield* narrowAs<AsyncGenerator<ChatResponse, void, unknown>>([]);
+  async *executeStream(request: ChatRequest, context: OrchestrationContext): AsyncGenerator<ChatResponse, void, unknown> {
+    if (!consensusStreamsEarly()) {
+      throw new Error('ConsensusStrategy.executeStream() is disabled (CONSENSUS_STREAM_MODE=off): streaming would bypass the evaluator; engines must use execute().');
+    }
+    const checker = context.answerVerifier;
+    yield* streamConsensusWithEarlyExit({
+      selectVoters: async () => {
+        const models = this.getEligibleModels(context);
+        return models.length < 3 ? [] : this.selectDiverseModels(models, Math.min(5, models.length), context, request);
+      },
+      runVoter: async (model, signal) => {
+        const adapter = await this.getAdapterForModel?.(model, context);
+        if (!adapter) throw new Error(`No adapter found for model: ${model.id}`);
+        const prompt = this.withReasoningPrompt(PROMPTS.consensusVoter(), request, model);
+        const execution = await this.executeModel(adapter, model, earlyExitVoterRequest(request, prompt), 'voter', signal);
+        if (!execution.success) throw new Error(execution.error ?? 'voter failed');
+        const content = execution.response.choices?.[0]?.message?.content;
+        return { content: typeof content === 'string' ? content : '', model: model.id, costUsd: execution.cost, usage: execution.response.usage };
+      },
+      verify: checker
+        ? (content) =>
+            selectWithVerification({ synthesisText: null, candidateTexts: [content], checker, among: context.answerVerifierAmong, scope: context.answerVerifierScope, candidateScores: [1], completionAnyOf: context.answerVerifierCompletionAnyOf, candidateTruncated: [false] }).decision === 'override_to_voter'
+        : undefined,
+      fullExecute: () => this.execute(request, context),
+      signal: context.signal,
+    });
   }
 
   /**
@@ -1233,7 +1519,8 @@ export class ConsensusStrategy extends BaseStrategy {
   private async selectDiverseModels(
     models: Model[],
     count: number,
-    context?: OrchestrationContext
+    context?: OrchestrationContext,
+    request?: ChatRequest
   ): Promise<Model[]> {
     const preference = context ? resolvePreferredExecutor(models, context, []) : undefined;
 
@@ -1256,50 +1543,18 @@ export class ConsensusStrategy extends BaseStrategy {
       : models;
     const remainingCount = preference?.pinnedExecutor ? Math.max(0, count - 1) : count;
 
-    // Group remaining models by provider
-    const byProvider: Record<string, Model[]> = {};
-
-    for (const model of pool) {
-      const provider = model.provider || 'unknown';
-      if (!byProvider[provider]) {
-        byProvider[provider] = [];
-      }
-      byProvider[provider].push(model);
-    }
-
-    // Select one model from each provider (round-robin)
-    const selected: Model[] = [];
-    const providers = Object.keys(byProvider);
-    let providerIndex = 0;
-
-    while (selected.length < remainingCount && selected.length < pool.length) {
-      const provider = providers[providerIndex % providers.length];
-      const providerModels = byProvider[provider];
-
-      if (providerModels && providerModels.length > 0) {
-        // Select best model from this provider that hasn't been selected
-        const candidate = providerModels.find((m) => !selected.includes(m));
-        if (candidate) {
-          selected.push(candidate);
-        }
-      }
-
-      providerIndex++;
-
-      // Safety: Break if we've cycled through all providers
-      if (providerIndex > providers.length * remainingCount) {
-        break;
-      }
-    }
-
-    // If still need more, add remaining models
-    if (selected.length < remainingCount) {
-      for (const model of pool) {
-        if (!selected.includes(model) && selected.length < remainingCount) {
-          selected.push(model);
-        }
-      }
-    }
+    // Shared multi-axis diversity selection (selection/diversity-scorer).
+    // Replaces the legacy provider round-robin whose intra-provider pick was
+    // `find()` on pool insertion order (audit A08b 1.3) — quality is now the
+    // deterministic intra-axis tiebreak, and family/capability axes are used
+    // when the pool metadata supports them (cold-start degrades to
+    // provider + quality, i.e. the previous behavior).
+    const selected = [
+      ...selectDiverseExecutors(pool, {
+        count: remainingCount,
+        axes: request ? resolveDiversityAxisWeightsFromRequest(request) : undefined,
+      }).selected,
+    ];
 
     // Prepend the pinned executor (if any) at index 0 so the user's
     // model is the FIRST voter — keeps user intent visible in audit logs
@@ -1317,6 +1572,33 @@ type EvaluatedVoterRecord = {
   readonly evaluation: EvaluationResult;
   readonly outlierDetection: OutlierDetectionResult;
 };
+
+/**
+ * Whether the consensus synthesizer's ModelExecution literal must carry
+ * `pricingUncertain: true` (CFM_EFFECTIVE_COST, Task 4).
+ *
+ * The synthesizer literal bypasses the createModelExecution funnel, and the
+ * aggregator resolves the coordinator from the REGISTRY copy — a Model
+ * object that carries no `pricingProvenance` (only pool models enriched at
+ * the engine choke point have it). But the coordinator is PREFERRED to be
+ * one of THIS run's voters (`coordinatorCandidateModelIds`), and those voter
+ * executions went through the funnel, which stamps unknown-provenance
+ * models. So: inherit the stamp from the voter execution whose modelId
+ * matches the coordinator. When the aggregator fell back to its own catalog
+ * scan (coordinator not among the voters), no enriched model executed in
+ * that sub-call and there is no stamp to inherit — false.
+ */
+export function synthesizerPricingUncertain(
+  coordinator: { id: string; name: string } | undefined,
+  voters: ReadonlyArray<{
+    execution: Pick<ModelExecution, 'modelId' | 'pricingUncertain'>;
+  }>
+): boolean {
+  if (!coordinator) return false;
+  return voters.some(
+    (v) => v.execution.modelId === coordinator.id && v.execution.pricingUncertain === true
+  );
+}
 
 /**
  * Provider-reported truncation (finish_reason='length') for a reply. Feeds the

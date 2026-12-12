@@ -246,6 +246,7 @@ def build_staging_report(
     config: dict[str, Any],
     outcomes_total: int,
     shadow_total: int,
+    provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a staging report for human review."""
     sample_size = config.get("staging", {}).get("sample_size", 20)
@@ -263,6 +264,8 @@ def build_staging_report(
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        # Consent and measured PII status of the export these records came from (R0-33).
+        "provenance": provenance,
         "summary": {
             "outcomes_input": outcomes_total,
             "shadow_input": shadow_total,
@@ -320,6 +323,17 @@ def main(input_dir: str, config_path: str, output_dir: str) -> None:
 
     config = load_config(Path(config_path))
 
+    provenance: dict[str, Any] | None = None
+    provenance_file = inp / "provenance.json"
+    if provenance_file.exists():
+        with open(provenance_file) as f:
+            provenance = json.load(f)
+    else:
+        logger.warning(
+            "No provenance.json next to the validated records: they were not produced by "
+            "extract.py from an opt-in export, and load.py will refuse the staging output"
+        )
+
     # Load outcomes
     outcomes: list[dict[str, Any]] = []
     outcomes_file = inp / "outcomes.jsonl"
@@ -363,7 +377,9 @@ def main(input_dir: str, config_path: str, output_dir: str) -> None:
             w.write(r)
 
     # Write staging report
-    report = build_staging_report(sft_records, dpo_records, config, outcomes_total, shadow_total)
+    report = build_staging_report(
+        sft_records, dpo_records, config, outcomes_total, shadow_total, provenance
+    )
     with open(out / "staging_report.json", "w") as f:
         json.dump(report, f, indent=2, default=str)
 

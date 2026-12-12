@@ -13,6 +13,7 @@
  */
 
 import type { RequestUserContext } from './index';
+import type { PaidHandOff } from '@/services/paid-route-admission';
 
 export interface CreateThreadRequest {
   messages?: Array<{
@@ -122,6 +123,8 @@ export interface CreateRunRequest {
   stream?: boolean;
   userContext: RequestUserContext;
   requestId: string;
+  /** Server-set by the route (never read from the client body): the hold the worker settles. */
+  billing?: PaidHandOff;
 }
 
 export interface Thread {
@@ -304,6 +307,8 @@ export interface SubmitToolOutputsRequest {
   stream?: boolean;
   userContext: RequestUserContext;
   requestId: string;
+  /** Server-set by the route (never read from the client body): the hold the worker settles. */
+  billing?: PaidHandOff;
 }
 
 export interface CancelRunRequest {

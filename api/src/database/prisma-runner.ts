@@ -16,6 +16,10 @@ const prismaCLI = resolveModule.resolve('prisma/build/index.js');
 
 export const projectRoot = path.resolve(__dirname, '..', '..');
 export const prismaSchemaPath = path.resolve(projectRoot, 'prisma', 'schema.prisma');
+// Prisma 7 moved datasource.url out of schema.prisma into prisma/prisma.config.ts;
+// the CLI's auto-discovery does not resolve it, so --config must be explicit
+// (same pattern as src/database/client.ts and the CI pre-migrate step).
+export const prismaConfigPath = path.resolve(projectRoot, 'prisma', 'prisma.config.ts');
 
 export async function runPrismaCommand(args: string[]): Promise<void> {
   await runPrismaCommandWithInput(args);
@@ -23,7 +27,7 @@ export async function runPrismaCommand(args: string[]): Promise<void> {
 
 export async function runPrismaCommandWithInput(args: string[], input?: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, [prismaCLI, ...args], {
+    const child = spawn(process.execPath, [prismaCLI, ...args, '--config', prismaConfigPath], {
       cwd: projectRoot,
       env: { ...process.env },
       stdio: 'inherit',

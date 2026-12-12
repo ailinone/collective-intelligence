@@ -62,9 +62,27 @@ export function defaultAggOverride(): ConsensusAggOverride {
   };
 }
 
-/** Module shape for vi.mock('@/core/aggregation/response-aggregator'). */
-export function responseAggregatorModuleMock() {
+/**
+ * Module shape for vi.mock('@/core/aggregation/response-aggregator').
+ *
+ * Partial mock: only `getResponseAggregator` is replaced. Every other export
+ * stays real, because production code outside the aggregator imports pure
+ * helpers from this module (`sanitizeVoterOutputForSynthesis` and
+ * `buildVoterOutputBlock` through orchestration/peer-output-blocks, reached
+ * from BaseStrategy.formatReasoningForSynthesizer). A factory that returned
+ * only `getResponseAggregator` made those imports throw "No export is defined
+ * on the mock" the first time a test exercised them.
+ *
+ * `vi.importActual` (loaded lazily, so this module keeps no static
+ * dependency) bypasses the mock and cannot create a cycle inside the factory.
+ */
+export async function responseAggregatorModuleMock() {
+  const { vi } = await import('vitest');
+  const actual = await vi.importActual<typeof import('@/core/aggregation/response-aggregator')>(
+    '@/core/aggregation/response-aggregator'
+  );
   return {
+    ...actual,
     getResponseAggregator: () => ({
       aggregate: async (inputs: Array<{ modelName?: string }>, method: string) => {
         const override = globalThis.__consensusAggOverride ?? defaultAggOverride();

@@ -1,0 +1,47 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# gitleaks configuration (used by .github/workflows/security-scan.yml).
+#
+# Starts from the default ruleset and only allowlists the credentials that the
+# repository ships on purpose and that cannot be used against anything: the test
+# environment defaults. Anything else a scan reports is a finding: rotate the
+# credential first, then decide whether it belongs in .gitleaks-baseline.json
+# (what already exists in the history) or is a new inert fixture that gets a line
+# here with its reason.
+#
+# On a pull request the scan reads this file from the base branch (see the
+# workflow), and CODEOWNERS covers it: changing it is a reviewed decision.
+
+title = "ailinone ci"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test environment defaults that are not credentials of any service"
+regexes = [
+  # api/tests/test-env.ts: setMockIfNotExists('OPENAI_API_KEY', 'sk-test-mock-key-do-not-use')
+  '''sk-test-mock-[A-Za-z0-9_-]+''',
+  # api/tests/test-env.ts: STRIPE_WEBHOOK_SECRET fallback
+  '''whsec_mock\b''',
+  # api/src/api/middleware/__tests__/api-key-auth-rotation-grace.test.ts: a descriptive
+  # placeholder the test hands to a mocked key lookup; it matches no real key format.
+  '''ai1sk_rotating_key_in_its_grace_period''',
+  # api/src/core/experiment (public-suite-harness and native-baseline-client tests): placeholder
+  # keys handed to a stub transport so the tests can assert the key never reaches an output file.
+  '''gw-(?:secret|key)-0123456789\b''',
+  '''sk-test-0123456789abcdef\b''',
+  # model-stack/data/curation/__tests__/test_pii_filter_integrity.py and
+  # api/src/core/training-data/__tests__/pii-measure.test.ts: inputs of the PII detectors. The AWS key is an
+  # alphabet sequence, the JWT is the truncated jwt.io sample ({"alg":"HS256"} . {"sub":"1234567890...), the key is a counter.
+  '''AKIAABCDEFGHIJKLMNOP\b''',
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0NTY3ODkw\.SflKxwRJSMeKKF2QT4''',
+  '''abcdef123456\b''',
+]

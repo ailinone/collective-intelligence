@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * LOTE AT — `EvaluatorInput.candidate` additive-widening regression test.
+ * `EvaluatorInput.candidate` additive-widening regression test.
  *
  * `candidate` is a brand-new, optional field. Every EXISTING evaluator
  * implementation must keep scoring `output` exactly as before, whether or

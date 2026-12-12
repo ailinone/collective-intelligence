@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * fenced-deliverable-artifact.test.ts — LOTE AS artifact-modality check
+ * fenced-deliverable-artifact.test.ts — artifact-modality check
  * (2026-09-06)
  *
  * Scoping check confirmed a real, narrow gap: no code path anywhere scanned

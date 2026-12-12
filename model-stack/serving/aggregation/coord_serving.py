@@ -71,6 +71,7 @@ from data.feedback.teacher_traces import (
     prune_old_traces,
     retention_days_from_env,
 )
+from serving.aggregation.confidence_kind import ConfidenceKind
 from serving.aggregation.mock_cascade import mock_cascade_decide
 from serving.aggregation.teacher_proxy import TeacherProxy, TeacherProxyConfig
 from serving.aggregation.tiered_voter import (
@@ -197,6 +198,8 @@ class CoordinatorVoteOut(BaseModel):
     role: str
     reason: str
     confidence: float
+    # What `confidence` is; see serving/aggregation/confidence_kind.py.
+    confidenceKind: ConfidenceKind = "unknown"
     rationale: str | None = None
     features: dict[str, Any] = Field(default_factory=dict)
 
@@ -215,6 +218,10 @@ class AggregatedEnsembleDecisionOut(BaseModel):
     reason: str
     scheduler: str
     confidence: float
+    # What `confidence` is. Additive: a consumer built before this field
+    # ignores it, and one reading a producer without it must treat absence as
+    # "unknown" (see INTEGRATION_CONTRACT.md).
+    confidenceKind: ConfidenceKind = "unknown"
     aggregationMethod: str
     tierResults: list[TierResultOut]
     voteDistribution: dict[str, int]
@@ -253,6 +260,7 @@ def _decision_to_output(decision: AggregatedDecision) -> AggregatedEnsembleDecis
         reason=decision.reason,
         scheduler=decision.scheduler,
         confidence=decision.confidence,
+        confidenceKind=decision.confidence_kind,
         aggregationMethod=decision.aggregation_method,
         tierResults=[
             TierResultOut(
@@ -265,6 +273,7 @@ def _decision_to_output(decision: AggregatedDecision) -> AggregatedEnsembleDecis
                         role=v.role,
                         reason=v.reason,
                         confidence=v.confidence,
+                        confidenceKind=v.confidence_kind,
                         rationale=v.rationale,
                         features=dict(v.features),
                     )
@@ -359,6 +368,15 @@ TRACE_WRITES = Counter(
     ["status"],
     registry=PROM_REGISTRY,
 )
+# Which kind of number `confidence` was in each served decision. Labels are all
+# closed sets (ServingMode, the request's strategy Literal, ConfidenceKind), so
+# cardinality is bounded. Observability only: nothing reads it to decide.
+CONFIDENCE_KIND_COUNT = Counter(
+    "coord_ensemble_confidence_kind_total",
+    "Decisions served, by the provenance of their confidence value",
+    ["mode", "strategy", "confidence_kind"],
+    registry=PROM_REGISTRY,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -371,8 +389,8 @@ class AppState:
     teacher_proxy: TeacherProxy | None = None
     trace_writer: TeacherTraceWriter | None = None
     write_traces: bool = True
-    # Bearer token gating /v1/ensemble/decide. Empty string disables auth
-    # (dev / single-tenant compose). When set, callers must pass
+    # Bearer token gating /v1/ensemble/decide. Empty only when the operator
+    # opted out explicitly (see resolve_auth_token). Callers must pass
     # `Authorization: Bearer <token>` matching exactly. Health probes
     # (/health, /ready, /metrics) are intentionally unauthenticated so
     # k8s/swarm orchestrators can read them without a credential.
@@ -382,10 +400,36 @@ class AppState:
 STATE = AppState()
 
 
+_ALLOW_UNAUTHENTICATED_ENV = "COORD_SERVING_ALLOW_UNAUTHENTICATED"
+
+
+def resolve_auth_token() -> str:
+    """Read COORD_SERVING_AUTH_TOKEN and refuse to run without one.
+
+    An empty token used to disable auth silently, so a deploy whose secret
+    failed to mount served /v1/ensemble/decide to anyone on the network.
+    Running without a token now requires the explicit opt-in
+    COORD_SERVING_ALLOW_UNAUTHENTICATED=true (local development only).
+    """
+    token = os.environ.get("COORD_SERVING_AUTH_TOKEN", "").strip()
+    if token:
+        return token
+    if os.environ.get(_ALLOW_UNAUTHENTICATED_ENV, "").strip().lower() == "true":
+        logger.warning(
+            "coord_serving running WITHOUT auth (%s=true); never do this outside local dev",
+            _ALLOW_UNAUTHENTICATED_ENV,
+        )
+        return ""
+    raise RuntimeError(
+        "COORD_SERVING_AUTH_TOKEN is empty: refusing to start. Mount the token "
+        f"secret, or set {_ALLOW_UNAUTHENTICATED_ENV}=true for local development."
+    )
+
+
 def _require_auth(authorization: str | None = Header(default=None)) -> None:
     """FastAPI dependency: verify Bearer token when configured.
 
-    No-op when STATE.auth_token is empty (dev default). When set,
+    No-op only when the operator opted out at boot (resolve_auth_token). Otherwise
     rejects 401 unless the Authorization header matches exactly via
     `hmac.compare_digest` to avoid timing leaks. The header check is
     case-insensitive on the "Bearer" prefix per RFC 6750.
@@ -523,7 +567,7 @@ def _require_rate_limit(request: Request) -> None:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Startup + shutdown hooks."""
     STATE.serving_mode = get_serving_mode()
-    STATE.auth_token = os.environ.get("COORD_SERVING_AUTH_TOKEN", "").strip()
+    STATE.auth_token = resolve_auth_token()
     logger.info(
         "coord_serving starting in mode=%s auth=%s",
         STATE.serving_mode.value,
@@ -583,19 +627,17 @@ app = FastAPI(
 def _load_allowed_origins() -> list[str]:
     """Read COORD_SERVING_ALLOWED_ORIGINS — comma-separated allowlist.
 
-    Default is `*` (open) — appropriate for dev / single-tenant compose
-    where coord-serving sits on a private network. Production should
-    set this to the api hostname(s) only, e.g.:
+    Default is closed (no browser origin allowed): coord-serving is called
+    server-to-server by ci-api, which sends no Origin header and is not
+    subject to CORS. A browser origin must be listed explicitly, e.g.:
 
         COORD_SERVING_ALLOWED_ORIGINS=https://api.ailin.one
 
-    Empty string is also treated as `*` for safety (a missing env var
-    should not silently disable CORS — the operator must opt-in to
-    tightening explicitly).
+    `*` is honoured only when written explicitly.
     """
     raw = os.environ.get("COORD_SERVING_ALLOWED_ORIGINS", "").strip()
     if not raw:
-        return ["*"]
+        return []
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
 
@@ -693,6 +735,11 @@ async def decide(req: EnsembleDecisionRequest, request: Request) -> EnsembleDeci
             decision_type=req.decisionType,
             status=status,
         ).inc()
+        CONFIDENCE_KIND_COUNT.labels(
+            mode=STATE.serving_mode.value,
+            strategy=req.strategy,
+            confidence_kind=decision.confidence_kind,
+        ).inc()
 
         return EnsembleDecisionResponse(
             decision=_decision_to_output(decision),
@@ -737,7 +784,7 @@ def main() -> None:
         level=os.environ.get("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
-    host = os.environ.get("COORD_SERVING_HOST", "0.0.0.0")
+    host = os.environ.get("COORD_SERVING_HOST", "127.0.0.1")
     port = int(os.environ.get("COORD_SERVING_PORT", "8090"))
     uvicorn.run(
         app,

@@ -28,7 +28,7 @@
  *     OTEL trace_ids, our internal request_ids, and envelope identifiers.
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 
 // ─── Schema Version ──────────────────────────────────────────────────────
 

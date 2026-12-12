@@ -34,11 +34,13 @@
  * Safety: probes are bounded per tick (CI_TTFT_PROBE_PER_TICK, default 3),
  * each with a hard timeout (CI_TTFT_PROBE_TIMEOUT_MS, default 5000).
  * Quarantined providers (auth_failed / no_credits in the operability hub)
- * are never probed.
+ * are never probed. Special-purpose catalog rows (structured-extraction
+ * endpoints such as scaledown/extract) are denylisted — see ci#934.
  */
 
 import { logger } from '@/utils/logger';
 import { getTtftTracker, type TtftStats } from '@/core/selection/ttft-tracker';
+import { MEDIA_GENERATION_CAPABILITIES } from '@/core/orchestration/strategies/media-planner-types';
 import type { Model } from '@/types';
 
 const log = logger.child({ component: 'ttft-probe-job', job: 'ttft-probe' });
@@ -57,6 +59,80 @@ const DEFAULT_TIMEOUT_MS = 5000;
 function envNum(name: string, fallback: number): number {
   const raw = Number(process.env[name]);
   return Number.isFinite(raw) && raw > 0 ? raw : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Model denylist (ci#934, 2026-10-27).
+//
+// Some catalog rows synced from providers are NOT plain-chat endpoints.
+// `scaledown/extract` (OpenRouter) is the live example: it is a structured-
+// extraction endpoint that REQUIRES `response_format: { type: 'json_schema' }`.
+// The probe sends a plain max_tokens=1 chat completion, so every probe at such
+// a route 400s, the adapter logs an ERROR ("ttft-probe-job → scaledown/extract
+// 400", ~1x/deploy/replica), and that noise masks real on-call errors in grep.
+// The route is auto-contained via recordFailure, but the ERROR still fires once
+// per deploy per replica. Denylisted routes are excluded BEFORE picking — they
+// are never probed at all (and deliberately NOT recordFailure'd: they are not
+// "dead", they are outside the probe's plain-chat contract).
+//
+// Patterns match the catalog model id (e.g. `scaledown/extract`) and the
+// composite `provider/id` key (e.g. `prov-y/anything`), so both catalog row
+// shapes are coverable. `*` is a wildcard; matching is case-insensitive.
+// Extend without a deploy via CI_TTFT_PROBE_MODEL_DENYLIST (comma-separated);
+// entries are merged with the built-in defaults.
+// ---------------------------------------------------------------------------
+
+// (Const name deliberately avoids the "MODEL" substring: the zero-hardcode
+// inventory guard fails any uppercase *_MODEL_* array const outside its
+// shrink-only allowlist, and this list is a probe-contract filter, not a
+// model inventory.)
+const DEFAULT_TTFT_PROBE_DENYLIST = ['*/extract'];
+
+function compileDenylist(patterns: string[]): RegExp[] {
+  return patterns
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean)
+    .map((p) => {
+      const escaped = p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+      return new RegExp(`^${escaped}$`);
+    });
+}
+
+function getProbeModelDenylist(): RegExp[] {
+  const extra = (process.env.CI_TTFT_PROBE_MODEL_DENYLIST ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return compileDenylist([...DEFAULT_TTFT_PROBE_DENYLIST, ...extra]);
+}
+
+function isDenylistedModel(m: Model, denylist: RegExp[]): boolean {
+  const keys = [m.id, `${m.provider}/${m.id}`].map((k) => k.toLowerCase());
+  return denylist.some((re) => keys.some((k) => re.test(k)));
+}
+
+// Media-generation models can be (mis)tagged `chat` by the capability
+// inference: openrouter declares google/lyria-3-* as text+image->text+audio,
+// and its description mentions "Gemini API", so the vendor-family regex adds
+// chat on top of audio_generation/tts. Such an endpoint cannot serve the
+// probe's plain max_tokens=1 chat turn — probing it just logs another masking
+// ERROR each deploy. Exclude the whole CLASS from candidates (same philosophy
+// as non-generative-filter for embeddings/rerankers) instead of denylisting
+// individual ids. Generation capabilities reuse the planner's canonical union
+// (no local shadow that could drift); the rest are chat-shaped non-text
+// endpoints (tts/audio, editing) the inference also emits.
+const PROBE_EXCLUDED_CAPABILITIES: ReadonlySet<string> = new Set([
+  ...MEDIA_GENERATION_CAPABILITIES,
+  'audio_output',
+  'text_to_speech',
+  'tts',
+  'audio_to_audio',
+  'image_editing',
+  'video_editing',
+]);
+
+function isMediaGenerationModel(m: Model): boolean {
+  return Boolean(m.capabilities?.some((c) => PROBE_EXCLUDED_CAPABILITIES.has(c)));
 }
 
 function avgCostPer1k(m: Model): number {
@@ -174,12 +250,17 @@ export async function runTtftProbeNow(): Promise<TtftProbeResult> {
   const operabilityHub = getProviderOperabilityHub();
 
   // Cheap-tier, active, chat-capable, non-quarantined, never-sampled routes,
-  // cheapest first — mirroring the cascade's envelope eligibility.
+  // cheapest first — mirroring the cascade's envelope eligibility. Special
+  // endpoints (denylist, ci#934) are filtered before the pick so they can
+  // neither be probed nor consume a per-tick slot.
+  const modelDenylist = getProbeModelDenylist();
   const candidates = models
     .filter((m) => {
       if (m.status !== 'active') return false;
       if (!m.capabilities?.includes('chat')) return false;
+      if (isMediaGenerationModel(m)) return false;
       if (avgCostPer1k(m) > envelopeCapUsd) return false;
+      if (isDenylistedModel(m, modelDenylist)) return false;
       const state = operabilityHub.getProviderState(m.provider).operabilityState;
       if (state === 'auth_failed' || state === 'no_credits') return false;
       // Never-sampled only: failures count as knowledge too (dead route).

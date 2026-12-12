@@ -42,7 +42,7 @@ export const METRIC_NAMES = Object.freeze({
   PROVIDER_DISCOVERED_TOTAL: 'provider_discovered_total',
   PROVIDER_DISCOVERY_DURATION_MS: 'provider_discovery_duration_ms',
   /**
-   * Per-provider discovery probe latency (2026-09-04, LOTE AK).
+   * Per-provider discovery probe latency (2026-09-04).
    *
    * `PROVIDER_DISCOVERY_DURATION_MS` above is the WHOLE-RUN wall clock with
    * no labels, so it could answer "was the sweep slow?" but never "which
@@ -64,6 +64,8 @@ export const METRIC_NAMES = Object.freeze({
   KNOWN_BAD_SKIP_LATENCY_MS: 'known_bad_skip_latency_ms',
   DEAD_PROVIDER_HTTP_ATTEMPT_TOTAL: 'dead_provider_http_attempt_total',
   PROVIDER_ERROR_CLASS_TOTAL: 'provider_error_class_total',
+  CATALOG_QUARANTINE_TOTAL: 'catalog_quarantine_total',
+  SAFETY_QUORUM_ARBITRATION_TOTAL: 'safety_quorum_arbitration_total',
   SERIAL_DEAD_PROVIDER_LATENCY_MS: 'serial_dead_provider_latency_ms',
   TIMEOUT_WASTE_LATENCY_MS: 'timeout_waste_latency_ms',
   EMBEDDING_PIPELINE_RUN_TOTAL: 'embedding_pipeline_run_total',
@@ -75,7 +77,7 @@ export const METRIC_NAMES = Object.freeze({
   TEI_HEALTH_STATE: 'tei_health_state',
   EMBEDDING_CACHE_HIT_RATE: 'embedding_cache_hit_rate',
   /**
-   * Latency of ONE embedding computation against TEI (2026-09-04, LOTE AK).
+   * Latency of ONE embedding computation against TEI (2026-09-04).
    *
    * The embedding cache used to record this under
    * `PROVIDER_DISCOVERY_DURATION_MS`, which is a different subsystem
@@ -85,14 +87,14 @@ export const METRIC_NAMES = Object.freeze({
   EMBEDDING_COMPUTE_DURATION_MS: 'embedding_compute_duration_ms',
   /**
    * kNN search time inside the SemanticIndex, isolated from the embedding
-   * round-trip and the pool filter around it (2026-09-04, LOTE AK).
+   * round-trip and the pool filter around it (2026-09-04).
    * `CANDIDATE_RESOLUTION_LATENCY_MS` times the whole resolve, so a slow
    * TEI and a slow index were indistinguishable in it.
    */
   SEMANTIC_INDEX_SEARCH_LATENCY_MS: 'semantic_index_search_latency_ms',
   CANDIDATE_RESOLUTION_LATENCY_MS: 'candidate_resolution_latency_ms',
   /**
-   * Capability probes (2026-09-04, LOTE AK) — the lazy function-calling
+   * Capability probes (2026-09-04) — the lazy function-calling
    * probe and any future capability probe on the same pattern. It kept
    * process-local counters reachable only via `getProbeStats()` plus log
    * lines, so probe volume, verdict mix and cost were invisible to
@@ -136,7 +138,7 @@ export const METRIC_NAMES = Object.freeze({
   LLM_JUDGE_RESULT_TOTAL: 'llm_judge_result_total',
   LLM_JUDGE_LATENCY_MS: 'llm_judge_latency_ms',
   LLM_JUDGE_SCORE: 'llm_judge_score',
-  // ─── Retrieval + rerank (LOTE AP, 2026-09-05) ──────────────────────────
+  // ─── Retrieval + rerank (2026-09-05) ──────────────────────────
   /**
    * Two-stage retrieval executions. `outcome` separates a retrieval that
    * returned chunks from one that found none — an empty corpus and a broken
@@ -148,7 +150,7 @@ export const METRIC_NAMES = Object.freeze({
   RETRIEVAL_REQUEST_TOTAL: 'retrieval_request_total',
   RETRIEVAL_LATENCY_MS: 'retrieval_latency_ms',
   /**
-   * PDF understanding by extraction path (LOTE AP). `path` distinguishes a
+   * PDF understanding by extraction path. `path` distinguishes a
    * document answered from its native text layer from one that needed page
    * rasterization + a vision model (the OCR fallback), and `hybrid` from
    * both. The two cost and take wildly different amounts of time, so a shift
@@ -159,7 +161,7 @@ export const METRIC_NAMES = Object.freeze({
   PDF_ANALYSIS_LATENCY_MS: 'pdf_analysis_latency_ms',
   /** Pages rasterized for the vision-OCR fallback, so its cost is countable. */
   PDF_OCR_PAGES_TOTAL: 'pdf_ocr_pages_total',
-  // ─── Agentic sandbox (ADR-024, LOTE AV, 2026-09-06) ────────────────────
+  // ─── Agentic sandbox (ADR-024, 2026-09-06) ────────────────────
   /**
    * Every `execInSandbox` terminal outcome (ok/blocked/timeout/error/oom),
    * labeled by the network mode actually in force. `computer_use`, `mcp`
@@ -285,6 +287,16 @@ const METRIC_DEFS: Record<
     kind: 'counter',
     help: 'Provider errors classified by ProviderErrorClass',
     labels: ['providerId', 'errorClass'],
+  },
+  [METRIC_NAMES.CATALOG_QUARANTINE_TOTAL]: {
+    kind: 'counter',
+    help: 'Catalog-freshness quarantine decisions per provider (shadow = logged only, quarantine = routing-excluded)',
+    labels: ['providerId', 'outcome'],
+  },
+  [METRIC_NAMES.SAFETY_QUORUM_ARBITRATION_TOTAL]: {
+    kind: 'counter',
+    help: 'Safety-quorum close-vote LLM arbitration outcomes (applied = verdict replaced keyword tally, degraded = arbitration failed and keyword verdict stands)',
+    labels: ['outcome'],
   },
   [METRIC_NAMES.SERIAL_DEAD_PROVIDER_LATENCY_MS]: {
     kind: 'histogram',

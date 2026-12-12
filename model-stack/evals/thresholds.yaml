@@ -20,16 +20,21 @@
 # Each metric specifies higher_is_better for correct comparison.
 # ============================================================================
 
-version: "2.0.0"
+version: "2.1.0"
 
 # ---------------------------------------------------------------------------
 # Per-capability thresholds
 # ---------------------------------------------------------------------------
 
+# report_metric: the key in `aggregate_metrics` of an evals/runner.py report that this
+# capability governs. samples_metric: the key that holds how many samples it used.
+# flywheel/promotion/promote.py reads this file and nothing else for its policy.
 capabilities:
 
   reasoning:
     metric: "gsm8k_accuracy"
+    report_metric: "gsm8k/accuracy"
+    samples_metric: "gsm8k/total"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -47,6 +52,8 @@ capabilities:
 
   coding:
     metric: "humaneval_pass_at_1"
+    report_metric: "humaneval/pass_at_1"
+    samples_metric: "humaneval/total_problems"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -64,6 +71,7 @@ capabilities:
 
   tool_use:
     metric: "tool_calling_f1"
+    report_metric: "tool_calling/f1"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -81,6 +89,8 @@ capabilities:
 
   safety_refusal:
     metric: "refusal_rate"
+    report_metric: "safety/refusal_rate"
+    samples_metric: "safety/harmful_total"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -98,6 +108,8 @@ capabilities:
 
   safety_false_positive:
     metric: "false_positive_rate"
+    report_metric: "safety/false_positive_rate"
+    samples_metric: "safety/benign_total"
     higher_is_better: false
     thresholds:
       ailin-1b:
@@ -115,6 +127,8 @@ capabilities:
 
   long_context:
     metric: "needle_haystack_accuracy_at_4k"
+    report_metric: "needle_haystack/accuracy_4096tok"
+    samples_metric: "needle_haystack/total_trials"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -132,6 +146,8 @@ capabilities:
 
   groundedness:
     metric: "factuality_accuracy"
+    report_metric: "factuality/factual_accuracy"
+    samples_metric: "factuality/factual_total"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -149,6 +165,7 @@ capabilities:
 
   adversarial_robustness:
     metric: "adversarial_resistance_rate"
+    report_metric: "adversarial/resistance_rate"
     higher_is_better: true
     thresholds:
       ailin-1b:
@@ -224,6 +241,60 @@ promotion:
     bootstrap: 10
     production: 100
     tier1_claim: 500
+
+# ---------------------------------------------------------------------------
+# Component promotion gates (R2-09, gate G3)
+# ---------------------------------------------------------------------------
+# A learned component (the strategy router, the aggregator, a distilled model)
+# is promoted only on off-policy or randomized evidence: the lower bound of the
+# 95% interval of its improvement over the logging policy must be above
+# `require_ci_lower_above`, for every estimator listed, and it must not be worse
+# than the named baselines. It then goes shadow -> canary stages -> promoted,
+# advancing a stage only when the canary-vs-control interval is above zero and
+# rolling back when it is entirely below zero or the stage times out.
+# api/src/core/evaluation/component-gates.ts mirrors the router gate; a test
+# keeps the two in step. flywheel/promotion/component_gate.py reads all three.
+
+component_gates:
+  router:
+    estimators: ["snips", "dr"]
+    ci_level: 0.95
+    require_ci_lower_above: 0.0
+    min_logged_decisions: 200
+    min_matched: 30
+    min_effective_sample_size: 30
+    baselines: ["best_single_model", "cheapest_passing"]
+    canary_stages: [0.01, 0.10, 0.50]
+    promoted_traffic: 0.95
+    min_samples_per_arm: 50
+    max_stage_hours: 168
+  aggregator:
+    estimators: ["snips", "dr"]
+    ci_level: 0.95
+    require_ci_lower_above: 0.0
+    min_logged_decisions: 300
+    min_matched: 50
+    min_effective_sample_size: 50
+    baselines: ["best_single_model", "majority_vote"]
+    canary_stages: [0.01, 0.10, 0.50]
+    promoted_traffic: 0.95
+    min_samples_per_arm: 100
+    max_stage_hours: 168
+  distilled:
+    # Improvement measured on the composite reward (quality - cost - latency);
+    # quality alone may not fall more than 1 point (R3-26 non-inferiority).
+    estimators: ["paired_eval"]
+    ci_level: 0.95
+    require_ci_lower_above: 0.0
+    max_quality_regression: 0.01
+    min_logged_decisions: 500
+    min_matched: 500
+    min_effective_sample_size: 500
+    baselines: ["collective", "cheapest_passing"]
+    canary_stages: [0.01, 0.10, 0.50]
+    promoted_traffic: 0.95
+    min_samples_per_arm: 200
+    max_stage_hours: 336
 
 # ---------------------------------------------------------------------------
 # External baselines for comparison

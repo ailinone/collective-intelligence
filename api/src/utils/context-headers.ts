@@ -75,6 +75,12 @@ function resolveWorkspaceHeader(
 /**
  * Resolve canonical identity context at service boundaries.
  *
+ * SECURITY: every value here is read from request headers / query, i.e. chosen
+ * by the caller unless the edge strips it. It is a routing HINT only: never use
+ * it as a rate-limit key, audit/log identity or authorization input — use the
+ * identity the auth middleware validated (`request.tenantContext`,
+ * `request.apiKey`, `request.userId`) for those.
+ *
  * Canonical semantics:
  * - `organizationId` is canonical in CI API.
  * - `tenant_id` is accepted as alias and translated explicitly.

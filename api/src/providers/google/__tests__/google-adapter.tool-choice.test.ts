@@ -27,16 +27,16 @@ import { GoogleAdapter } from '@/providers/google/google-adapter';
 import type { ChatRequest } from '@/types';
 
 interface CapturedRequest {
-  tools?: unknown;
-  toolConfig?: { functionCallingConfig: { mode: string; allowedFunctionNames?: string[] } };
+  config?: {
+    tools?: unknown;
+    toolConfig?: { functionCallingConfig: { mode: string; allowedFunctionNames?: string[] } };
+  };
 }
 
 function fakeResponse() {
   return {
-    response: {
-      candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
-      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
-    },
+    candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
   };
 }
 
@@ -45,20 +45,21 @@ function buildAdapter() {
   const adapter = new GoogleAdapter({ apiKey: 'AIzaTestKeyNotReal000000000000000' });
   let capturedRequest: CapturedRequest | undefined;
 
-  const fakeModel = {
-    generateContent: async (req: CapturedRequest) => {
-      capturedRequest = req;
-      return fakeResponse();
-    },
-    generateContentStream: async (req: CapturedRequest) => {
-      capturedRequest = req;
-      async function* empty() {
-        yield { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
-      }
-      return { stream: empty() };
+  const fakeClient = {
+    models: {
+      generateContent: async (req: CapturedRequest) => {
+        capturedRequest = req;
+        return fakeResponse();
+      },
+      generateContentStream: async (req: CapturedRequest) => {
+        capturedRequest = req;
+        async function* empty() {
+          yield { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
+        }
+        return empty();
+      },
     },
   };
-  const fakeClient = { getGenerativeModel: () => fakeModel };
   (adapter as unknown as { client: unknown }).client = fakeClient;
   (adapter as unknown as { clientPool: unknown[] }).clientPool = [fakeClient];
   (adapter as unknown as { getRequestClient(): unknown }).getRequestClient = () => fakeClient;
@@ -109,19 +110,19 @@ describe.each([
   it("maps 'auto' to functionCallingConfig.mode='AUTO'", async () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await run(adapter, baseRequest({ tool_choice: 'auto' }));
-    expect(getCapturedRequest()?.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
+    expect(getCapturedRequest()?.config?.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
   });
 
   it("maps 'none' to functionCallingConfig.mode='NONE'", async () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await run(adapter, baseRequest({ tool_choice: 'none' }));
-    expect(getCapturedRequest()?.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
+    expect(getCapturedRequest()?.config?.toolConfig).toEqual({ functionCallingConfig: { mode: 'NONE' } });
   });
 
   it("maps 'required' to functionCallingConfig.mode='ANY' — NOT the same as 'auto'", async () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await run(adapter, baseRequest({ tool_choice: 'required' as ChatRequest['tool_choice'] }));
-    expect(getCapturedRequest()?.toolConfig).toEqual({ functionCallingConfig: { mode: 'ANY' } });
+    expect(getCapturedRequest()?.config?.toolConfig).toEqual({ functionCallingConfig: { mode: 'ANY' } });
   });
 
   it('maps a forced function choice to mode=ANY + allowedFunctionNames', async () => {
@@ -130,7 +131,7 @@ describe.each([
       adapter,
       baseRequest({ tool_choice: { type: 'function', function: { name: 'get_weather' } } })
     );
-    expect(getCapturedRequest()?.toolConfig).toEqual({
+    expect(getCapturedRequest()?.config?.toolConfig).toEqual({
       functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['get_weather'] },
     });
   });
@@ -138,13 +139,13 @@ describe.each([
   it('omits toolConfig entirely when the caller sends none — preserves prior behavior', async () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await run(adapter, baseRequest());
-    expect(getCapturedRequest()?.toolConfig).toBeUndefined();
+    expect(getCapturedRequest()?.config?.toolConfig).toBeUndefined();
   });
 
   it('never sends toolConfig when there are no tools, even if the caller set one', async () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await run(adapter, baseRequest({ tools: undefined, tool_choice: 'auto' }));
-    expect(getCapturedRequest()?.toolConfig).toBeUndefined();
-    expect(getCapturedRequest()?.tools).toBeUndefined();
+    expect(getCapturedRequest()?.config?.toolConfig).toBeUndefined();
+    expect(getCapturedRequest()?.config?.tools).toBeUndefined();
   });
 });

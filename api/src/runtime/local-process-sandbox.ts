@@ -15,6 +15,7 @@ import type {
   SandboxTestResult,
   SandboxTestFailure,
 } from './code-sandbox';
+import { SandboxBackendUnavailableError, isLocalSandboxAdmitted } from './code-sandbox';
 
 import { promises as fs } from 'fs';
 
@@ -26,6 +27,7 @@ import { join } from 'path';
 
 import { spawn } from 'child_process';
 import { getErrorMessage } from '@/utils/type-guards';
+import { buildEnvForUntrustedProcess } from '@/core/sandbox/sandbox-env-policy';
 
 function createTempDir(): string {
   return mkdtempSync(join(tmpdir(), 'code-sandbox-'));
@@ -45,7 +47,11 @@ function runProcess(
   timeoutMs: number
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: buildEnvForUntrustedProcess(),
+    });
 
     let stdout = '';
 
@@ -353,6 +359,18 @@ export class LocalProcessSandbox implements CodeSandbox {
 
     options: SandboxRunOptions = {}
   ): Promise<SandboxTestResult> {
+    // Last line of defence. `sandbox-factory.ts` only puts this backend in the
+    // chain for an explicit development/test runtime, but this class is the one
+    // place that spawns untrusted code inside the API process, so it refuses on
+    // its own too: any future code path that builds it directly still fails
+    // closed.
+    if (!isLocalSandboxAdmitted()) {
+      throw new SandboxBackendUnavailableError(
+        'Code execution is unavailable: the local process sandbox is not permitted in this environment.',
+        'The local process sandbox only runs when NODE_ENV is development or test: refusing to execute untrusted code inside the API process.'
+      );
+    }
+
     const timeoutMs = options.timeoutMs ?? 10_000;
 
     const dir = createTempDir();

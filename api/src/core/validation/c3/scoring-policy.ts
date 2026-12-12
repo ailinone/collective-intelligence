@@ -56,11 +56,15 @@ export interface PolicyAwareScore {
  * A score is valid for learning only if:
  * 1. It was produced under 'learning' or 'benchmark' policy
  * 2. The LLM-Judge did not fail (judgeFailed !== true)
- * 3. Confidence is above minimum threshold
+ * 3. It was measured (method is not 'heuristic') and is a finite number
+ * 4. Confidence is above minimum threshold
  */
 export function isValidForLearning(score: PolicyAwareScore): boolean {
   if (score.policy === 'observability') return false;
   if (score.judgeFailed) return false;
+  // A heuristic score is never a measurement, whatever the policy (R1-25).
+  if (score.method === 'heuristic') return false;
+  if (!Number.isFinite(score.overall)) return false;
   if (score.confidence < 0.3) return false;
   return true;
 }

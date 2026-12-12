@@ -161,4 +161,15 @@ describe('classifyGoogleCredentialShape', () => {
     ).toBe('service_account_json');
     expect(classifyGoogleCredentialShape('random-string')).toBe('unknown');
   });
+
+  it('accepts the newer AQ. key format as api_key', () => {
+    // Verified live 2026-10-23: an AQ. key answers 200 on the
+    // generativelanguage models list — quarantining it at boot was a false
+    // positive that would also have blocked freshly issued replacement keys.
+    expect(classifyGoogleCredentialShape('AQ.Ab8RN6 fake-but-shaped-key-value')).toBe('api_key');
+  });
+
+  it('does not let AQ.-prefix lookalikes through as api_key', () => {
+    expect(classifyGoogleCredentialShape('AQXnot-the-new-format')).toBe('unknown');
+  });
 });

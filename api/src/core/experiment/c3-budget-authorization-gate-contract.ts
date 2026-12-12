@@ -18,6 +18,17 @@
  *
  * ABSOLUTE PROHIBITIONS: no C3 execution, no dryRun=false, no provider/model probes,
  * no billable provider calls, no active approval, no effectiveAuthorization=true.
+ *
+ * ────────────────────────────────────────────────────────────────────────────────
+ * DESIGN SPECIFICATION, NOT A PRODUCTION GATE: this file belongs to the 01C.1B
+ * offline design phase and is not consulted by any production code path. Its
+ * only importers are tests under `src/core/orchestration/__tests__/`. The guards
+ * that actually protect a real C3 run live in `experiment-runner.ts` and are
+ * wired in `startExperiment`: `assertJudgeInstrumentPinned`,
+ * `assertArmBudgetFeasible`, the `CreditGovernor` (`@/core/budget/credit-governor`)
+ * and the smart canary (`runSmartCanary` from `./policy`). Do not read the locks
+ * and constants below as an active gate.
+ * ────────────────────────────────────────────────────────────────────────────────
  */
 
 export const C3_BUDGET_AUTHORIZATION_GATE_VERSION = '01C.1B-C3-BUDGET-AUTHORIZATION-GATE' as const;

@@ -20,13 +20,22 @@
  * (itself dependency-free) so every consumer can share the exact same family
  * derivation without dragging infrastructure along.
  *
- * The 8-family enum is the `STRATEGY_POLICY` executionReady set
+ * The 17-family enum is the `STRATEGY_POLICY` executionReady set
  * (pricing-tiers.ts) — the canonical taxonomy per the Enterprise Model Catalog
  * spec (CAT-006). It is repeated here as a literal union (not derived from
  * STRATEGY_POLICY's string keys) so the type system — not a runtime filter —
  * is what bounds every `StrategyFamily` in the codebase; a family added to
  * STRATEGY_POLICY must be added here explicitly, which a compile error will
  * force at every switch/map that matters.
+ *
+ * SOTA wave 3 (2026-10-22): the 6 former shadow-wired collectives (debate,
+ * blind-debate, devil-advocate-consensus, safety-quorum, war-room,
+ * persona-exploration) plus the 2 new wave-2 executions (hierarchical,
+ * compositor) joined the enum. Their cells are OFFERED (executionReady:true)
+ * but each stays behind a per-family RUNTIME gate
+ * (collective-strategy-gate.ts — env flag, default ON since the Fase 1
+ * flips, with per-org canary override; `=false` opts a deployment out), so
+ * a sold cell always passes through its gate before executing.
  */
 
 import { parseStrategyTier } from '@/services/pricing-tiers';
@@ -40,7 +49,16 @@ export type StrategyFamily =
   | 'parallel'
   | 'consensus'
   | 'expert-panel'
-  | 'media-planner';
+  | 'media-planner'
+  | 'debate'
+  | 'blind-debate'
+  | 'devil-advocate-consensus'
+  | 'safety-quorum'
+  | 'war-room'
+  | 'persona-exploration'
+  | 'hierarchical'
+  | 'compositor'
+  | 'verified-code';
 
 export const STRATEGY_FAMILIES: readonly StrategyFamily[] = [
   'auto',
@@ -52,6 +70,15 @@ export const STRATEGY_FAMILIES: readonly StrategyFamily[] = [
   'consensus',
   'expert-panel',
   'media-planner',
+  'debate',
+  'blind-debate',
+  'devil-advocate-consensus',
+  'safety-quorum',
+  'war-room',
+  'persona-exploration',
+  'hierarchical',
+  'compositor',
+  'verified-code',
 ];
 
 export function isStrategyFamily(value: string): value is StrategyFamily {
@@ -105,6 +132,86 @@ export function resolveRequestStrategyFamily(
   const strategy = typeof req.strategy === 'string' ? req.strategy : null;
   if (strategy !== null && isStrategyFamily(strategy)) return strategy;
   return null;
+}
+
+// ── SOTA wave-3 per-family runtime gate (PURE half — env only, no I/O) ─────
+//
+// The 8 families whose cells are SOLD (executionReady:true) but execute
+// nothing until their flag flips. The impure half (per-org canary over
+// `Organization.settings.collectiveStrategyConfig`, 60s cache, fail-safe)
+// lives in core/coordination/collective-strategy-gate.ts; the env half lives
+// HERE so dependency-light consumers (strategy-descriptors.ts, the catalog
+// builder) can consult the same flags without dragging prisma/logger in.
+
+export const GATED_COLLECTIVE_FAMILIES: readonly StrategyFamily[] = [
+  'debate',
+  'blind-debate',
+  'devil-advocate-consensus',
+  'safety-quorum',
+  'war-room',
+  'persona-exploration',
+  'hierarchical',
+  'compositor',
+];
+
+const GATED_SET = new Set<string>(GATED_COLLECTIVE_FAMILIES);
+
+export function isGatedCollectiveFamily(name: string): boolean {
+  return GATED_SET.has(name);
+}
+
+/** `debate` → `COLLECTIVE_STRATEGY_DEBATE_ENABLED`; kebab → upper snake. */
+export function collectiveStrategyEnvFlagName(family: StrategyFamily): string {
+  return `COLLECTIVE_STRATEGY_${family.replace(/-/g, '_').toUpperCase()}_ENABLED`;
+}
+
+/**
+ * Pure env read — DEFAULT ON since the auto-universal Fase 1 flips
+ * (2026-10-27): an explicit `=false` opts a deployment out, anything else
+ * (unset, 'true', garbage) leaves the family enabled. `env` injectable for
+ * tests.
+ */
+export function collectiveStrategyEnabledFromEnv(
+  family: StrategyFamily,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  return (env[collectiveStrategyEnvFlagName(family)]?.trim().toLowerCase() ?? '') !== 'false';
+}
+
+/**
+ * The flag value ONLY when explicitly set to a boolean ('true'/'false');
+ * undefined when unset or garbage. The runtime gate needs the distinction
+ * the boolean read cannot make: an explicit `=true` keeps the legacy
+ * zero-I/O short-circuit (prod runs all eight set), while the new unset
+ * default-ON falls through to the per-org canary (which wins in BOTH
+ * directions over a default).
+ *
+ * This parser INTENTIONALLY diverges from the `!== 'false'` reads elsewhere
+ * (COGS budget / strategy tool / the boolean gate read): only exact
+ * 'true'/'false' (after trim+lowercase) counts as explicit here — so
+ * `' FALSE '` IS explicit-false (a deny input for canary precedence) while
+ * junk like `'0'`/`'yes'`/`''` stays undefined and canary precedence can
+ * fall through — whereas those reads treat ONLY exact 'false' (post
+ * trim+lowercase) as OFF and everything else, including that same junk, as
+ * ON.
+ */
+export function collectiveStrategyEnvFlagRawValue(
+  family: StrategyFamily,
+  env: Record<string, string | undefined> = process.env
+): 'true' | 'false' | undefined {
+  const raw = env[collectiveStrategyEnvFlagName(family)]?.trim().toLowerCase();
+  return raw === 'true' || raw === 'false' ? raw : undefined;
+}
+
+/** All gated families with their env flag state (ops/diagnostics surface). */
+export function collectiveStrategyEnvState(
+  env: Record<string, string | undefined> = process.env
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const family of GATED_COLLECTIVE_FAMILIES) {
+    out[family] = collectiveStrategyEnabledFromEnv(family, env);
+  }
+  return out;
 }
 
 // ── Boot configuration for the A3 gate (pure, importable from config) ──────

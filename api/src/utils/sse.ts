@@ -17,6 +17,7 @@ import type { OutgoingHttpHeaders } from 'node:http';
 import type { ChatResponse, AilinMetadata, AilinErrorMetadata } from '@/types';
 import { logger } from './logger';
 import { applyBranding, type BrandingOptions } from './branding';
+import { ApplicationError } from './custom-errors';
 
 /**
  * Maximum safe size (bytes) for a single SSE `data: ...\n\n` line.
@@ -219,9 +220,28 @@ export function sendSSEDone(reply: FastifyReply): void {
  * programmatically instead of only pattern-matching prose. Absent for any
  * plain `Error` with no `.code` (every existing call site), so this is
  * purely additive.
+ *
+ * CI-CHAT-0021 (error-surface audit 2026-10): only OUR classified errors
+ * (`ApplicationError` subclasses — every throw site in the codebase that
+ * wants a user-facing message constructs one deliberately) are trusted to
+ * carry their message to the wire. Raw `Error`s arriving here are frequently
+ * unwrapped upstream/provider failures (undici/axios wraps: vendor URLs,
+ * model ids, account/billing text, internal hostnames) — forwarding
+ * `error.message` verbatim leaked infrastructure detail to the browser. For
+ * anything that is not an `ApplicationError` the message is replaced with a
+ * stable sanitized envelope and the `code` companion is withheld too (Node
+ * system codes like `ECONNREFUSED` ride on plain Errors and name internal
+ * topology). Call sites already log the raw error server-side, so ops keeps
+ * full detail; a call site that curated its message can pass it through by
+ * constructing an `ApplicationError` (see chat-routes' context-exceeded and
+ * fallback-exhausted branches).
  */
+const SANITIZED_STREAM_ERROR_MESSAGE =
+  'Upstream provider error while streaming. Retry the request; if it persists, contact support.';
+
 export function sendSSEError(reply: FastifyReply, error: Error): void {
   const errorWithCode = error as ErrorWithCode;
+  const trustedMessage = error instanceof ApplicationError;
   // ChatResponse doesn't have error property, create a minimal response with error in choices
   const errorData: ChatResponse = {
     id: `error-${Date.now()}`,
@@ -233,13 +253,13 @@ export function sendSSEError(reply: FastifyReply, error: Error): void {
         index: 0,
         message: {
           role: 'assistant',
-          content: error.message,
+          content: trustedMessage ? error.message : SANITIZED_STREAM_ERROR_MESSAGE,
         },
         finish_reason: null,
         logprobs: null,
       },
     ],
-    ...(errorWithCode.code
+    ...(trustedMessage && errorWithCode.code
       ? {
           ailin_metadata: {
             type: 'error',
@@ -249,6 +269,52 @@ export function sendSSEError(reply: FastifyReply, error: Error): void {
       : {}),
   };
   reply.raw.write(formatSSE(errorData));
+}
+
+/**
+ * Replies whose headers were set up as an event stream. `writeHead(status,
+ * headers)` does not expose its headers through `getHeader()`, so the shutdown
+ * path cannot tell an SSE response from any other by inspecting the response.
+ */
+const eventStreamReplies = new WeakSet<FastifyReply>();
+
+export function isEventStreamReply(reply: FastifyReply): boolean {
+  return eventStreamReplies.has(reply);
+}
+
+/**
+ * Terminal event for a stream the server must cut (graceful shutdown after the
+ * drain timeout): a retryable error frame, `[DONE]`, then the end of the
+ * response. The `ailin_metadata` companion carries `code`, `retryable` and
+ * `retry_after_seconds` so a client can resend the request without parsing text.
+ */
+export function sendSSEShutdownNotice(reply: FastifyReply, retryAfterSeconds: number): void {
+  const notice: ChatResponse = {
+    id: `error-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'error',
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: 'The server is restarting and this response was interrupted. Retry the request.',
+        },
+        finish_reason: null,
+        logprobs: null,
+      },
+    ],
+    ailin_metadata: {
+      type: 'error',
+      code: 'server_shutting_down',
+      retryable: true,
+      retry_after_seconds: retryAfterSeconds,
+    } satisfies AilinErrorMetadata,
+  };
+  reply.raw.write(formatSSE(notice));
+  sendSSEDone(reply);
+  reply.raw.end();
 }
 
 /**
@@ -268,6 +334,7 @@ export function sendSSEError(reply: FastifyReply, error: Error): void {
  * `withIdempotency` ever called `reply.header(...)`.
  */
 export function setupSSEHeaders(reply: FastifyReply): void {
+  eventStreamReplies.add(reply);
   // Idempotent guard: a caller that already committed headers (e.g. the
   // streaming media-generation gate starting its keepalive heartbeat before
   // the generation runs) must not reach writeHead again — Node throws
@@ -355,6 +422,9 @@ export function buildMediaProgressChunk(
       message: `Generating ${modality}`,
       step: elapsedSeconds,
       total: 0,
+      key: 'Generating {{modality}}',
+      params: { modality },
+      models: [model],
     },
   };
 }

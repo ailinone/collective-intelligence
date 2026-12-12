@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Safety Policy
 
+> **STATUS (2026-11-28): DESIGN DOCUMENT.** It describes the intended process. No trained `ailin-1` checkpoint and no operating coordinator ensemble exist in this repository; see the status note of `../README.md`.
+
+
 ## Principles
 
 1. Models must refuse harmful requests reliably (>= 95% refusal rate)

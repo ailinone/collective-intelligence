@@ -30,6 +30,7 @@ import type {
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import { getUserSpecifiedModelFlag, getTaskType } from '@/types/chat-request-extended';
 import { estimateContextSize as estimateContextSizeShared } from '../context-size-estimator';
+import { wrapUntrustedModelOutput } from '@/core/coordination/collective-prompt-safety';
 
 /**
  * Collaborative Strategy
@@ -166,7 +167,7 @@ export class CollaborativeStrategy extends BaseStrategy {
               ...lastMsg,
               content:
                 lastMsg.content +
-                `\n\n## Primary's Reasoning Process:\n${primaryExecution.reasoning}`,
+                `\n\n## Primary's Reasoning Process:\n${wrapUntrustedModelOutput('primary_reasoning', primaryExecution.reasoning)}`,
             },
           ],
         };
@@ -385,7 +386,7 @@ export class CollaborativeStrategy extends BaseStrategy {
       models: selectedModels.map((m) => m.model.name || m.model.id),
       summary: 'Collaborative: primary → reviewer → refinement → validation.',
     });
-    yield this.progressChunk('Primary generating initial solution...', 0, 4);
+    yield this.progressChunk('Primary generating initial solution...', 0, 4, { key: 'Primary generating initial solution...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Phase 1: Primary (non-streaming, with fallback)
@@ -409,7 +410,7 @@ export class CollaborativeStrategy extends BaseStrategy {
       totalRounds: 4,
       summary: 'Primary done. Reviewer checking.',
     });
-    yield this.progressChunk('Reviewer evaluating...', 1, 4);
+    yield this.progressChunk('Reviewer evaluating...', 1, 4, { key: 'Reviewer evaluating...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Phase 2: Review (non-streaming)
@@ -423,7 +424,9 @@ export class CollaborativeStrategy extends BaseStrategy {
             ...reviewRequest.messages.slice(0, -1),
             {
               ...lastMsg,
-              content: lastMsg.content + `\n\n## Primary's Reasoning:\n${primaryExec.reasoning}`,
+              content:
+                lastMsg.content +
+                `\n\n## Primary's Reasoning:\n${wrapUntrustedModelOutput('primary_reasoning', primaryExec.reasoning)}`,
             },
           ],
         };
@@ -446,7 +449,7 @@ export class CollaborativeStrategy extends BaseStrategy {
         totalRounds: 4,
         summary: 'Reviewer suggests improvements. Refining.',
       });
-      yield this.progressChunk('Refining based on review...', 2, 4);
+      yield this.progressChunk('Refining based on review...', 2, 4, { key: 'Refining based on review...' });
       for (const c of await this.drainObserverChunks(context)) yield c;
 
       const refinementRequest = this.createRefinementRequest(
@@ -458,7 +461,7 @@ export class CollaborativeStrategy extends BaseStrategy {
         type: 'synthesis_start',
         summary: 'Streaming refined response.',
       });
-      yield this.progressChunk('Generating refined answer...', 3, 4);
+      yield this.progressChunk('Generating refined answer...', 3, 4, { key: 'Generating refined answer...' });
       for (const c of await this.drainObserverChunks(context)) yield c;
 
       // Resilient refinement: fall back to the reviewer's model, then degrade to
@@ -483,7 +486,7 @@ export class CollaborativeStrategy extends BaseStrategy {
         totalRounds: 4,
         summary: 'Reviewer approved. No refinement needed.',
       });
-      yield this.progressChunk('Review passed, delivering response...', 3, 4);
+      yield this.progressChunk('Review passed, delivering response...', 3, 4, { key: 'Review passed, delivering response...' });
       for (const c of await this.drainObserverChunks(context)) yield c;
 
       // Yield primary response as single chunk
@@ -682,7 +685,7 @@ export class CollaborativeStrategy extends BaseStrategy {
       },
       {
         role: 'user',
-        content: `Original task: ${JSON.stringify(originalRequest.messages)}\n\nProposed solution:\n${primaryContent}\n\nReview this solution. List any issues or improvements needed.`,
+        content: `Original task: ${JSON.stringify(originalRequest.messages)}\n\nProposed solution:\n${wrapUntrustedModelOutput('proposed_solution', primaryContent)}\n\nReview this solution. List any issues or improvements needed.`,
       },
     ];
 
@@ -752,7 +755,7 @@ export class CollaborativeStrategy extends BaseStrategy {
       {
         role: 'user',
         content:
-          `A reviewer commented on your answer:\n${reviewContent}\n\n` +
+          `A reviewer commented on your answer:\n${wrapUntrustedModelOutput('reviewer_feedback', reviewContent)}\n\n` +
           `Answer the ORIGINAL question again, applying only the corrections you agree with. ` +
           `Reply with the final answer ONLY — do not thank the reviewer, do not apologise, and ` +
           `do not mention the review or this process. If your previous answer was already ` +
@@ -783,7 +786,7 @@ export class CollaborativeStrategy extends BaseStrategy {
       },
       {
         role: 'user',
-        content: `Original task: ${JSON.stringify(originalRequest.messages)}\n\nFinal solution:\n${finalContent}\n\nDoes this solution meet all requirements? (YES/NO and brief reason)`,
+        content: `Original task: ${JSON.stringify(originalRequest.messages)}\n\nFinal solution:\n${wrapUntrustedModelOutput('final_solution', finalContent)}\n\nDoes this solution meet all requirements? (YES/NO and brief reason)`,
       },
     ];
 

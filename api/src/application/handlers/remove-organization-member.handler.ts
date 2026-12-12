@@ -22,7 +22,7 @@ export interface RemoveOrganizationMemberResult {
   success: boolean;
   message?: string;
   error?: string;
-  errorCode?: 'forbidden' | 'not_found' | 'invalid_payload' | 'unexpected';
+  errorCode?: 'forbidden' | 'not_found' | 'invalid_payload' | 'conflict' | 'unexpected';
 }
 
 @injectable()
@@ -91,29 +91,44 @@ export class RemoveOrganizationMemberHandler {
         };
       }
 
-      const aggregate = await this.organizationRepository.findAggregateById(command.organizationId);
+      // Point removal under an organization lock, conditional on the member being unchanged
+      // since it was read above. The aggregate used to be loaded and saved back whole, which
+      // deleted users created in parallel and rewrote every other member's status and password
+      // hash from a stale snapshot.
+      const outcome = await this.organizationRepository.removeMember({
+        organizationId: command.organizationId,
+        memberId: command.memberId,
+        expectedUpdatedAt: targetUser.toPersistence().updatedAt,
+      });
 
-      if (!aggregate) {
-        return {
-          success: false,
-          errorCode: 'not_found',
-          error: 'Organization not found',
-        };
+      switch (outcome) {
+        case 'removed':
+          break;
+        case 'not_found':
+          return {
+            success: false,
+            errorCode: 'not_found',
+            error: 'User not found in this organization',
+          };
+        case 'last_owner':
+          return {
+            success: false,
+            errorCode: 'invalid_payload',
+            error: 'Cannot remove last owner from organization',
+          };
+        case 'last_admin':
+          return {
+            success: false,
+            errorCode: 'invalid_payload',
+            error: 'Cannot remove last admin from organization',
+          };
+        case 'conflict':
+          return {
+            success: false,
+            errorCode: 'conflict',
+            error: 'The member was modified concurrently; reload and retry',
+          };
       }
-
-      // Apply domain rules for removal
-      try {
-        aggregate.removeMember(command.memberId);
-      } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        return {
-          success: false,
-          errorCode: 'invalid_payload',
-          error: errorMessage,
-        };
-      }
-
-      await this.organizationRepository.saveAggregate(aggregate);
 
       return {
         success: true,

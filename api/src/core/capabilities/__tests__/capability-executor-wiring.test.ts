@@ -8,11 +8,11 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * capability-executor-wiring.test.ts — LOTE AP (2026-09-05)
+ * capability-executor-wiring.test.ts (2026-09-05)
  *
  * A capability's `executionPath` is a PROMISE about which executor will run
- * it. Before this batch several capabilities broke that promise in two
- * different ways, and neither had a guard:
+ * it. Several capabilities broke that promise in two different ways, and
+ * neither had a guard:
  *
  *   - `vision`, `image_captioning`, `visual_question_answering` declared
  *     `native_adapter` first while `executeNativeAdapterMode` had no branch

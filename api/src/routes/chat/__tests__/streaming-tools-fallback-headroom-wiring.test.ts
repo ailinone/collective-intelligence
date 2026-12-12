@@ -38,9 +38,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readChatPathSource } from './chat-path-sources';
 
 const ROUTES_PATH = join(__dirname, '..', 'chat-routes.ts');
-const routesSource = readFileSync(ROUTES_PATH, 'utf8');
+const routesSource = readChatPathSource();
 
 describe('tools-required fallback headroom wiring contract (2026-09-07 incident)', () => {
   it('raises the fallback cap specifically for tools-required requests', () => {

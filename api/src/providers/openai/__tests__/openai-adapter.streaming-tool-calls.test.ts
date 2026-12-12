@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Regression tests for LOTE AW — Part 2a (streaming tool-call foundation).
+ * Regression tests — Part 2a (streaming tool-call foundation).
  *
  * Two bugs fixed here, both in `chatCompletionStream`/`convertStreamChunk`:
  *

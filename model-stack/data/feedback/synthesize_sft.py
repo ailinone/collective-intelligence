@@ -39,6 +39,7 @@ Output format (per record):
             "strategy": "debate",
             "decision_type": "moderator-selection",
             "teacher_confidence": 0.85,
+            "teacher_confidence_kind": "heuristic",
             "teacher_scheduler": "teacher-triage-proxy"
         }
     }
@@ -52,7 +53,10 @@ Filtering:
   with reason starting "teacher-proxy-error:" are discarded — they
   represent teacher-side failures, not training signal.
 - Optional confidence threshold (default 0.5) filters low-confidence
-  teacher decisions.
+  teacher decisions. The threshold compares the teacher's raw number, which
+  is a fixed default or an LLM's self-report, never a calibrated probability;
+  `confidence_gate_by_kind` counts what reached the gate per kind so that is
+  visible. The decision itself is unchanged.
 
 Usage:
     python -m data.feedback.synthesize_sft \\
@@ -71,6 +75,8 @@ from pathlib import Path
 from typing import Any
 
 import click
+
+from serving.aggregation.confidence_kind import normalize_confidence_kind
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +107,9 @@ class SynthesisStats:
     records_dropped_malformed: int = 0
     by_strategy: dict[str, int] = field(default_factory=dict)
     by_decision_type: dict[str, int] = field(default_factory=dict)
+    # Records that reached the min-confidence gate, by teacher_confidence_kind
+    # ("unknown" for traces written before the field existed).
+    confidence_gate_by_kind: dict[str, int] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +185,11 @@ def transform_trace(
         stats.records_dropped_fallback += 1
         return None
 
+    confidence_kind = normalize_confidence_kind(trace.get("teacher_confidence_kind"))
+    stats.confidence_gate_by_kind[confidence_kind] = (
+        stats.confidence_gate_by_kind.get(confidence_kind, 0) + 1
+    )
+
     if teacher_confidence < min_confidence:
         stats.records_dropped_low_confidence += 1
         return None
@@ -193,6 +207,7 @@ def transform_trace(
             "strategy": strategy,
             "decision_type": decision_type,
             "teacher_confidence": teacher_confidence,
+            "teacher_confidence_kind": confidence_kind,
             "teacher_scheduler": trace.get("teacher_scheduler", ""),
         },
     }
@@ -271,6 +286,10 @@ def synthesize(
         stats.records_dropped_fallback,
         stats.records_dropped_low_confidence,
         stats.records_dropped_malformed,
+    )
+    logger.info(
+        "Records at the min-confidence gate by confidence kind: %s",
+        dict(sorted(stats.confidence_gate_by_kind.items())),
     )
     return stats
 

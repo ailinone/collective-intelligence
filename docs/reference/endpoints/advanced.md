@@ -11,7 +11,822 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Advanced Endpoints
 
-Total operations: 97
+Total operations: 114
+
+## GET `/v1/agents`
+
+### Purpose
+
+Retrieve agents.
+
+Retrieve agents.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+This operation does not declare explicit parameters.
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/agents" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/agents",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## POST `/v1/agents`
+
+### Purpose
+
+Create or execute agents.
+
+Create or execute agents.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+This operation does not declare explicit parameters.
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X POST "https://api.ailin.one/v1/agents" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "POST",
+    "https://api.ailin.one/v1/agents",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## DELETE `/v1/agents/{agentId}`
+
+### Purpose
+
+Delete agents agentId.
+
+Delete agents agentId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/{agentId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `agentId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X DELETE "https://api.ailin.one/v1/agents/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/sample", {
+  method: "DELETE",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "DELETE",
+    "https://api.ailin.one/v1/agents/sample",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/agents/{agentId}`
+
+### Purpose
+
+Retrieve agents agentId.
+
+Retrieve agents agentId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/{agentId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `agentId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/agents/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/sample", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/agents/sample",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## PATCH `/v1/agents/{agentId}`
+
+### Purpose
+
+Update agents agentId.
+
+Update agents agentId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/{agentId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `agentId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X PATCH "https://api.ailin.one/v1/agents/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/sample", {
+  method: "PATCH",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "PATCH",
+    "https://api.ailin.one/v1/agents/sample",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/agents/{agentId}/runs`
+
+### Purpose
+
+Retrieve agents agentId runs.
+
+Retrieve agents agentId runs.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/{agentId}/runs as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `agentId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/agents/sample/runs" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/sample/runs", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/agents/sample/runs",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## POST `/v1/agents/{agentId}/runs`
+
+### Purpose
+
+Create or execute agents agentId runs.
+
+Create or execute agents agentId runs.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/{agentId}/runs as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `agentId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X POST "https://api.ailin.one/v1/agents/sample/runs" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/sample/runs", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "POST",
+    "https://api.ailin.one/v1/agents/sample/runs",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/agents/runs/{runId}`
+
+### Purpose
+
+Retrieve agents runs runId.
+
+Retrieve agents runs runId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/runs/{runId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `runId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/agents/runs/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/runs/sample", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/agents/runs/sample",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## POST `/v1/agents/runs/{runId}/cancel`
+
+### Purpose
+
+Create or execute agents runs runId cancel.
+
+Create or execute agents runs runId cancel.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/agents/runs/{runId}/cancel as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `runId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X POST "https://api.ailin.one/v1/agents/runs/sample/cancel" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/agents/runs/sample/cancel", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "POST",
+    "https://api.ailin.one/v1/agents/runs/sample/cancel",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
 
 ## GET `/v1/auth/api-keys`
 
@@ -2498,6 +3313,366 @@ import requests
 response = requests.request(
     "GET",
     "https://api.ailin.one/v1/critique/config",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/decisions`
+
+### Purpose
+
+Retrieve decisions.
+
+Retrieve decisions.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/decisions as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+This operation does not declare explicit parameters.
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/decisions" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/decisions", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/decisions",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## POST `/v1/decisions`
+
+### Purpose
+
+Create or execute decisions.
+
+Create or execute decisions.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/decisions as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+This operation does not declare explicit parameters.
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X POST "https://api.ailin.one/v1/decisions" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/decisions", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "POST",
+    "https://api.ailin.one/v1/decisions",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/decisions/{decisionId}`
+
+### Purpose
+
+Retrieve decisions decisionId.
+
+Retrieve decisions decisionId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/decisions/{decisionId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `decisionId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/decisions/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/decisions/sample", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/decisions/sample",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## PATCH `/v1/decisions/{decisionId}`
+
+### Purpose
+
+Update decisions decisionId.
+
+Update decisions decisionId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/decisions/{decisionId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `decisionId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X PATCH "https://api.ailin.one/v1/decisions/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/decisions/sample", {
+  method: "PATCH",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "PATCH",
+    "https://api.ailin.one/v1/decisions/sample",
     headers={
         "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
         "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
@@ -6351,6 +7526,368 @@ import requests
 response = requests.request(
     "GET",
     "https://api.ailin.one/v1/reasoning/sample/explain",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/routing-decisions`
+
+### Purpose
+
+Retrieve routing decisions.
+
+Retrieve routing decisions.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/routing-decisions as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+This operation does not declare explicit parameters.
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/routing-decisions" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/routing-decisions", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/routing-decisions",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/runs/{runId}`
+
+### Purpose
+
+Retrieve runs runId.
+
+Retrieve runs runId.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/runs/{runId} as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `runId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/runs/sample" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/runs/sample", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/runs/sample",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## POST `/v1/runs/{runId}/cancel`
+
+### Purpose
+
+Create or execute runs runId cancel.
+
+Create or execute runs runId cancel.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/runs/{runId}/cancel as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `runId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X POST "https://api.ailin.one/v1/runs/sample/cancel" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/runs/sample/cancel", {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "POST",
+    "https://api.ailin.one/v1/runs/sample/cancel",
+    headers={
+        "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
+        "X-API-Key": os.environ.get("AILIN_API_KEY", ""),
+    },
+)
+print(response.status_code)
+print(response.text)
+```
+
+## GET `/v1/runs/{runId}/events`
+
+### Purpose
+
+Retrieve runs runId events.
+
+Retrieve runs runId events.
+
+Enterprise contract notes:
+- Purpose: exposes /v1/runs/{runId}/events as a governed API capability inside the CI Fabric.
+- Preconditions: requires valid authentication unless explicitly marked as public.
+- Side-effects: may emit telemetry/audit signals and mutate artifacts depending on method semantics.
+- Limits: subject to tenant quotas, payload constraints, and rate-limit policies.
+- Observability: request and correlation identifiers are propagated for traceability.
+- Security and privacy: tenant isolation, policy enforcement, retention, and redaction controls apply.
+
+### Authentication
+
+Requires: Bearer token or API key.
+
+### Parameters
+
+| Name | In | Required | Type | Description |
+|---|---|---|---|---|
+| `runId` | path | yes | string | - |
+
+### Request Body
+
+No JSON request body is required.
+
+### Responses
+
+| Status | Description |
+|---|---|
+| `200` | Successful operation. |
+| `400` | #/components/responses/BadRequest |
+| `401` | #/components/responses/Unauthorized |
+| `403` | #/components/responses/Forbidden |
+| `404` | #/components/responses/NotFound |
+| `409` | #/components/responses/Conflict |
+| `422` | #/components/responses/UnprocessableEntity |
+| `429` | #/components/responses/TooManyRequests |
+| `500` | #/components/responses/InternalServerError |
+
+### Error Handling
+
+Client errors generally follow 4xx contracts (`BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`). Server failures return `500`.
+
+### Rate Limits
+
+Subject to tenant-level quota and platform-level rate-limit policies.
+
+### Observability
+
+Propagate and log `X-Request-Id` and `X-Correlation-Id` for traceability, debugging, and audit workflows.
+
+### Examples
+
+```bash
+curl -X GET "https://api.ailin.one/v1/runs/sample/events" \
+  -H "Authorization: Bearer $AILIN_TOKEN" \
+  -H "X-API-Key: $AILIN_API_KEY"
+```
+
+```ts
+const response = await fetch("https://api.ailin.one/v1/runs/sample/events", {
+  method: "GET",
+  headers: {
+    Authorization: `Bearer ${process.env.AILIN_TOKEN}`,
+    "X-API-Key": process.env.AILIN_API_KEY || "",
+  },
+});
+const data = await response.json();
+```
+
+```python
+import os
+import requests
+
+response = requests.request(
+    "GET",
+    "https://api.ailin.one/v1/runs/sample/events",
     headers={
         "Authorization": f"Bearer {os.environ.get('AILIN_TOKEN', '')}",
         "X-API-Key": os.environ.get("AILIN_API_KEY", ""),

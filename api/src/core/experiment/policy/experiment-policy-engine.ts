@@ -116,6 +116,29 @@ export function computeSubstitutionLevel(
     return 'exact_provider_model';
   }
 
+  // Partial declaration: the arm pinned a MODEL without a provider
+  // commitment (single-model modes carry declaredModelId but only
+  // preferredProviders — often unset — feed declaredProviderId). Matching
+  // the pinned model IS an exact match: the arm never forbade any
+  // provider, so a provider change alone cannot be substitution. Without
+  // this branch every such attempt falls through levels 1–4 to
+  // degraded_answer_mode (forbidden everywhere) — the exact mechanism that
+  // produced policy violations on the 4 clean direct cells of calibration
+  // run 76c9fcbf and would void ANY execution of a model-pinned arm under
+  // gating. A DIFFERENT model under a model-pinned arm (e.g. a silent
+  // fallback to another model) still falls through to the strict levels.
+  // Id-or-base-name comparison mirrors detectModelSubstitution, which
+  // accepts both the id and the bare-name form for pins.
+  if (declared.providerId === null && declared.modelId !== null) {
+    const baseModelId = (s: string) => (s.includes('/') ? s.slice(s.indexOf('/') + 1) : s);
+    if (
+      candidate.modelId === declared.modelId ||
+      baseModelId(candidate.modelId) === baseModelId(declared.modelId)
+    ) {
+      return 'exact_provider_model';
+    }
+  }
+
   // Level 0: exact match
   if (
     declared.providerId !== null &&

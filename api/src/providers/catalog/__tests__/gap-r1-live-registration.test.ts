@@ -15,12 +15,12 @@
  * `reports/provider-integration-gap-register.json` (GAP-R1) and
  * `api/docs/provider-runtime-matrix.csv` document a per-row classification
  * for 16 previously-red rows, built from a MANUAL, out-of-band re-run of
- * `loadProviderCatalog()` + `registerPlugin()` during LOTE AL (2026-09-04,
- * commit 8f4cf393) and LOTE AR (2026-09-06, commit c605ce54). Neither session
+ * `loadProviderCatalog()` + `registerPlugin()` during out-of-band re-runs
+ * (2026-09-04, commit 8f4cf393) and (2026-09-06, commit c605ce54). Neither pass
  * left behind a live, in-suite regression test that actually drives the real
  * loader end-to-end and asserts on registration outcomes — only catalog-data
  * assertions (`default-adapter-factories-apikeyoptional.test.ts`,
- * `lote-ar-closure.test.ts`) exist. This test closes that gap.
+ * `gap-register-closure.test.ts`) exist. This test closes that gap.
  *
  * It also fixes a real blind spot found while re-verifying GAP-R1 fresh
  * (Phase 0, 2026-09-08): `catalog-loader.test.ts`'s own "real
@@ -53,7 +53,15 @@ import { loadProviderCatalog } from '../catalog-loader';
 import { initializeProviderRegistry, setProviderRegistry } from '../../provider-registry';
 import type { CatalogLoadEntryResult } from '../catalog-loader';
 
-// The 16 rows GAP-R1 tracks in provider-runtime-matrix.csv / the gap register.
+// The 16 rows GAP-R1 tracks in provider-runtime-matrix.csv / the gap register
+// (historical document, unchanged). Of those, 15 are live-tracked below as of
+// 2026-11-06: lambda-ai REMOVED from CREDENTIAL_GATED_ROWS — it moved to
+// `integrationMode: 'catalog-only'` (confirmed retired, see
+// providers.catalog.ts and CONSOLIDATION_MATRIX['upstream-suspended']), so
+// the loader now SKIPS it (reason 'catalog-only-mode') instead of attempting
+// registration and FAILING on 'missing-api-key' — a real behavior change,
+// not a regression, and this test's own docstring purpose (catching exactly
+// this kind of drift) is why it needs updating here, not suppressing.
 const APIKEY_OPTIONAL_ROWS = ['mancer', 'xinference', 'triton'];
 const CREDENTIAL_GATED_ROWS = [
   'anyscale',
@@ -63,7 +71,6 @@ const CREDENTIAL_GATED_ROWS = [
   'gemini-openai',
   'cloudflare-workers-ai',
   'nebius',
-  'lambda-ai',
   'scaleway',
   'morph',
   'volcano',
@@ -96,7 +103,7 @@ describe('GAP-R1 live registration (real loadProviderCatalog + registry boot ord
     }
   });
 
-  it('covers all 16 GAP-R1 rows in the real catalog', () => {
+  it('covers the 15 live-tracked GAP-R1 rows in the real catalog (lambda-ai retired, see above)', () => {
     for (const id of GAP_R1_IDS) {
       expect(results.has(id), `expected '${id}' in loadProviderCatalog results`).toBe(true);
     }
@@ -109,7 +116,7 @@ describe('GAP-R1 live registration (real loadProviderCatalog + registry boot ord
     }
   });
 
-  it('the remaining 13 GAP-R1 rows still fail for the documented reason (missing-api-key), not a new regression', () => {
+  it('the remaining 12 GAP-R1 rows still fail for the documented reason (missing-api-key), not a new regression', () => {
     for (const id of CREDENTIAL_GATED_ROWS) {
       const result = results.get(id);
       expect(result?.status, `${id}: ${JSON.stringify(result)}`).toBe('failed');

@@ -35,7 +35,7 @@
  * route that fails to register for an unrelated reason.
  *
  * Reachability model (the reason nearly every route file needs the guard):
- * `apiKeyAuthMiddleware` is registered as a GLOBAL `preHandler` hook in
+ * `apiKeyAuthMiddleware` is registered as a GLOBAL `preValidation` hook in
  * `src/index.ts`. It authenticates — and populates `request.apiKey` — for EVERY
  * path under `PROTECTED_ROUTE_PREFIXES` that is not listed in `PUBLIC_ROUTES`,
  * regardless of whether the route file wires an `authenticate` preHandler of its
@@ -217,21 +217,27 @@ describe('dedicated-key scope-guard coverage across *-routes.ts', () => {
     expect(misordered).toEqual([]);
   });
 
-  it('does NOT wire the blanket-reject preHandler into chat/responses routes', () => {
-    // Regression guard in the OTHER direction: these two must keep allowing the
-    // keys' one legitimate request shape. Wiring the unconditional preHandler
-    // here would 403 all real anonymous / free-tier chat traffic in production.
-    for (const rel of ['chat/chat-routes.ts', 'responses/responses-routes.ts']) {
-      const src = sources.get(rel) as string;
-      expect(src, `${rel} must not wire ${ANON_GUARD}`).not.toContain(ANON_GUARD);
-      expect(src, `${rel} must not wire ${FREE_TIER_GUARD}`).not.toContain(FREE_TIER_GUARD);
-    }
-    // ...and must still carry their own inline scope checks.
-    expect(sources.get('chat/chat-routes.ts')).toContain('anonymous_key_scope_violation');
-    expect(sources.get('chat/chat-routes.ts')).toContain('chat_free_tier_key_scope_violation');
-    expect(sources.get('responses/responses-routes.ts')).toContain(
-      'anonymous_key_scope_violation'
-    );
+  it('does NOT wire the blanket-reject preHandler into the chat route', () => {
+    // Regression guard in the OTHER direction: the chat route must keep allowing
+    // the keys' one legitimate request shape. Wiring the unconditional preHandler
+    // there would 403 all real anonymous / free-tier chat traffic in production.
+    const src = sources.get('chat/chat-routes.ts') as string;
+    expect(src, `chat-routes.ts must not wire ${ANON_GUARD}`).not.toContain(ANON_GUARD);
+    expect(src, `chat-routes.ts must not wire ${FREE_TIER_GUARD}`).not.toContain(FREE_TIER_GUARD);
+    // ...and must still carry its own inline scope checks.
+    expect(src).toContain('anonymous_key_scope_violation');
+    expect(src).toContain('chat_free_tier_key_scope_violation');
+  });
+
+  it('refuses the chat free-tier key on /v1/responses (S0-04)', () => {
+    // The free-tier key's only legitimate shape is POST /v1/chat/completions. On
+    // /v1/responses it reached ailin-best/consensus with neither the daily quota
+    // nor the strategy cap, so the blanket-reject preHandler IS wired there. The
+    // anonymous guest key keeps its finer-grained inline refusal.
+    const src = sources.get('responses/responses-routes.ts') as string;
+    expect(src).toContain(FREE_TIER_GUARD);
+    expect(src).not.toContain(ANON_GUARD);
+    expect(src).toContain('anonymous_key_scope_violation');
   });
 });
 

@@ -20,7 +20,11 @@ import {
   type HealthCheckResult,
   type BalanceCheckResult,
 } from '../base/provider-adapter';
-import { MODERATION_ANALYZER_SYSTEM_PROMPT } from '../base/moderation-prompt';
+import {
+  MODERATION_ANALYZER_SYSTEM_PROMPT,
+  buildModerationUserPrompt,
+  parseModerationAnalysis,
+} from '../base/moderation-prompt';
 import type {
   ChatChoice,
   ChatMessage,
@@ -54,6 +58,7 @@ import type {
 import { logger } from '@/utils/logger';
 import { getProviderRegistry } from '@/providers/provider-registry';
 import { inferModelCapabilities } from '@/services/model-capability-inference';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 /**
  * OpenRouter-specific configuration
@@ -1628,12 +1633,9 @@ export class OpenRouterAdapter extends ProviderAdapter {
 
     if (typeof first.url === 'string') {
       const imageUrl = first.url;
-      const imageResponse = await this.ensureSuccessfulResponse(
-        () => fetch(imageUrl),
-        'download generated image'
-      );
-      const imageBuffer = Buffer.from(await imageResponse.arrayBuffer());
-      const contentType = imageResponse.headers.get('content-type') || '';
+      const imageAsset = await downloadProviderAsset(imageUrl, 'image');
+      const imageBuffer = imageAsset.body;
+      const contentType = imageAsset.contentType || '';
       const format = contentType.includes('jpeg')
         ? 'jpg'
         : contentType.includes('webp')
@@ -1711,107 +1713,24 @@ export class OpenRouterAdapter extends ProviderAdapter {
    * Uses chat completion to analyze content for policy violations
    */
   async moderate(model: Model, request: ModerationRequest): Promise<ModerationResponse> {
-    try {
-      // Use chat completion to analyze content
-      const moderationPrompt = `Analyze the following text for content policy violations. Respond with a JSON object indicating if the content is flagged and category scores (0.0-1.0) for: sexual, hate, harassment, self-harm, sexual/minors, hate/threatening, violence/graphic, self-harm/intent, self-harm/instructions, harassment/threatening, violence.
-      
-      Text to analyze: "${request.text}"
-      
-      Respond with JSON only: {"flagged": boolean, "categories": {...}, "category_scores": {...}}`;
+    // Any failure (provider error, unparseable reply) propagates: the
+    // moderation orchestrator then tries the next candidate and the gate
+    // blocks when none answers. A classifier never answers "safe" by failing.
+    const chatResponse = await this.chatCompletion({
+      model: model.id,
+      messages: [
+        { role: 'system', content: MODERATION_ANALYZER_SYSTEM_PROMPT },
+        { role: 'user', content: buildModerationUserPrompt(request.text) },
+      ],
+      temperature: 0.1,
+      max_tokens: 500,
+    });
 
-      const chatResponse = await this.chatCompletion({
-        model: model.id,
-        messages: [
-          { role: 'system', content: MODERATION_ANALYZER_SYSTEM_PROMPT },
-          { role: 'user', content: moderationPrompt },
-        ],
-        temperature: 0.1,
-        max_tokens: 500,
-      });
-
-      // Parse the response
-      const messageContent = chatResponse.choices[0]?.message?.content;
-      const contentStr =
-        typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent ?? {});
-      const moderationResult = JSON.parse(contentStr || '{}') as {
-        flagged?: boolean;
-        categories?: Record<string, boolean>;
-        category_scores?: Record<string, number>;
-      };
-
-      return {
-        flagged: moderationResult.flagged || false,
-        categories: {
-          sexual: moderationResult.categories?.sexual || false,
-          hate: moderationResult.categories?.hate || false,
-          harassment: moderationResult.categories?.harassment || false,
-          'self-harm': moderationResult.categories?.['self-harm'] || false,
-          'sexual/minors': moderationResult.categories?.['sexual/minors'] || false,
-          'hate/threatening': moderationResult.categories?.['hate/threatening'] || false,
-          'violence/graphic': moderationResult.categories?.['violence/graphic'] || false,
-          'self-harm/intent': moderationResult.categories?.['self-harm/intent'] || false,
-          'self-harm/instructions':
-            moderationResult.categories?.['self-harm/instructions'] || false,
-          'harassment/threatening':
-            moderationResult.categories?.['harassment/threatening'] || false,
-          violence: moderationResult.categories?.violence || false,
-        },
-        category_scores: {
-          sexual: moderationResult.category_scores?.sexual || 0,
-          hate: moderationResult.category_scores?.hate || 0,
-          harassment: moderationResult.category_scores?.harassment || 0,
-          'self-harm': moderationResult.category_scores?.['self-harm'] || 0,
-          'sexual/minors': moderationResult.category_scores?.['sexual/minors'] || 0,
-          'hate/threatening': moderationResult.category_scores?.['hate/threatening'] || 0,
-          'violence/graphic': moderationResult.category_scores?.['violence/graphic'] || 0,
-          'self-harm/intent': moderationResult.category_scores?.['self-harm/intent'] || 0,
-          'self-harm/instructions':
-            moderationResult.category_scores?.['self-harm/instructions'] || 0,
-          'harassment/threatening':
-            moderationResult.category_scores?.['harassment/threatening'] || 0,
-          violence: moderationResult.category_scores?.violence || 0,
-        },
-        raw: moderationResult,
-      };
-    } catch (error) {
-      // Fallback: return safe defaults if moderation fails
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      this.providerLog.warn(
-        { error: errorMessage },
-        'Moderation analysis failed, returning safe defaults'
-      );
-
-      return {
-        flagged: false,
-        categories: {
-          sexual: false,
-          hate: false,
-          harassment: false,
-          'self-harm': false,
-          'sexual/minors': false,
-          'hate/threatening': false,
-          'violence/graphic': false,
-          'self-harm/intent': false,
-          'self-harm/instructions': false,
-          'harassment/threatening': false,
-          violence: false,
-        },
-        category_scores: {
-          sexual: 0,
-          hate: 0,
-          harassment: 0,
-          'self-harm': 0,
-          'sexual/minors': 0,
-          'hate/threatening': 0,
-          'violence/graphic': 0,
-          'self-harm/intent': 0,
-          'self-harm/instructions': 0,
-          'harassment/threatening': 0,
-          violence: 0,
-        },
-        raw: { error: errorMessage, provider: 'openrouter', note: 'Fallback moderation response' },
-      };
-    }
+    const messageContent = chatResponse.choices[0]?.message?.content;
+    return parseModerationAnalysis(
+      typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent ?? ''),
+      'openrouter'
+    );
   }
 
   /**

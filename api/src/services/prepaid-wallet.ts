@@ -32,8 +32,19 @@
 /** Default lifetime of a spend hold before it self-expires (safety net for crashed requests). */
 export const DEFAULT_HOLD_TTL_MS = 5 * 60 * 1000;
 
+/**
+ * Who minted a wallet grant (`wallet_grants.source`). Both sources share the same
+ * money mechanics (idempotent per grant id, spent soonest-expiry first before the
+ * purchased balance, unspent remainder reclaimed at expiry).
+ *   - 'campaign'     promotional credit from billing's campaign engine;
+ *   - 'subscription' the monthly credit included in a paid subscription.
+ */
+export type WalletGrantSource = 'campaign' | 'subscription';
+
 export interface CreditMemo {
   kind: 'topup' | 'debit' | 'adjustment' | 'refund' | 'grant' | 'grant_expiry';
+  /** Source recorded on the grant row (`applyGrant` only; default 'campaign'). */
+  grantSource?: WalletGrantSource;
   requestId?: string;
   description?: string;
   /**
@@ -166,6 +177,15 @@ export interface BalanceStore {
   ): Promise<DebitResult>;
   /** Release a hold with NO charge (e.g. the request failed before spending). Idempotent. */
   releaseHold(organizationId: string, holdId: string): Promise<void>;
+  /**
+   * Push an ACTIVE, not yet expired hold's expiry out to `now + ttlMs` (never
+   * earlier than it already is). Long-running work renews its hold with this so
+   * the reservation does not lapse mid-execution and free the money for another
+   * request to spend. Returns false when the hold is gone (settled, released or
+   * already expired): an expired hold is not revived, the spend it covered may
+   * have been given away. Optional: a store without it cannot renew.
+   */
+  extendHold?(organizationId: string, holdId: string, ttlMs: number): Promise<boolean>;
   /**
    * Atomically credit a promotional grant EXACTLY ONCE per `grantId` and open
    * its allocation bucket: the balance grows by `amountUsd` and a grant row
@@ -337,6 +357,15 @@ export class PrepaidWallet {
   }
 
   /**
+   * Renew a reservation that is still running. False when the store cannot
+   * renew or the hold is no longer active (see `BalanceStore.extendHold`).
+   */
+  async extendHold(organizationId: string, holdId: string, ttlMs: number): Promise<boolean> {
+    if (!this.store.extendHold) return false;
+    return this.store.extendHold(organizationId, holdId, Math.max(1, Math.floor(ttlMs)));
+  }
+
+  /**
    * Credit a top-up. IDEMPOTENT when a `requestId`/reference is supplied: the
    * dedup key is `topup:<reference>` (namespaced so it can never collide with a
    * debit key in the shared ledger), and a retried call with the same reference
@@ -363,10 +392,11 @@ export class PrepaidWallet {
   }
 
   /**
-   * Credit a promotional grant (referral campaign engine → wallet) and open its
+   * Credit a grant with an expiry (billing → wallet: referral campaign engine, or
+   * a subscription's monthly included credit, told apart by `source`) and open its
    * expiry-bucketed allocation. IDEMPOTENT per `grantId` (the billing campaign
-   * redemption id): a retried call credits exactly once and returns the current
-   * balance. The credit is spendable like any top-up; the difference is that
+   * redemption id, or the subscription window key): a retried call credits exactly
+   * once and returns the current balance. The credit is spendable like any top-up; the difference is that
    * debit-time allocation consumes the promotional portion first (soonest
    * expiry first) and an expiry sweep reclaims whatever is still unspent at
    * `expiresAtMs`. A grant with a past expiry is rejected — granting credit
@@ -376,7 +406,8 @@ export class PrepaidWallet {
     organizationId: string,
     grantId: string,
     amountUsd: number,
-    expiresAtMs: number
+    expiresAtMs: number,
+    source: WalletGrantSource = 'campaign'
   ): Promise<GrantResult> {
     if (!(amountUsd > 0)) throw new Error('grant amount must be positive');
     if (!grantId) throw new Error('grantId is required');
@@ -387,7 +418,11 @@ export class PrepaidWallet {
       kind: 'grant',
       requestId: grantId,
       idempotencyKey: `grant:${grantId}`,
-      description: 'promotional credit grant (campaign)',
+      description:
+        source === 'subscription'
+          ? 'subscription included credit grant'
+          : 'promotional credit grant (campaign)',
+      grantSource: source,
     });
   }
 
@@ -673,6 +708,14 @@ export class InMemoryBalanceStore implements BalanceStore {
   async releaseHold(_organizationId: string, holdId: string): Promise<void> {
     const hold = this.holds.get(holdId);
     if (hold && hold.status === 'active') hold.status = 'released';
+  }
+
+  async extendHold(_organizationId: string, holdId: string, ttlMs: number): Promise<boolean> {
+    const hold = this.holds.get(holdId);
+    const now = Date.now();
+    if (!hold || hold.status !== 'active' || hold.expiresAtMs <= now) return false;
+    hold.expiresAtMs = Math.max(hold.expiresAtMs, now + ttlMs);
+    return true;
   }
 
   async recordFailedDebit(record: FailedDebitRecord): Promise<void> {

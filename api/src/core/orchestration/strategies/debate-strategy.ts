@@ -44,12 +44,19 @@ import { PROMPTS } from '../prompts/sota-system-prompts';
 import { BaseStrategy, safeResponseContent, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
 import { getDynamicModelSelector } from '@/core/selection/dynamic-model-selector';
 import { resolvePreferredExecutor } from './preferred-model-helper';
+import { sortDeciders } from './decider-selection';
+import { continueDebate, independentModerator } from './debate-governance';
+import { executeWithDeadline } from './deadline-signal';
 import {
   persistDebateRun,
   type DebateSignalInput,
 } from '@/core/coordination/collective-run-repository';
 import { buildEnsembleRequest } from '@/core/coordination/ensemble-coordinator-client';
 import { sanitizeForPromptContext } from '@/core/coordination/collective-prompt-safety';
+import { getCoordinationConfigFromEnv } from '@/core/coordination/coordination-types';
+import type { CoordinationLimits, CoordinationState } from '@/core/coordination/coordination-types';
+import { estimateRoundCost } from '@/core/coordination/collective-cost-guardrail';
+import { getCollectiveConfigForOrg } from '@/core/coordination/collective-feature-flags';
 import {
   runEnsembleInShadow,
   type ShadowEnsembleSnapshot,
@@ -106,15 +113,9 @@ export class DebateStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const DEBATE_TIMEOUT_MS = Number(process.env.DEBATE_TIMEOUT_MS ?? 90_000);
-    return Promise.race([
-      this.executeCore(request, context),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Debate timeout after ${DEBATE_TIMEOUT_MS}ms`)),
-          DEBATE_TIMEOUT_MS
-        )
-      ),
-    ]);
+    return executeWithDeadline('Debate', DEBATE_TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext)
+    );
   }
 
   private async executeCore(
@@ -168,7 +169,7 @@ export class DebateStrategy extends BaseStrategy {
     // signal's `decisionValue.shadowEnsemble` (if it lands before
     // persistDebateRun runs) so F3.3 export carries both heuristic
     // and ensemble decisions side-by-side. NEVER throws.
-    let shadowSnapshot: ShadowEnsembleSnapshot | null = null;
+    const shadow: { snapshot: ShadowEnsembleSnapshot | null } = { snapshot: null };
     void runEnsembleInShadow(
       buildEnsembleRequest('debate', 'moderator-selection', {
         requestId,
@@ -189,7 +190,20 @@ export class DebateStrategy extends BaseStrategy {
           reason: moderatorReason,
         },
         onShadowResult: (snapshot) => {
-          shadowSnapshot = snapshot;
+          shadow.snapshot = snapshot;
+          // SOTA wave 1: a non-success shadow snapshot (timeout/error) used to
+          // be visible only as a debug log inside the shadow runner. It is now
+          // narrated via the observer AND carried in metadata.debate below, so
+          // divergence tooling sees when the ensemble decision path was lost.
+          if (snapshot.kind !== 'success') {
+            this.emitObserverEvent(context, {
+              type: 'shadow_result',
+              summary: `Shadow ensemble ${snapshot.kind}${
+                snapshot.errorMessage ? `: ${snapshot.errorMessage}` : ''
+              }.`,
+              metadata: { kind: snapshot.kind, latencyMs: snapshot.latencyMs },
+            });
+          }
         },
       }
     ).catch((err: unknown) => {
@@ -231,7 +245,86 @@ export class DebateStrategy extends BaseStrategy {
       ? 0
       : debatePlan.numDebateRounds;
 
-    for (let roundNum = 1; roundNum <= numDebateRounds; roundNum++) {
+    // Pre-flight cost guard for the debate rounds. The opening round is a
+    // bounded cost already reflected in this strategy's
+    // `estimatedCostMultiplier`, but each debate round fans out to every
+    // debater again, so spend can escalate with the round count (same class
+    // of risk sensitivity-consensus and tri-role-collective guard with
+    // collective-cost-guardrail.ts). The check runs before each round's calls
+    // and, when it trips, stops escalating and falls through to the moderator
+    // synthesis with the rounds already collected instead of failing the
+    // debate: the opening statements are already a usable set of positions.
+    const collectiveConfig = await getCollectiveConfigForOrg(context.organizationId);
+    const debateGuardLimits: CoordinationLimits = {
+      maxRounds: debatePlan.numDebateRounds,
+      maxCostUsd: collectiveConfig.maxCostUsd,
+      maxLatencyMs: collectiveConfig.maxLatencyMs,
+      minConvergenceScore: collectiveConfig.minConvergenceScore,
+      maxDecisionFlipRate: collectiveConfig.maxDecisionFlipRate,
+      maxDissent: collectiveConfig.maxDissent,
+      stopOnCriticalRisk: collectiveConfig.stopOnCriticalRisk,
+      // Only sensitivity-consensus's aggregator reads these two fields; the
+      // debate's own stop is continueDebate (debate-governance.ts).
+      minValidSignalsPerRound: 1,
+      detectStagnation: false,
+    };
+
+    for (let roundNum = 1; continueDebate(roundNum, numDebateRounds, debateRounds); roundNum++) {
+      const guardState: CoordinationState = {
+        runId: requestId,
+        strategy: 'debate',
+        round: roundNum,
+        variables: {},
+        convergence: {
+          score: 0,
+          decisionFlipRate: 0,
+          dissent: 0,
+          confidenceTrend: [],
+          stableVariables: [],
+          unstableVariables: [],
+        },
+        risks: [],
+        history: [],
+        limits: debateGuardLimits,
+        totalCostUsd: totalCost,
+        totalLatencyMs: Date.now() - startTime,
+        totalTokens: 0,
+      };
+      // Estimate against what the round will actually send: the accumulated
+      // debate history as input, and the per-turn output cap. The original
+      // request alone ignores the history and, without max_tokens, would be
+      // priced at each model's full output limit instead of the turn cap.
+      const roundEstimateRequest: ChatRequest = {
+        ...request,
+        messages: [
+          ...(request.messages || []),
+          {
+            role: 'assistant',
+            content: `Debate History:\n${this.buildDebateHistory(debateRounds)}`,
+          },
+        ],
+        max_tokens: this.debateTurnMaxTokens(request),
+      };
+      const costProjection = estimateRoundCost(
+        debaters.map((d) => d.model),
+        roundEstimateRequest,
+        guardState
+      );
+      if (costProjection.exceedsLimit) {
+        log.warn(
+          {
+            requestId,
+            roundNum,
+            alreadySpentUsd: costProjection.alreadySpentUsd,
+            estimatedRoundCostUsd: costProjection.estimatedRoundCostUsd,
+            projectedTotalUsd: costProjection.projectedTotalUsd,
+            limitUsd: costProjection.limitUsd,
+          },
+          'Debate: skipping remaining debate rounds, projected cost exceeds budget'
+        );
+        break;
+      }
+
       const debateRound = await this.conductDebateRound(
         request,
         debaters,
@@ -332,12 +425,17 @@ export class DebateStrategy extends BaseStrategy {
           providerId: p.model.provider,
         }));
         const nameToParticipant = new Map(participants.map((p) => [p.name, p]));
+        // 0007a — dispatch fan-out order (all debaters), NOT the
+        // success-filtered positions order: a failed debater must not
+        // shift later participants' indices, and the persisted index must
+        // match the observer branch event emitted at dispatch time.
+        const debaterIndexByName = new Map(debaters.map((d, idx) => [d.name, idx]));
 
         const flatSignals: DebateSignalInput[] = [];
         for (const round of debateRounds) {
-          for (const pos of round.positions) {
+          round.positions.forEach((pos) => {
             const participant = nameToParticipant.get(pos.participant);
-            if (!participant) continue; // defensive — shouldn't happen
+            if (!participant) return; // defensive — shouldn't happen
             const exec = allExecutions.find(
               (e) => e.modelId === participant.model.id && e.role !== 'moderator'
             );
@@ -347,6 +445,7 @@ export class DebateStrategy extends BaseStrategy {
               modelId: participant.model.id,
               providerId: participant.model.provider,
               role: 'debater',
+              participantIndex: debaterIndexByName.get(pos.participant),
               decisionType: round.roundNumber === 0 ? 'opening' : 'response',
               text: pos.position,
               respondingTo: pos.respondingTo,
@@ -355,7 +454,7 @@ export class DebateStrategy extends BaseStrategy {
               inputTokens: exec?.response?.usage?.prompt_tokens ?? 0,
               outputTokens: exec?.response?.usage?.completion_tokens ?? 0,
             });
-          }
+          });
         }
         // Synthesis signal (one final entry from the moderator)
         flatSignals.push({
@@ -378,10 +477,10 @@ export class DebateStrategy extends BaseStrategy {
           schedulerName: moderatorScheduler,
           decisionReason: moderatorReason,
           // Phase 2c — non-null when the shadow ensemble call landed
-          // before persist; null otherwise. Reading shadowSnapshot here
+          // before persist; null otherwise. Reading shadow.snapshot here
           // is a closure read (no await) so persistence is never
           // delayed waiting on shadow latency.
-          shadowEnsemble: shadowSnapshot,
+          shadowEnsemble: shadow.snapshot,
         });
 
         // C3 dev fix (2026-06-09): audit persistence off the hot path (fire-and-forget). It is
@@ -444,6 +543,9 @@ export class DebateStrategy extends BaseStrategy {
             round: r.roundNumber,
             positions: r.positions.length,
           })),
+          // SOTA wave 1 — present whenever the shadow call landed before
+          // completion (success AND failure kinds); absent on the race loss.
+          ...(shadow.snapshot ? { shadowEnsemble: shadow.snapshot } : {}),
         },
         ...(reasoningTraces?.length ? { reasoning_traces: reasoningTraces } : {}),
       },
@@ -482,7 +584,10 @@ export class DebateStrategy extends BaseStrategy {
       models: participants.map((p) => p.name),
       summary: `Debate with ${debaters.length} debaters, ${numRounds} rounds planned.`,
     });
-    yield this.progressChunk(`Debate started with ${participants.length} models`, 0, totalSteps);
+    yield this.progressChunk(`Debate started with ${participants.length} models`, 0, totalSteps, {
+      key: 'Debate started with {{count}} models',
+      params: { count: participants.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const debateRounds: DebateRound[] = [];
@@ -501,11 +606,14 @@ export class DebateStrategy extends BaseStrategy {
       totalRounds: numRounds,
       summary: `Opening: ${openingRound.round.positions.length} positions.`,
     });
-    yield this.progressChunk(`Opening statements from ${debaters.length} models`, 1, totalSteps);
+    yield this.progressChunk(`Opening statements from ${debaters.length} models`, 1, totalSteps, {
+      key: 'Opening statements from {{count}} models',
+      params: { count: debaters.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Debate rounds
-    for (let r = 1; r <= numRounds; r++) {
+    for (let r = 1; continueDebate(r, numRounds, debateRounds); r++) {
       // Stream narration DURING each debate round too (same rationale as above).
       const round = yield* this.drainWhile(
         context,
@@ -518,7 +626,10 @@ export class DebateStrategy extends BaseStrategy {
         totalRounds: numRounds,
         summary: `Round ${r}/${numRounds}: ${round.round.positions.length} responses.`,
       });
-      yield this.progressChunk(`Round ${r}/${numRounds} complete`, r + 1, totalSteps);
+      yield this.progressChunk(`Round ${r}/${numRounds} complete`, r + 1, totalSteps, {
+      key: 'Round {{count}}/{{total}} complete',
+      params: { count: r, total: numRounds },
+    });
       for (const c of await this.drainObserverChunks(context)) yield c;
     }
 
@@ -528,7 +639,7 @@ export class DebateStrategy extends BaseStrategy {
       modelName: moderator.name,
       summary: 'Moderator synthesizing debate.',
     });
-    yield this.progressChunk('Synthesizing final answer...', numRounds + 1, totalSteps);
+    yield this.progressChunk('Synthesizing final answer...', numRounds + 1, totalSteps, { key: 'Synthesizing final answer...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Phase 2: stream moderator synthesis token-by-token — RESILIENT. If the
@@ -685,13 +796,17 @@ export class DebateStrategy extends BaseStrategy {
       );
     }
 
-    // Fallback: highest-quality participant becomes moderator.
+    // Fallback: decider-first scorer picks the moderator (flag-gated; the
+    // OFF branch is the exact legacy quality sort). The moderator judges the
+    // full debate transcript — context fit and reasoning capability matter.
     if (!moderator) {
-      moderator = [...participants].sort(
-        (a, b) => (b.model.performance?.quality || 0) - (a.model.performance?.quality || 0)
-      )[0];
+      moderator = sortDeciders(participants, (p) => p.model, {
+        legacyDefaultQuality: 0,
+        fanInOutputs: participants.length,
+      })[0];
     }
 
+    moderator = independentModerator(participants, moderator, (p) => p.model);
     moderator.role = 'moderator';
     const debaters = participants.filter((p) => p !== moderator);
     return { moderator, debaters, reason, scheduler: 'pin-or-quality' };
@@ -830,12 +945,17 @@ export class DebateStrategy extends BaseStrategy {
       // continuous observer content across its ~25s (the local narrator
       // processes these sequentially, ~7s each) — but every event now has a
       // real model call behind it.
-      this.emitObserverEvent(context, {
-        type: 'model_response',
-        round: 0,
-        modelName: debater.name,
-        summary: `Analyst ${i + 1} of ${debaters.length} is presenting their opening position.`,
-      });
+      // 0007a: under CI_COLLECTIVE_BRANCH_EVENTS_ENABLED the centralized
+      // branch emission inside executeModel replaces this legacy event
+      // (which would otherwise double-emit for the same dispatch).
+      if (!getCoordinationConfigFromEnv().branchEventsEnabled) {
+        this.emitObserverEvent(context, {
+          type: 'model_response',
+          round: 0,
+          modelName: debater.name,
+          summary: `Analyst ${i + 1} of ${debaters.length} is presenting their opening position.`,
+        });
+      }
       const systemPrompt = this.withReasoningPrompt(
         PROMPTS.debateOpening(debater.name),
         request,
@@ -854,6 +974,7 @@ export class DebateStrategy extends BaseStrategy {
       ];
 
       const openingRequest = { ...request, messages };
+      const branch = { index: i, total: debaters.length, round: 0, context };
       const execution = await this.boundModelExecution(
         (signal) =>
           reasoningEnabled
@@ -862,9 +983,17 @@ export class DebateStrategy extends BaseStrategy {
                 debater.model,
                 openingRequest,
                 'primary',
-                signal
+                signal,
+                branch
               )
-            : this.executeModel(debater.adapter, debater.model, openingRequest, 'primary', signal),
+            : this.executeModel(
+                debater.adapter,
+                debater.model,
+                openingRequest,
+                'primary',
+                signal,
+                branch
+              ),
         {
           adapter: debater.adapter,
           model: debater.model,
@@ -912,6 +1041,17 @@ export class DebateStrategy extends BaseStrategy {
   }
 
   /**
+   * Output cap for one debater turn (default 900 tokens, `DEBATE_TURN_MAX_TOKENS`
+   * override), lowered to the caller's own `max_tokens` when that is smaller.
+   * Shared by the debater request and the pre-flight cost estimate so the two
+   * cannot drift apart.
+   */
+  private debateTurnMaxTokens(request: ChatRequest): number {
+    const debateCap = Number(process.env.DEBATE_TURN_MAX_TOKENS) || 900;
+    return Math.min(Number(request.max_tokens) || debateCap, debateCap);
+  }
+
+  /**
    * Conduct debate round - debaters respond to each other
    */
   private async conductDebateRound(
@@ -941,7 +1081,7 @@ export class DebateStrategy extends BaseStrategy {
     // Order of positions/executions is preserved by mapping first, then appending in debater order.
     const reasoningEnabled = this.isReasoningEnabled(request);
     const roundResults = await Promise.all(
-      debaters.map(async (debater) => {
+      debaters.map(async (debater, i) => {
         const otherPositions = previousRounds
           .flatMap((r) => r.positions)
           .filter((p) => p.participant !== debater.name);
@@ -969,12 +1109,12 @@ export class DebateStrategy extends BaseStrategy {
         // C3 dev fix (2026-06-09): cap each debater turn (default 900 tok, env override). Debate turns
         // are arguments the moderator synthesizes — they don't each need a full long-form answer, and
         // unbounded turns dominate wall-clock. Honors a smaller user-set max_tokens.
-        const debateCap = Number(process.env.DEBATE_TURN_MAX_TOKENS) || 900;
         const debaterReq = {
           ...request,
           messages,
-          max_tokens: Math.min(Number(request.max_tokens) || debateCap, debateCap),
+          max_tokens: this.debateTurnMaxTokens(request),
         };
+        const branch = { index: i, total: debaters.length, round: roundNumber, context };
         const execution = await this.boundModelExecution(
           (signal) =>
             reasoningEnabled
@@ -983,9 +1123,10 @@ export class DebateStrategy extends BaseStrategy {
                   debater.model,
                   debaterReq,
                   'primary',
-                  signal
+                  signal,
+                  branch
                 )
-              : this.executeModel(debater.adapter, debater.model, debaterReq, 'primary', signal),
+              : this.executeModel(debater.adapter, debater.model, debaterReq, 'primary', signal, branch),
           { adapter: debater.adapter, model: debater.model, request: debaterReq, role: 'primary' },
           undefined,
           context.signal

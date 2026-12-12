@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Session affinity — MULTI-TENANT ISOLATION PROOF (LOTE AW, 2026-09).
+ * Session affinity — MULTI-TENANT ISOLATION PROOF (2026-09).
  *
  * This is the single most important test in the session-affinity change.
  * The hard requirement (CLAUDE.md, this session): a session-affinity cache

@@ -37,6 +37,7 @@ import type { ProviderRegistry } from '@/providers/provider-registry';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import type { Model, ModelCapability, OrchestrationContext } from '@/types';
 import { isAdapterMethodImplemented } from '@/providers/provider-operability';
+import { resolveAilinVirtualModelAlias } from '@/services/ailin-virtual-model-service';
 import { narrowAs } from '@/utils/type-guards';
 import {
   classifyFallbackError,
@@ -124,7 +125,7 @@ export interface ImageEditOptions {
 }
 
 /**
- * Image ENHANCEMENT (upscale / denoise) — LOTE AP.
+ * Image ENHANCEMENT (upscale / denoise).
  *
  * Distinct from `image_editing`: editing is prompt-driven and changes what
  * the picture depicts; enhancement is parameter-driven and changes only its
@@ -345,6 +346,7 @@ export class ImagesOrchestrationService {
       allowFallback,
       requestId,
       startTime,
+      requestedImages: n,
       execute: async (selectedModel, adapter) => {
         return narrowAs<{
           imageGenerate: ProviderAdapter['imageGenerate'];
@@ -481,6 +483,7 @@ export class ImagesOrchestrationService {
         allowFallback: args.allowFallback,
         requestId: args.requestId,
         startTime: args.startTime,
+        requestedImages: 1,
         execute: (selectedModel, adapter) => generateOne(selectedModel, adapter),
         mapResult: (raw) => this.mapGenerationResult(raw, args.responseFormat),
       });
@@ -618,6 +621,7 @@ export class ImagesOrchestrationService {
       allowFallback,
       requestId,
       startTime,
+      requestedImages: n,
       execute: async (selectedModel, adapter) => {
         return narrowAs<{ imageEdit: ProviderAdapter['imageEdit'] }>(adapter).imageEdit(
           selectedModel,
@@ -694,6 +698,7 @@ export class ImagesOrchestrationService {
       allowFallback,
       requestId,
       startTime,
+      requestedImages: 1,
       execute: async (selectedModel, adapter) => {
         return narrowAs<{ imageEdit: ProviderAdapter['imageEdit'] }>(adapter).imageEdit(
           selectedModel,
@@ -763,6 +768,7 @@ export class ImagesOrchestrationService {
       allowFallback,
       requestId,
       startTime,
+      requestedImages: n,
       execute: async (selectedModel, adapter) => {
         return narrowAs<{
           imageVariation: ProviderAdapter['imageVariation'];
@@ -779,8 +785,8 @@ export class ImagesOrchestrationService {
   /**
    * Build the candidate pool for an image capability.
    *
-   * Two distinct failures were measured live against the running server
-   * (LOTE AN), both caused by `searchModels`' silent `limit || 100` combined
+   * Two distinct failures were measured live against the running server,
+   * both caused by `searchModels`' silent `limit || 100` combined
    * with `ORDER BY created_at DESC` (see `ModelRepository.searchModels`):
    *
    *   - `POST /v1/images/generations` with no model answered 503 listing only
@@ -795,13 +801,13 @@ export class ImagesOrchestrationService {
    *     catalog it is HANDED, so an explicit id outside the 100-row window is
    *     indistinguishable from a nonexistent one.
    *
-   * The video service already fixed exactly this (audit 2026-07-17); images
+   * The video service already fixed exactly this (2026-07-17); images
    * was never migrated. Same remedy, same reasoning: an explicit reference is
    * resolved by direct id/name lookup, and the automatic pool reaches the
    * whole catalog. How many candidates get TRIED stays governed by the
    * fallback time budget — never by what is allowed into the pool.
    *
-   * `attributeRequest` (LOTE AZ, 2026-09-23): additive attribute-aware
+   * `attributeRequest` (2026-09-23): additive attribute-aware
    * pre-filter, mirroring video-orchestration-service.ts's
    * `canSatisfyVideoAttributes` wiring. A candidate whose DECLARED image
    * capabilityAttributes conflict with the request is excluded from the
@@ -819,7 +825,16 @@ export class ImagesOrchestrationService {
       // attribute pre-filter, same as video's explicit path — an operator
       // naming a model directly is trusted to know what it can do.
       const rows = await this.modelRepo.findModelsByIdOrName(explicit);
-      return rows.filter((m) => capabilities.some((c) => (m.capabilities ?? []).includes(c)));
+      const filtered = rows.filter((m) => capabilities.some((c) => (m.capabilities ?? []).includes(c)));
+      if (filtered.length > 0) return filtered;
+      // An ailin virtual alias (ailin-auto, ailin-best, …) has NO catalog row
+      // by design — it resolves to the auto pool, not to an empty one (the
+      // capability advertisement the chat composer sees would otherwise point
+      // at a dead end). A genuine unknown model id still yields the empty
+      // pool: alias resolution only widens first-party ids.
+      const isVirtualAlias = resolveAilinVirtualModelAlias(explicit)?.model === 'auto';
+      if (!isVirtualAlias) return filtered;
+      // Virtual alias falls through to the automatic pool below.
     }
 
     const pools = await Promise.all(
@@ -875,6 +890,8 @@ export class ImagesOrchestrationService {
     allowFallback: boolean;
     requestId: string;
     startTime: number;
+    /** Images asked of the provider in one call (the `n` the adapter receives). */
+    requestedImages: number;
     execute: (model: Model, adapter: ProviderAdapter) => Promise<TRaw>;
     mapResult: (raw: TRaw) => ImageResult['images'];
   }): Promise<ImageResult> {
@@ -894,6 +911,8 @@ export class ImagesOrchestrationService {
       registry: this.getRegistry(),
       supportsCapability: supportsMethod,
       execute: args.execute,
+      modality: 'image',
+      units: () => [{ unit: 'image', quantity: args.requestedImages }],
       log,
       requestId: args.requestId,
       startTime: args.startTime,

@@ -208,7 +208,10 @@ export class ApiKeyEntity {
   /**
    * Business Logic: Start rotation (creates new key, enters grace period)
    */
-  startRotation(newKeyId: string): void {
+  startRotation(
+    newKeyId: string,
+    options: { revokeImmediately?: boolean; gracePeriodDays?: number; now?: Date } = {}
+  ): void {
     if (this.props.status === ApiKeyStatus.ROTATING) {
       throw new Error('API key is already rotating');
     }
@@ -221,9 +224,29 @@ export class ApiKeyEntity {
       throw new Error('Cannot rotate expired API key');
     }
 
-    this.props.status = ApiKeyStatus.ROTATING;
+    const now = options.now ?? new Date();
     this.props.nextKeyId = newKeyId;
-    this.props.rotatedAt = new Date();
+    this.props.rotatedAt = now;
+
+    // A rotation done because the key leaked must not leave the leaked key valid for a grace
+    // period: it is revoked at once.
+    if (options.revokeImmediately) {
+      this.props.status = ApiKeyStatus.REVOKED;
+      this.props.revokedAt = now;
+      this.props.expiresAt = now;
+      this.props.statusReason = 'rotation-security';
+      return;
+    }
+
+    // The old key stops authenticating when the grace period ends (or at its own, earlier,
+    // expiry): a rotation never extends a key's lifetime and never leaves it valid indefinitely.
+    const graceDays = options.gracePeriodDays ?? this.props.gracePeriodDays;
+    const graceEnd = new Date(now.getTime() + graceDays * 24 * 60 * 60 * 1000);
+    this.props.expiresAt =
+      this.props.expiresAt && this.props.expiresAt.getTime() < graceEnd.getTime()
+        ? this.props.expiresAt
+        : graceEnd;
+    this.props.status = ApiKeyStatus.ROTATING;
     this.props.statusReason = 'rotation-initiated';
   }
 

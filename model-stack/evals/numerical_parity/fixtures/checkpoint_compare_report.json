@@ -1,0 +1,203 @@
+{
+  "kind": "checkpoint-comparison",
+  "comparedAt": "2026-10-23T11:39:29.701834+00:00",
+  "checkpoint_a": {
+    "path": "smoke-run/checkpoint",
+    "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+    "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd"
+  },
+  "checkpoint_b": {
+    "path": "smoke-run/checkpoint",
+    "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+    "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd"
+  },
+  "config_fingerprint_a": {
+    "hidden_size": 32,
+    "num_hidden_layers": 1,
+    "num_attention_heads": 2,
+    "vocab_size": 256,
+    "tie_word_embeddings": true
+  },
+  "config_fingerprint_b": {
+    "hidden_size": 32,
+    "num_hidden_layers": 1,
+    "num_attention_heads": 2,
+    "vocab_size": 256,
+    "tie_word_embeddings": true
+  },
+  "weights_byte_identical": true,
+  "alignment": {
+    "missing_on_b": [],
+    "extra_on_b": [],
+    "tied_aliases": [],
+    "renamed_candidates": []
+  },
+  "tensors": [
+    {
+      "name": "model.embed_tokens.weight",
+      "dtype": "float32",
+      "shape": [
+        256,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.input_layernorm.weight",
+      "dtype": "float32",
+      "shape": [
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.mlp.down_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        32,
+        64
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.mlp.gate_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        64,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.mlp.up_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        64,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.post_attention_layernorm.weight",
+      "dtype": "float32",
+      "shape": [
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.self_attn.k_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        16,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.self_attn.o_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        32,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.self_attn.q_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        32,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.layers.0.self_attn.v_proj.weight",
+      "dtype": "float32",
+      "shape": [
+        16,
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    },
+    {
+      "name": "model.norm.weight",
+      "dtype": "float32",
+      "shape": [
+        32
+      ],
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "worst_ratio": 0.0,
+      "worst_display": "0.00x tol",
+      "bitwise_identical": true,
+      "tier": "tier2-fp32",
+      "passed": true
+    }
+  ],
+  "n_common": 11,
+  "failures": [],
+  "verdict": "PASS",
+  "bitwise": true
+}

@@ -85,17 +85,17 @@ interface ProviderSecretBinding {
 export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   { envVar: 'OPENAI_API_KEY', secretKeys: ['openai-key'] },
   { envVar: 'ANTHROPIC_API_KEY', secretKeys: ['anthropic-key'] },
-  // 2026-10-01: `google-key` holds a credential of the WRONG TYPE (boot-time
-  // detector logs `credentialShapes: "unknown"` every container start; every
-  // Google image-model attempt 401s with ACCESS_TOKEN_TYPE_UNSUPPORTED — 27
-  // occurrences in 40 minutes of production logs, forcing every image
-  // generation through the 7-attempt fallback chain to OpenAI gpt-image).
+  // 2026-10-01: `google-key` was demoted — first it held a WRONG-TYPE
+  // credential (boot-time detector quarantined `unknown` shapes), and after
+  // the 2026-10-23 rotation it holds a well-shaped but REVOKED key (runtime
+  // 401 "API key not valid"; the shape classifier now accepts the newer AQ.
+  // format, so the failure surfaces as runtime auth, not boot quarantine).
   // `vertex-key` is the same key GEMINI_API_KEY (see below) already prefers —
   // verified working against generativelanguage.googleapis.com — so it takes
   // priority here too; the resolution loop below picks the first candidate
   // that merely EXISTS in Secret Manager, so ordering is the fix. Restore
-  // `google-key` to first position once it holds a real AI Studio key
-  // (AIza...) again.
+  // `google-key` to first position once it holds a live AI Studio key again
+  // (AIza... legacy or AQ... newer format).
   {
     envVar: 'GOOGLE_API_KEY',
     secretKeys: ['vertex-key', 'google-ai-studio-key', 'google-key'],
@@ -106,7 +106,7 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   // exports it from the swarm secret `ci_wallet_topup_secret`, which was
   // never created on the manager, so every container boots with it UNSET and
   // the route 401s for everyone (observed live: `secret set: false` inside a
-  // running ci_api). The GCP secret exists (ailin-ci-wallet-topup-secret);
+  // running ci_api). The GCP secret exists (<prefix>-ci-wallet-topup-secret);
   // map it so the boot loader populates the env like every other provider
   // secret.
   { envVar: 'WALLET_TOPUP_SECRET', secretKeys: ['ci-wallet-topup-secret'] },
@@ -151,7 +151,7 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   // upstream — a live re-probe of GET
   // bedrock.us-east-1.amazonaws.com/foundation-models returned 403 for the
   // old token and 200 for the new operator-provisioned API key
-  // ailin-bedrock-key (created 2026-09-16, 136-char `ABSK…` AWS API key).
+  // <prefix>-bedrock-key (created 2026-09-16, 136-char `ABSK…` AWS API key).
   // The provider-secret resolution loop takes the FIRST candidate that
   // merely EXISTS in Secret Manager (no liveness check), so 'bedrock-key'
   // MUST be listed first now that both secrets exist — leaving
@@ -246,8 +246,8 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   // adapter does NOT re-encode; it passes the secret verbatim into the
   // `Basic ` header. Never base64-encode this value at load time.
   { envVar: 'INWORLD_API_KEY', secretKeys: ['inworld-key', 'inworld-api-key'] },
-  // ── Orphan-closure Lot B (2026-04-23) ──────────────────────────────────
-  // Three providers closed in a single lot because they share identical
+  // ── Orphan closure (2026-04-23) ──────────────────────────────────
+  // Three providers closed in a single pass because they share identical
   // shape (thin OAI-compat wrappers) and were all already present in GCP
   // Secret Manager but not wired into env loading. Each tuple lists the
   // preferred secret key first and legacy-or-alternate names as fallbacks.
@@ -258,8 +258,8 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   // name). `reka-key` is kept as a fallback in case the secret is ever
   // renamed to match upstream naming later.
   { envVar: 'REKA_API_KEY', secretKeys: ['rekaai-key', 'reka-key', 'reka-api-key'] },
-  // ── LOTE M (2026-04-23) — complement lot: 13 new env-var mappings. ─────
-  // Every provider below landed a catalog row this lot and is classified
+  // 2026-04-23 — complement lot: 13 new env-var mappings. ─────
+  // Every provider below landed a catalog row in this pass and is classified
   // in CONSOLIDATION_MATRIX['credentials-missing'] (secret-absent sub-class
   // for 12, auth-incomplete for qianfan). Each mapping is wired NOW so the
   // moment an operator provisions the corresponding GCP secret, the key
@@ -313,8 +313,8 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   // treatment as Mancer — admitted, never censored, with the tag as the
   // audit trail for the policy choice.
   { envVar: 'VENICE_API_KEY', secretKeys: ['venice-key', 'venice-api-key', 'venice-ai-key'] },
-  // ── Sublote E1 (2026-04-24) — runtime-wiring closure for D1 matrix ─────
-  // Sublote D1 promoted 10 providers to CONSOLIDATION_MATRIX['live-validation']
+  // ── 2026-04-24 — runtime-wiring closure for the D1 matrix ─────
+  // The D1 promotion moved 10 providers into CONSOLIDATION_MATRIX['live-validation']
   // based on direct-probe evidence (via gcloud secrets versions access,
   // bypassing the runtime env loader). 7 of those had no GCP→ENV tuple here,
   // so the catalog-loader could never surface `process.env.<X>_API_KEY` at
@@ -367,7 +367,7 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
     secretKeys: ['fireworks-ai-api-key', 'fireworks-ai-key', 'fireworks-key', 'fireworks-api-key'],
   },
   { envVar: 'SAMBANOVA_API_KEY', secretKeys: ['sambanova-api-key', 'sambanova-key'] },
-  // Replicate — flagged by the sublote-e1-runtime-wiring invariant as a
+  // Replicate — flagged by the e1 runtime-wiring invariant as a
   // pre-existing gap. `replicate` has been in CONSOLIDATION_MATRIX
   // ['live-validation'] since before D1, with adapterClass 'ReplicateAdapter'
   // and apiKeyEnvVar 'REPLICATE_API_KEY', but no tuple was ever added here.
@@ -376,7 +376,7 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   // call time. Wired here for closure; the GCP secret name follows the
   // provider-slug convention with optional `-api-key` fallback.
   { envVar: 'REPLICATE_API_KEY', secretKeys: ['replicate-key', 'replicate-api-key'] },
-  // ── LOTE N (2026-04-27) — catalog↔loader closure for the remaining 22 ─
+  // 2026-04-27 — catalog↔loader closure for the remaining 22 ─
   // apiKeyEnvVar entries that had catalog rows but NO PROVIDER_SECRETS
   // tuple. Surfaced by `catalog-loader-wiring-completeness.test.ts` (J6
   // invariant). All 22 are real provider rows with adapter classes (or
@@ -505,66 +505,66 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   { envVar: 'RECRAFT_API_KEY', secretKeys: ['recraft-key', 'recraft-api-key'] },
   { envVar: 'RUNWAYML_API_KEY', secretKeys: ['runwayml-key', 'runwayml-api-key', 'runway-key'] },
   { envVar: 'TOPAZ_API_KEY', secretKeys: ['topaz-key', 'topaz-api-key', 'topaz-labs-key'] },
-  // LOTE AU (2026-09-08) — aivideoapi.com (third-party Runway aggregator,
+  // 2026-09-08 — aivideoapi.com (third-party Runway aggregator,
   // NOT the same credential/host as runwayml above). GCP secret confirmed
   // live via `gcloud secrets list`: `<prefix>-aivideoapi-key`.
   { envVar: 'AIVIDEOAPI_API_KEY', secretKeys: ['aivideoapi-key', 'aivideoapi-api-key'] },
-  // ── LOTE O (2026-07-10) — Apertis + Inception Labs onboarding ─────────
+  // 2026-07-10 — Apertis + Inception Labs onboarding ─────────
   // Operator pre-provisioned both GCP secrets ahead of the catalog rows
   // (<prefix>-apertis-key, <prefix>-inception-key). secretKeys match exactly —
   // the GCP provider auto-prepends the `ailin-` prefix (see file header).
   { envVar: 'APERTIS_API_KEY', secretKeys: ['apertis-key', 'apertis-api-key'] },
   { envVar: 'INCEPTION_API_KEY', secretKeys: ['inception-key', 'inception-api-key'] },
-  // ── LOTE P (2026-07-11) — EmpirioLabs AI, live-validated after gate ────
+  // 2026-07-11 — EmpirioLabs AI, live-validated after gate ────
   { envVar: 'EMPIRIOLABS_API_KEY', secretKeys: ['empiriolabs-key', 'empiriolabs-api-key'] },
-  // ── LOTE Q (2026-07-12) — Concentrate AI ───────────────────────────────
+  // 2026-07-12 — Concentrate AI ───────────────────────────────
   { envVar: 'CONCENTRATE_API_KEY', secretKeys: ['concentrate-key', 'concentrate-api-key'] },
-  // ── LOTE R (2026-07-13) — FastRouter ────────────────────────────────────
+  // 2026-07-13 — FastRouter ────────────────────────────────────
   { envVar: 'FASTROUTER_API_KEY', secretKeys: ['fastrouter-key', 'fastrouter-api-key'] },
-  // ── LOTE S (2026-07-13) — Perplexity Agent API ──────────────────────────
+  // 2026-07-13 — Perplexity Agent API ──────────────────────────
   // Same physical credential as PERPLEXITY_API_KEY above (one Perplexity
   // account, two API surfaces) — deliberately sources from the SAME GCP
   // secret names, not a new one.
   { envVar: 'PERPLEXITY_AGENT_API_KEY', secretKeys: ['perplexity-api-key', 'perplexity-key'] },
-  // ── LOTE T (2026-07-13) — Ailin gateway (self-referential meta-provider) ──
+  // 2026-07-13 — Ailin gateway (self-referential meta-provider) ──
   // No GCP secret provisioned yet — inert until an operator sets AILIN_API_KEY
   // for a self-hosted deployment. secretKeys follow the same naming
   // convention as the rest of this file in case one is provisioned later.
   { envVar: 'AILIN_API_KEY', secretKeys: ['<prefix>-key', '<prefix>-api-key', 'gateway-key'] },
-  // ── LOTE U (2026-07-29) — Sakana AI (Fugu), chat-capable ────────────────
+  // 2026-07-29 — Sakana AI (Fugu), chat-capable ────────────────
   // 'sakana-ai-key' listed first: it's the actual GCP secret name
-  // (`<prefix>-sakana-ai-key`, prefix auto-added) confirmed live this lot.
+  // (`<prefix>-sakana-ai-key`, prefix auto-added) confirmed live at onboarding time.
   { envVar: 'SAKANA_AI_API_KEY', secretKeys: ['sakana-ai-key', 'sakana-key'] },
-  // ── LOTE V (2026-08-01) — Maritaca AI (Sabiá), chat-capable ─────────────
+  // 2026-08-01 — Maritaca AI (Sabiá), chat-capable ─────────────
   // 'maritaca-key' listed first: it's the actual GCP secret name
-  // (`<prefix>-maritaca-key`, prefix auto-added) confirmed live this lot.
+  // (`<prefix>-maritaca-key`, prefix auto-added) confirmed live at onboarding time.
   { envVar: 'MARITACA_AI_API_KEY', secretKeys: ['maritaca-key', 'maritaca-ai-key'] },
-  // ── LOTE AB (2026-08-10) — DigitalOcean Serverless Inference, chat-capable ──
+  // 2026-08-10 — DigitalOcean Serverless Inference, chat-capable ──
   // 'digitalocean-key' listed first: it's the actual GCP secret name
-  // (`<prefix>-digitalocean-key`, prefix auto-added) confirmed live this lot —
+  // (`<prefix>-digitalocean-key`, prefix auto-added) confirmed live at onboarding time —
   // GcpSecretsProvider.resolveSecretId concatenates 'ailin' + '-' +
   // 'digitalocean-key', no double-hyphen gotcha (unlike byteplus above).
   { envVar: 'DIGITALOCEAN_API_KEY', secretKeys: ['digitalocean-key', 'digitalocean-api-key'] },
-  // ── LOTE AC (2026-08-21) — Wafer serverless, chat-capable ───────────
+  // 2026-08-21 — Wafer serverless, chat-capable ───────────
   // 'waferai-key' listed first: it's the actual GCP secret name
-  // (`<prefix>-waferai-key`, prefix auto-added) provisioned for this lot —
+  // (`<prefix>-waferai-key`, prefix auto-added) provisioned for this onboarding —
   // same resolveSecretId concatenation as digitalocean above.
   { envVar: 'WAFER_API_KEY', secretKeys: ['waferai-key', 'wafer-key', 'wafer-api-key'] },
-  // LOTE AD (2026-08-21) - Vivgrid, chat-capable
+  // 2026-08-21 - Vivgrid, chat-capable
   { envVar: 'VIVGRID_API_KEY', secretKeys: ['vivgrid-key', 'vivgrid-api-key'] },
-  // LOTE AE (2026-08-21) - UnoRouter, chat-capable
+  // 2026-08-21 - UnoRouter, chat-capable
   { envVar: 'UNOROUTER_API_KEY', secretKeys: ['unorouter-key', 'unorouter-api-key'] },
-  // LOTE AF (2026-08-21) - Umans Code, chat-capable
+  // 2026-08-21 - Umans Code, chat-capable
   { envVar: 'UMANS_API_KEY', secretKeys: ['umans-key', 'umans-api-key'] },
-  // LOTE AG (2026-08-21) - TrustedRouter, chat-capable
+  // 2026-08-21 - TrustedRouter, chat-capable
   { envVar: 'TRUSTEDROUTER_API_KEY', secretKeys: ['trustedrouter-key', 'trustedrouter-api-key'] },
-  // ── LOTE AH (2026-09-03) — 25 catalog-only onboardings (docs-verified,
+  // 2026-09-03 — 25 catalog-only onboardings (docs-verified,
   // no GCP secrets provisioned yet; entries here are the wiring contract
   // for when credentials arrive — secretKeys follow the `ailin-<id>-key`
   // resolveSecretId convention).
   { envVar: 'BASETEN_API_KEY', secretKeys: ['baseten-key', 'baseten-api-key'] },
   { envVar: 'KILO_GATEWAY_API_KEY', secretKeys: ['kilo-gateway-key', 'kilo-api-key'] },
-  // 2026-09-08: LOTE AK (2026-09-04) absorbed the duplicate `meta` catalog
+  // 2026-09-08: a catalog consolidation pass (2026-09-04) absorbed the duplicate `meta` catalog
   // row into `llama` (aliases: llama-api/meta/meta-ai — see
   // providers.catalog.ts providerId 'llama'), so this single row now serves
   // BOTH names. The operator provisioned the credential under
@@ -581,7 +581,7 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   { envVar: 'LONGCAT_API_KEY', secretKeys: ['longcat-key', 'longcat-api-key'] },
   { envVar: 'IFLOW_API_KEY', secretKeys: ['iflow-key', 'iflow-api-key'] },
   { envVar: 'MODELSCOPE_API_KEY', secretKeys: ['modelscope-key', 'modelscope-api-key'] },
-  // LOTE AU (2026-09-08): the GCP secret actually provisioned by the
+  // 2026-09-08: the GCP secret actually provisioned by the
   // operator is `<prefix>-nearai-key` (no hyphen between "near" and "ai"),
   // confirmed live via `gcloud secrets list` — exactly one ENABLED version.
   // The original 'near-ai-key'/'near-ai-api-key' candidates (hyphenated,
@@ -610,13 +610,13 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   { envVar: 'STEPFUN_CN_API_KEY', secretKeys: ['stepfun-cn-key', 'stepfun-cn-api-key'] },
   { envVar: 'MINIMAX_CN_API_KEY', secretKeys: ['minimax-cn-key', 'minimax-cn-api-key'] },
   { envVar: 'XIAOMI_TOKEN_PLAN_API_KEY', secretKeys: ['xiaomi-token-plan-key', 'xiaomi-token-plan-api-key'] },
-  // ── LOTE AI (2026-09-03) — 92 hosted docs-onboarded providers (roster
+  // 2026-09-03 — 92 hosted docs-onboarded providers (roster
   // convergence batch 2). No GCP secrets provisioned yet; entries here are
   // the wiring contract for when credentials arrive (secretKeys follow the
   // kebab '<id>-key' / '<id>-api-key' resolveSecretId convention). The three
   // self-hosted localhost rows (atomic-chat, lynkr, privatemode) are
   // intentionally absent — apiKeyOptional local runtimes, same as ollama.
-  // ── LOTE AJ (2026-09-03) — reopened/research batch (12 hosted rows)
+  // 2026-09-03 — reopened/research batch (12 hosted rows)
   { envVar: 'CLOUDFLARE_AI_GATEWAY_API_KEY', secretKeys: ['cloudflare-ai-gateway-key', 'cloudflare-ai-gateway-api-key'] },
   { envVar: 'MERGE_API_KEY', secretKeys: ['merge-key', 'merge-api-key'] },
   { envVar: 'INFOMANIAK_API_KEY', secretKeys: ['infomaniak-key', 'infomaniak-api-key'] },
@@ -628,7 +628,7 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   { envVar: 'AURIKO_API_KEY', secretKeys: ['auriko-key', 'auriko-api-key'] },
   { envVar: 'SALADCLOUD_API_KEY', secretKeys: ['saladcloud-key', 'saladcloud-api-key'] },
   { envVar: 'EBCLOUD_API_KEY', secretKeys: ['ebcloud-key', 'ebcloud-api-key'] },
-  // LOTE AL (2026-09-05): reopened false-NPI rows (ambient, amd, anyapi, bailing).
+  // 2026-09-05: reopened false-NPI rows (ambient, amd, anyapi, bailing).
   { envVar: 'AMBIENT_API_KEY', secretKeys: ['ambient-key', 'ambient-api-key'] },
   { envVar: 'AMD_API_KEY', secretKeys: ['amd-key', 'amd-api-key'] },
   { envVar: 'ANYAPI_API_KEY', secretKeys: ['anyapi-key', 'anyapi-api-key'] },
@@ -693,8 +693,8 @@ export const PROVIDER_SECRETS: readonly ProviderSecretBinding[] = [
   { envVar: 'QINIU_API_KEY', secretKeys: ['qiniu-key', 'qiniu-api-key'] },
   { envVar: 'ROUTINGRUN_API_KEY', secretKeys: ['routingrun-key', 'routingrun-api-key'] },
   { envVar: 'RUNINFRA_API_KEY', secretKeys: ['runinfra-key', 'runinfra-api-key'] },
-  // LOTE AU (2026-09-08): 'scx-key'/'scx-api-key' were the guessed
-  // provider-slug convention from LOTE AI's roster onboarding, but the GCP
+  // 2026-09-08: 'scx-key'/'scx-api-key' were the guessed
+  // provider-slug convention from the 2026-09-03 roster onboarding, but the GCP
   // secret actually provisioned by the operator is `<prefix>-sxcai-key` (a
   // transposed spelling of scx.ai, confirmed live via `gcloud secrets list`
   // — exactly one ENABLED version). Since resolveSecretId is a naive
@@ -770,7 +770,7 @@ const ENV_VAR_TO_PROVIDER: Record<string, string> = {
   COHERE_API_KEY: 'cohere',
   JINA_API_KEY: 'jina',
   // Cloud hubs — 2026-04-23: use canonical providerId 'nvidia' (legacy
-  // alias 'nvidia-hub' was absorbed into the nvidia catalog row per Lot B;
+  // alias 'nvidia-hub' was absorbed into the nvidia catalog row per the 2026-04-23 orphan closure;
   // discovery/status consumers read providerKeyStatus by canonical id).
   NVIDIA_API_KEY: 'nvidia',
   AIHUBMIX_API_KEY: 'aihubmix',
@@ -830,13 +830,13 @@ const ENV_VAR_TO_PROVIDER: Record<string, string> = {
   // factory. Mapping the env var to the provider slug lets Self-Healing
   // Discovery attribute key presence to the correct provider.
   INWORLD_API_KEY: 'inworld',
-  // Orphan-closure Lot B (2026-04-23). Slug = catalog providerId. Writer
+  // Orphan closure (2026-04-23). Slug = catalog providerId. Writer
   // and Upstage are self-evident; Reka's slug is `rekaai` (the catalog
   // row's canonical providerId — aliases 'reka' + 'reka-ai' resolve to it).
   WRITER_API_KEY: 'writer',
   UPSTAGE_API_KEY: 'upstage',
   REKA_API_KEY: 'rekaai',
-  // ── LOTE M (2026-04-23) — complement lot, 13 providers ──────────────
+  // 2026-04-23 — complement lot, 13 providers ──────────────
   // Slug = catalog providerId (NOT the upstream brand for phala/qianfan
   // which intentionally diverge — see catalog rows for rationale):
   //   phala    — canonical slug; upstream brand is "RedPill"
@@ -855,8 +855,8 @@ const ENV_VAR_TO_PROVIDER: Record<string, string> = {
   SILICONFLOW_API_KEY: 'siliconflow',
   STEPFUN_API_KEY: 'stepfun',
   VENICE_API_KEY: 'venice',
-  // ── Sublote E1 (2026-04-24) — runtime-wiring closure for D1 matrix ───
-  // 7 provider slugs whose env vars gained GCP→ENV tuples in this lot.
+  // ── 2026-04-24 — runtime-wiring closure for the D1 matrix ───
+  // 7 provider slugs whose env vars gained GCP→ENV tuples in this pass.
   // Slug = catalog providerId exactly (so Self-Healing Discovery can
   // attribute key-loaded events to the right provider). CLOUDFLARE_ACCOUNT_ID
   // is intentionally absent — that's a URL parameter, not an auth credential,
@@ -869,10 +869,10 @@ const ENV_VAR_TO_PROVIDER: Record<string, string> = {
   PERPLEXITY_API_KEY: 'perplexity',
   FIREWORKS_AI_API_KEY: 'fireworks-ai',
   SAMBANOVA_API_KEY: 'sambanova',
-  // Replicate — pre-existing live-validation gap closed by sublote E1.
+  // Replicate — pre-existing live-validation gap closed by the 2026-04-24 runtime-wiring pass.
   // See the matching comment on the PROVIDER_SECRETS tuple above.
   REPLICATE_API_KEY: 'replicate',
-  // ── LOTE N (2026-04-27) — catalog↔loader closure (22 new env vars) ──
+  // 2026-04-27 — catalog↔loader closure (22 new env vars) ──
   // Every entry below maps an env var to its canonical providerId so the
   // L1 Self-Healing Discovery Service can attribute key-loaded events
   // when the corresponding GCP secret is provisioned. Slugs match the
@@ -911,33 +911,33 @@ const ENV_VAR_TO_PROVIDER: Record<string, string> = {
   RUNWAYML_API_KEY: 'runwayml',
   TOPAZ_API_KEY: 'topaz',
   AIVIDEOAPI_API_KEY: 'aivideoapi',
-  // ── LOTE O (2026-07-10) ────────────────────────────────────────────────
+  // 2026-07-10 ────────────────────────────────────────────────
   APERTIS_API_KEY: 'apertis',
   INCEPTION_API_KEY: 'inception',
-  // ── LOTE P (2026-07-11) ────────────────────────────────────────────────
+  // 2026-07-11 ────────────────────────────────────────────────
   EMPIRIOLABS_API_KEY: 'empiriolabs',
-  // ── LOTE Q (2026-07-12) ────────────────────────────────────────────────
+  // 2026-07-12 ────────────────────────────────────────────────
   CONCENTRATE_API_KEY: 'concentrate',
-  // ── LOTE R (2026-07-13) ────────────────────────────────────────────────
+  // 2026-07-13 ────────────────────────────────────────────────
   FASTROUTER_API_KEY: 'fastrouter',
-  // ── LOTE S (2026-07-13) ────────────────────────────────────────────────
+  // 2026-07-13 ────────────────────────────────────────────────
   PERPLEXITY_AGENT_API_KEY: 'perplexity-agent',
-  // ── LOTE T (2026-07-13) ────────────────────────────────────────────────
+  // 2026-07-13 ────────────────────────────────────────────────
   AILIN_API_KEY: 'ailin',
-  // ── LOTE U (2026-07-29) ────────────────────────────────────────────────
+  // 2026-07-29 ────────────────────────────────────────────────
   SAKANA_AI_API_KEY: 'sakana-ai',
-  // ── LOTE V (2026-08-01) ────────────────────────────────────────────────
+  // 2026-08-01 ────────────────────────────────────────────────
   MARITACA_AI_API_KEY: 'maritaca-ai',
-  // ── LOTE AB (2026-08-10) ───────────────────────────────────────────
+  // 2026-08-10 ───────────────────────────────────────────
   DIGITALOCEAN_API_KEY: 'digitalocean',
-  // ── LOTE AC (2026-08-21) ───────────────────────────────────────────
+  // 2026-08-21 ───────────────────────────────────────────
   WAFER_API_KEY: 'wafer',
-  // LOTE AD-AG (2026-08-21)
+  // 2026-08-21
   VIVGRID_API_KEY: 'vivgrid',
   UNOROUTER_API_KEY: 'unorouter',
   UMANS_API_KEY: 'umans',
   TRUSTEDROUTER_API_KEY: 'trustedrouter',
-  // ── LOTE AH (2026-09-03) — 25 docs-onboarded providers ──────────────
+  // 2026-09-03 — 25 docs-onboarded providers ──────────────
   BASETEN_API_KEY: 'baseten',
   KILO_GATEWAY_API_KEY: 'kilo-gateway',
   LLAMA_API_KEY: 'llama',
@@ -963,8 +963,8 @@ const ENV_VAR_TO_PROVIDER: Record<string, string> = {
   STEPFUN_CN_API_KEY: 'stepfun-cn',
   MINIMAX_CN_API_KEY: 'minimax-cn',
   XIAOMI_TOKEN_PLAN_API_KEY: 'xiaomi-token-plan',
-  // ── LOTE AI (2026-09-03) — 92 hosted docs-onboarded providers ─────────
-  // ── LOTE AJ (2026-09-03) — reopened/research batch
+  // 2026-09-03 — 92 hosted docs-onboarded providers ─────────
+  // 2026-09-03 — reopened/research batch
   CLOUDFLARE_AI_GATEWAY_API_KEY: 'cloudflare-ai-gateway',
   MERGE_API_KEY: 'merge',
   INFOMANIAK_API_KEY: 'infomaniak',
@@ -1153,11 +1153,11 @@ const LLM_PROVIDER_ENV_VARS = [
   // "at least one LLM key present" gate now that the catalog row +
   // adapter factory are wired.
   'INWORLD_API_KEY',
-  // Orphan-closure Lot B (2026-04-23). All three are fully canonical now.
+  // Orphan closure (2026-04-23). All three are fully canonical now.
   'WRITER_API_KEY',
   'UPSTAGE_API_KEY',
   'REKA_API_KEY',
-  // ── LOTE M (2026-04-23) complement lot ──────────────────────────────
+  // 2026-04-23 complement lot ──────────────────────────────
   // Each of the 13 keys below counts toward the "at least one LLM key
   // present" gate, the same way all catalog-wired keys do. Note that
   // mancer and venice carry contentPolicyClass=uncensored (2026-04-28
@@ -1180,9 +1180,9 @@ const LLM_PROVIDER_ENV_VARS = [
   'SILICONFLOW_API_KEY',
   'STEPFUN_API_KEY',
   'VENICE_API_KEY',
-  // ── Sublote E1 (2026-04-24) — runtime-wiring closure for D1 matrix ───
+  // ── 2026-04-24 — runtime-wiring closure for the D1 matrix ───
   // These 7 providers landed in CONSOLIDATION_MATRIX['live-validation']
-  // during Sublote D1 but had no GCP→ENV tuple above → their keys could
+  // during the D1 promotion but had no GCP→ENV tuple above → their keys could
   // not count toward the "at least one LLM key present" gate even when
   // GCP Secret Manager held the key. Listed here so a restart after the
   // operator's provisioning cycle propagates the key-present signal to
@@ -1195,11 +1195,11 @@ const LLM_PROVIDER_ENV_VARS = [
   'PERPLEXITY_API_KEY',
   'FIREWORKS_AI_API_KEY',
   'SAMBANOVA_API_KEY',
-  // Replicate — pre-existing live-validation gap closed by sublote E1.
+  // Replicate — pre-existing live-validation gap closed by the 2026-04-24 runtime-wiring pass.
   // See the matching comments on the PROVIDER_SECRETS tuple and
   // ENV_VAR_TO_PROVIDER entry above.
   'REPLICATE_API_KEY',
-  // ── LOTE N (2026-04-27) — catalog↔loader closure ─────────────────────
+  // 2026-04-27 — catalog↔loader closure ─────────────────────
   // 18 LLM-class providers added to the boot-mode gate. The 4 image/
   // video-only providers (bfl, recraft, runwayml, topaz) are
   // intentionally OMITTED — their key presence does not signal the
@@ -1227,33 +1227,33 @@ const LLM_PROVIDER_ENV_VARS = [
   'WATSONX_APIKEY',
   'SNOWFLAKE_PAT',
   'SAP_AI_CORE_CLIENT_ID',
-  // ── LOTE O (2026-07-10) — Apertis + Inception Labs, both chat-capable ──
+  // 2026-07-10 — Apertis + Inception Labs, both chat-capable ──
   'APERTIS_API_KEY',
   'INCEPTION_API_KEY',
-  // ── LOTE P (2026-07-11) — EmpirioLabs AI, chat-capable ─────────────────
+  // 2026-07-11 — EmpirioLabs AI, chat-capable ─────────────────
   'EMPIRIOLABS_API_KEY',
-  // ── LOTE Q (2026-07-12) — Concentrate AI, chat-capable ─────────────────
+  // 2026-07-12 — Concentrate AI, chat-capable ─────────────────
   'CONCENTRATE_API_KEY',
-  // ── LOTE R (2026-07-13) — FastRouter, chat-capable ─────────────────────
+  // 2026-07-13 — FastRouter, chat-capable ─────────────────────
   'FASTROUTER_API_KEY',
-  // ── LOTE S (2026-07-13) — Perplexity Agent API, chat-capable ───────────
+  // 2026-07-13 — Perplexity Agent API, chat-capable ───────────
   'PERPLEXITY_AGENT_API_KEY',
-  // ── LOTE T (2026-07-13) — Ailin gateway, chat-capable ──────────────────
+  // 2026-07-13 — Ailin gateway, chat-capable ──────────────────
   'AILIN_API_KEY',
-  // ── LOTE U (2026-07-29) — Sakana AI (Fugu), chat-capable ────────────────
+  // 2026-07-29 — Sakana AI (Fugu), chat-capable ────────────────
   'SAKANA_AI_API_KEY',
-  // ── LOTE V (2026-08-01) — Maritaca AI (Sabiá), chat-capable ─────────────
+  // 2026-08-01 — Maritaca AI (Sabiá), chat-capable ─────────────
   'MARITACA_AI_API_KEY',
-  // ── LOTE AB (2026-08-10) — DigitalOcean Serverless Inference, chat-capable ──
+  // 2026-08-10 — DigitalOcean Serverless Inference, chat-capable ──
   'DIGITALOCEAN_API_KEY',
-  // ── LOTE AC (2026-08-21) — Wafer serverless, chat-capable ──────────────
+  // 2026-08-21 — Wafer serverless, chat-capable ──────────────
   'WAFER_API_KEY',
-  // LOTE AD-AG (2026-08-21) - Vivgrid / UnoRouter / Umans / TrustedRouter
+  // 2026-08-21 - Vivgrid / UnoRouter / Umans / TrustedRouter
   'VIVGRID_API_KEY',
   'UNOROUTER_API_KEY',
   'UMANS_API_KEY',
   'TRUSTEDROUTER_API_KEY',
-  // ── LOTE AH (2026-09-03) — 25 docs-onboarded, chat-capable providers ──
+  // 2026-09-03 — 25 docs-onboarded, chat-capable providers ──
   'BASETEN_API_KEY',
   'KILO_GATEWAY_API_KEY',
   'LLAMA_API_KEY',
@@ -1279,8 +1279,8 @@ const LLM_PROVIDER_ENV_VARS = [
   'STEPFUN_CN_API_KEY',
   'MINIMAX_CN_API_KEY',
   'XIAOMI_TOKEN_PLAN_API_KEY',
-  // ── LOTE AI (2026-09-03) — 92 hosted docs-onboarded, chat-capable providers
-  // ── LOTE AJ (2026-09-03) — reopened/research batch
+  // 2026-09-03 — 92 hosted docs-onboarded, chat-capable providers
+  // 2026-09-03 — reopened/research batch
   'CLOUDFLARE_AI_GATEWAY_API_KEY',
   'MERGE_API_KEY',
   'INFOMANIAK_API_KEY',

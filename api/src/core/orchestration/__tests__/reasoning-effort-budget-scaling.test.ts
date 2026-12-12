@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * LOTE AZ (2026-09) — regression coverage for base-strategy.ts's
+ * Regression coverage (2026-09) for base-strategy.ts's
  * `executeModelWithReasoning` native-thinking budget, which used to be a
  * single hardcoded `request.thinking_budget || 2000` for every caller
  * regardless of effort. It now scales via `resolveReasoningEffort()`
@@ -89,7 +89,7 @@ function wireStrategyCapturingRequest(): {
   return { strategy, getCapturedRequest: () => captured };
 }
 
-describe('BaseStrategy.executeModelWithReasoning — native-thinking budget scaling (LOTE AZ)', () => {
+describe('BaseStrategy.executeModelWithReasoning — native-thinking budget scaling', () => {
   it('scales to EFFORT_THINKING_BUDGETS.low for reasoning_effort=low', async () => {
     const { strategy, getCapturedRequest } = wireStrategyCapturingRequest();
     const anyStrat = strategy as unknown as {

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Rerank Orchestration Service (LOTE AP, 2026-09-05)
+ * Rerank Orchestration Service (2026-09-05)
  *
  * Cross-encoder DOCUMENT reranking — the retrieval second stage. Given a
  * query and N candidate documents, a reranker model rescores every
@@ -20,7 +20,7 @@
  * reranker model rows (`voyage/rerank-2.5`, `bge-reranker-v2-m3`,
  * `qwen3-rerank`, …) since long before anything could execute one.
  * (`relace-code-reranker` was a similar-looking pinned id that turned out to
- * be unverified — dropped 2026-09-09, LOTE AT — see providers.catalog.ts's
+ * be unverified — dropped 2026-09-09 — see providers.catalog.ts's
  * `relace` entry.) Two adapters implemented a rerank call each, in two mutually
  * incompatible vendor shapes, reachable only by narrowing to the concrete
  * class — so no route, no orchestrator and no caller ever used them. The
@@ -169,6 +169,8 @@ export class RerankOrchestrationService {
       deadlineMs: resolveFallbackDeadlineMs(strategyUsed, allowFallback),
       registry: this.getRegistry(),
       supportsCapability: supportsMethod,
+      modality: 'rerank',
+      units: () => [{ unit: 'request', quantity: 1 }],
       log,
       requestId,
       startTime,
@@ -252,7 +254,7 @@ export class RerankOrchestrationService {
    * Uses `searchModelsComplete`, never `searchModels`: the latter silently
    * caps at 100 rows ordered by `created_at DESC`, which for a catalog of
    * ~76k rows means "the 100 most recently discovered models" — the failure
-   * mode that made image and video generation unusable (LOTE AN). Reranker
+   * mode that made image and video generation unusable. Reranker
    * rows are a small minority of the catalog, so they would be the FIRST
    * thing pushed out of such a window.
    *

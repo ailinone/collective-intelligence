@@ -18,12 +18,16 @@
  */
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import { getSemanticMemoryStore, type MemoryType } from '@/core/memory/semantic-memory-store';
+import { getSemanticMemoryStore } from '@/core/memory/semantic-memory-store';
+import { registerMemoryRoutes } from './memory-routes';
 import {
   getAgenticWorkflowEngine,
+  validateWorkflowLimits,
   workflowRequiresPlatformAdmin,
   type WorkflowDefinition,
 } from '@/core/agentic/agentic-workflow-engine';
+import { paidRouteGuard, settlePaidRequest } from '@/services/paid-route-admission';
+import { readMaxCostUsd, unpricedWork } from '@/services/paid-route-estimates';
 import { getReasoningTransparency } from '@/core/transparency/reasoning-transparency';
 import { logger } from '@/utils/logger';
 import { getErrorMessage } from '@/utils/type-guards';
@@ -33,6 +37,8 @@ import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate
 import { isPlatformAdminRequest } from '@/middleware/auth-middleware';
 import { recordSecurityEvent } from '@/services/security-audit-service';
 import { getLearningScopeConfig } from '@/config/learning-scope';
+import { runRegistry } from '@/core/orchestration/run-registry';
+import { moderationGuard } from '@/services/inference-moderation-gate';
 
 const log = logger.child({ component: 'ci-routes' });
 
@@ -45,23 +51,9 @@ function getUserContext(request: FastifyRequest): { organizationId: string; user
   };
 }
 
-// ============================================
-// Semantic Memory Routes
-// ============================================
-
-interface StoreMemoryBody {
-  content: string;
-  type?: MemoryType;
-  metadata?: Record<string, unknown>;
-  importance?: number;
-  ttlDays?: number;
-}
-
-interface SearchMemoryBody {
-  query: string;
-  type?: MemoryType;
-  limit?: number;
-  minSimilarity?: number;
+/** 404 for a reasoning trace that does not exist and for one that another organization ran. */
+function traceNotFound(reply: FastifyReply, requestId: string): FastifyReply {
+  return reply.status(404).send({ error: `Trace for request ${requestId} not found` });
 }
 
 // ============================================
@@ -87,6 +79,19 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
   const authenticatedServer = server as FastifyInstance & {
     authenticate: (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
   };
+  // The planner and the workflow steps pick their models at run time, so
+  // neither route has a catalog price up front: both are bounded by the
+  // client's max_cost (see paid-route-admission).
+  const paidCreate = paidRouteGuard({
+    endpoint: '/v1/workflows/create',
+    family: 'workflows',
+  });
+  // /v1/workflows/execute admits in the handler, once the definition has been
+  // resolved and checked against the server-side limits.
+  const paidExecute = paidRouteGuard({
+    endpoint: '/v1/workflows/execute',
+    family: 'workflows',
+  });
 
   /**
    * Learning scope and guardrails
@@ -134,171 +139,8 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
   // SEMANTIC MEMORY ROUTES
   // ==========================================
 
-  /**
-   * Store a new memory
-   * POST /v1/memory
-   */
-  server.post<{
-    Body: StoreMemoryBody;
-  }>(
-    '/v1/memory',
-    {
-      preHandler: [
-        authenticatedServer.authenticate,
-        rejectAnonymousGuestKeyPreHandler,
-        rejectChatFreeTierKeyPreHandler,
-      ],
-      schema: {
-        description: 'Store a new semantic memory',
-        tags: ['Collective Intelligence'],
-        body: {
-          type: 'object',
-          required: ['content'],
-          properties: {
-            content: { type: 'string', description: 'Memory content to store' },
-            type: {
-              type: 'string',
-              enum: ['episodic', 'semantic', 'procedural'],
-              default: 'semantic',
-            },
-            metadata: { type: 'object', description: 'Additional metadata' },
-            importance: { type: 'number', minimum: 0, maximum: 1, default: 0.5 },
-            ttlDays: { type: 'number', minimum: 1, default: 90 },
-          },
-        },
-        response: {
-          200: {
-            type: 'object',
-            properties: {
-              id: { type: 'string' },
-              type: { type: 'string' },
-              createdAt: { type: 'string' },
-            },
-          },
-        },
-      },
-    },
-    async (request: FastifyRequest<{ Body: StoreMemoryBody }>, reply: FastifyReply) => {
-      const { content, type = 'semantic', metadata, importance, ttlDays } = request.body;
-      const userContext = getUserContext(request);
-
-      if (!userContext.organizationId) {
-        return reply.status(401).send({ error: 'Unauthorized' });
-      }
-
-      try {
-        const memoryStore = getSemanticMemoryStore();
-        const memory = await memoryStore.store({
-          organizationId: userContext.organizationId,
-          userId: userContext.userId,
-          type,
-          content,
-          metadata,
-          importance,
-          ttlDays,
-        });
-
-        log.info({ memoryId: memory.id }, 'Memory stored via API');
-
-        return reply.send({
-          id: memory.id,
-          type: memory.type,
-          createdAt: memory.createdAt.toISOString(),
-        });
-      } catch (error) {
-        log.error({ error: getErrorMessage(error) }, 'Failed to store memory');
-        return reply.status(500).send({ error: 'Failed to store memory' });
-      }
-    }
-  );
-
-  /**
-   * Search memories
-   * POST /v1/memory/search
-   */
-  server.post<{
-    Body: SearchMemoryBody;
-  }>(
-    '/v1/memory/search',
-    {
-      preHandler: [
-        authenticatedServer.authenticate,
-        rejectAnonymousGuestKeyPreHandler,
-        rejectChatFreeTierKeyPreHandler,
-      ],
-      schema: {
-        description: 'Search semantic memories by similarity',
-        tags: ['Collective Intelligence'],
-        body: {
-          type: 'object',
-          required: ['query'],
-          properties: {
-            query: { type: 'string', description: 'Search query' },
-            type: { type: 'string', enum: ['episodic', 'semantic', 'procedural'] },
-            limit: { type: 'number', minimum: 1, maximum: 100, default: 10 },
-            minSimilarity: { type: 'number', minimum: 0, maximum: 1, default: 0.7 },
-          },
-        },
-        response: {
-          200: {
-            type: 'object',
-            properties: {
-              results: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    id: { type: 'string' },
-                    content: { type: 'string' },
-                    type: { type: 'string' },
-                    similarity: { type: 'number' },
-                    relevanceScore: { type: 'number' },
-                    metadata: { type: 'object' },
-                  },
-                },
-              },
-              count: { type: 'number' },
-            },
-          },
-        },
-      },
-    },
-    async (request: FastifyRequest<{ Body: SearchMemoryBody }>, reply: FastifyReply) => {
-      const { query, type, limit = 10, minSimilarity = 0.7 } = request.body;
-      const userContext = getUserContext(request);
-
-      if (!userContext.organizationId) {
-        return reply.status(401).send({ error: 'Unauthorized' });
-      }
-
-      try {
-        const memoryStore = getSemanticMemoryStore();
-        const results = await memoryStore.search({
-          organizationId: userContext.organizationId,
-          query,
-          type,
-          userId: userContext.userId,
-          limit,
-          minSimilarity,
-        });
-
-        return reply.send({
-          results: results.map((r) => ({
-            id: r.entry.id,
-            content: r.entry.content,
-            type: r.entry.type,
-            similarity: Number.isFinite(r.similarity) ? r.similarity : 0,
-            relevanceScore: Number.isFinite(r.relevanceScore) ? r.relevanceScore : 0,
-            metadata: r.entry.metadata,
-          })),
-          count: results.length,
-        });
-      } catch (error) {
-        log.error({ error: getErrorMessage(error) }, 'Failed to search memories');
-        return reply.status(500).send({ error: 'Failed to search memories' });
-      }
-    }
-  );
+  // Store, search, list and delete: memory-routes.ts (end-user scoped).
+  await registerMemoryRoutes(server);
 
   /**
    * Get memory statistics
@@ -347,59 +189,6 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
     }
   );
 
-  /**
-   * Delete a memory
-   * DELETE /v1/memory/:memoryId
-   */
-  server.delete<{
-    Params: { memoryId: string };
-  }>(
-    '/v1/memory/:memoryId',
-    {
-      preHandler: [
-        authenticatedServer.authenticate,
-        rejectAnonymousGuestKeyPreHandler,
-        rejectChatFreeTierKeyPreHandler,
-      ],
-      schema: {
-        description: 'Delete a semantic memory',
-        tags: ['Collective Intelligence'],
-        params: {
-          type: 'object',
-          properties: {
-            memoryId: { type: 'string' },
-          },
-        },
-        response: {
-          200: {
-            type: 'object',
-            properties: {
-              deleted: { type: 'boolean' },
-            },
-          },
-        },
-      },
-    },
-    async (request: FastifyRequest<{ Params: { memoryId: string } }>, reply: FastifyReply) => {
-      const { memoryId } = request.params;
-      const userContext = getUserContext(request);
-
-      if (!userContext.organizationId) {
-        return reply.status(401).send({ error: 'Unauthorized' });
-      }
-
-      try {
-        const memoryStore = getSemanticMemoryStore();
-        const deleted = await memoryStore.delete(memoryId, userContext.organizationId);
-
-        return reply.send({ deleted });
-      } catch (error) {
-        log.error({ error: getErrorMessage(error) }, 'Failed to delete memory');
-        return reply.status(500).send({ error: 'Failed to delete memory' });
-      }
-    }
-  );
-
   // ==========================================
   // AGENTIC WORKFLOW ROUTES
   // ==========================================
@@ -417,7 +206,10 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
         authenticatedServer.authenticate,
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
+        moderationGuard({ route: 'collective' }),
+        paidCreate.preHandler,
       ],
+      onResponse: paidCreate.onResponse,
       schema: {
         description: 'Create an agentic workflow from a natural language task description',
         tags: ['Collective Intelligence'],
@@ -425,6 +217,12 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
           type: 'object',
           required: ['task'],
           properties: {
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+            },
             task: { type: 'string', description: 'Natural language task description' },
             tools: {
               type: 'array',
@@ -474,7 +272,9 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
           availableTools: tools,
         });
 
-        // Register the workflow for later execution
+        // Stamp the creating organization so the later workflowId lookup in
+        // /v1/workflows/execute resolves org-scoped (cross-org ids 404).
+        workflow.organizationId = userContext.organizationId;
         workflowEngine.registerWorkflow(workflow);
 
         log.info({ workflowId: workflow.id, stepCount: workflow.steps.length }, 'Workflow created');
@@ -534,6 +334,9 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
   }>(
     '/v1/workflows/execute',
     {
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): paidExecute.admit
+      // once the definition is resolved and checked against the server limits.
+      config: { paidGate: 'paid-route-guard:handler' },
       preHandler: [
         authenticatedServer.authenticate,
         rejectAnonymousGuestKeyPreHandler,
@@ -554,12 +357,19 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
         // `TOOLS_BASE_DIR`, never `process.cwd()` (see executeToolStep) —
         // that part of ci#652 is unchanged.
       ],
+      onResponse: paidExecute.onResponse,
       schema: {
         description: 'Execute an agentic workflow',
         tags: ['Collective Intelligence'],
         body: {
           type: 'object',
           properties: {
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+            },
             workflowId: { type: 'string', description: 'ID of registered workflow to execute' },
             workflow: { type: 'object', description: 'Inline workflow definition' },
             input: { type: 'object', description: 'Input variables for the workflow' },
@@ -595,10 +405,16 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
         let workflow: WorkflowDefinition | undefined;
 
         if (workflowId) {
-          workflow = workflowEngine.getWorkflow(workflowId);
-          if (!workflow) {
+          const found = workflowEngine.getWorkflow(workflowId);
+          // SECURITY: a registered workflow belongs to the organization that
+          // created it. Cross-org ids (and unknown ids) are indistinguishable
+          // 404s — existence is not leaked and execution never starts.
+          // FAIL CLOSED: a registered workflow with no organization stamp belongs to
+          // nobody, so nobody may execute it (the creation route always stamps).
+          if (!found || !found.organizationId || found.organizationId !== userContext.organizationId) {
             return reply.status(404).send({ error: `Workflow ${workflowId} not found` });
           }
+          workflow = found;
         } else if (inlineWorkflow) {
           workflow = inlineWorkflow;
         } else {
@@ -635,11 +451,40 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
           });
         }
 
+        // The definition is client-controlled; ceilings are server-side (S0-04).
+        const limitCheck = validateWorkflowLimits(workflow);
+        if (!limitCheck.ok) {
+          return reply.status(400).send({
+            error: { code: 'workflow_limits_exceeded', message: limitCheck.reason },
+          });
+        }
+
+        // Hold the client's ceiling before any provider call.
+        if (!(await paidExecute.admit(request, reply, unpricedWork(readMaxCostUsd(request.body))))) {
+          return reply;
+        }
+
         const result = await workflowEngine.execute({
           workflow,
           input,
           organizationId: userContext.organizationId,
           userId: userContext.userId,
+        });
+
+        // Charge what the run measured: the adapter-priced cost of every provider
+        // call (failed attempts included), the base tier on the tokens when a
+        // provider priced nothing, and nothing when no call was made.
+        await settlePaidRequest(request, {
+          costUsd: result.totalCost,
+          usage:
+            result.totalTokens > 0
+              ? {
+                  promptTokens: Math.floor(result.totalTokens * 0.75),
+                  completionTokens: result.totalTokens - Math.floor(result.totalTokens * 0.75),
+                }
+              : undefined,
+          free: result.llmCalls === 0,
+          strategy: 'agentic-workflow',
         });
 
         log.info(
@@ -669,6 +514,89 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
         log.error({ error: getErrorMessage(error) }, 'Failed to execute workflow');
         return reply.status(500).send({ error: 'Failed to execute workflow' });
       }
+    }
+  );
+
+  // ==========================================
+  // DURABLE RUN ROUTES (V3-0006)
+  // ==========================================
+
+  /**
+   * Get a durable run with its branch tasks. Org-scoped: another
+   * organization's run is a 404, identical to an unknown id.
+   * GET /v1/runs/:runId
+   */
+  server.get<{ Params: { runId: string } }>(
+    '/v1/runs/:runId',
+    {
+      preHandler: [
+        authenticatedServer.authenticate,
+        rejectAnonymousGuestKeyPreHandler,
+        rejectChatFreeTierKeyPreHandler,
+      ],
+    },
+    async (request: FastifyRequest<{ Params: { runId: string } }>, reply: FastifyReply) => {
+      const userContext = getUserContext(request);
+      if (!userContext.organizationId) {
+        return reply.status(401).send({ error: 'Unauthorized' });
+      }
+      const run = await runRegistry.getRun(request.params.runId, userContext.organizationId);
+      if (!run) {
+        return reply.status(404).send({ error: 'Not found' });
+      }
+      return reply.send({
+        run: {
+          runId: run.runId,
+          status: run.status,
+          strategy: run.strategy,
+          startedAt: run.startedAt,
+          tasks: Array.from(run.tasks.values()).map((t) => ({
+            branchKey: t.branchKey,
+            seq: t.seq,
+            type: t.type,
+            status: t.status,
+            attempt: t.attempt,
+            dependsOn: t.dependsOn,
+            modelId: t.modelId ?? null,
+            errorClass: t.errorClass ?? null,
+            latencyMs: t.latencyMs ?? null,
+            totalTokens: t.totalTokens ?? null,
+            costUsd: t.costUsd ?? null,
+          })),
+        },
+      });
+    }
+  );
+
+  /**
+   * Cooperative cancel for a durable run. Org-scoped (the org check happens
+   * BEFORE the abort fires) and idempotent: cancelling an already-terminal
+   * run reports its current status.
+   * POST /v1/runs/:runId/cancel
+   */
+  server.post<{ Params: { runId: string } }>(
+    '/v1/runs/:runId/cancel',
+    {
+      preHandler: [
+        authenticatedServer.authenticate,
+        rejectAnonymousGuestKeyPreHandler,
+        rejectChatFreeTierKeyPreHandler,
+      ],
+    },
+    async (request: FastifyRequest<{ Params: { runId: string } }>, reply: FastifyReply) => {
+      const userContext = getUserContext(request);
+      if (!userContext.organizationId) {
+        return reply.status(401).send({ error: 'Unauthorized' });
+      }
+      const run = await runRegistry.getRun(request.params.runId, userContext.organizationId);
+      if (!run) {
+        return reply.status(404).send({ error: 'Not found' });
+      }
+      if (run.status === 'running') {
+        await runRegistry.cancelRun(request.params.runId);
+      }
+      const after = await runRegistry.getRun(request.params.runId, userContext.organizationId);
+      return reply.send({ runId: request.params.runId, status: after?.status ?? 'cancelled' });
     }
   );
 
@@ -719,12 +647,9 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
       const { requestId } = request.params;
 
       try {
-        const transparency = getReasoningTransparency();
-        const trace = transparency.getTrace(requestId);
-
-        if (!trace) {
-          return reply.status(404).send({ error: `Trace for request ${requestId} not found` });
-        }
+        const { organizationId } = getUserContext(request);
+        const trace = getReasoningTransparency().getTraceForOrganization(requestId, organizationId);
+        if (!trace) return traceNotFound(reply, requestId);
 
         return reply.send(trace);
       } catch (error) {
@@ -771,8 +696,10 @@ export async function registerCollectiveIntelligenceRoutes(server: FastifyInstan
       const { requestId } = request.params;
 
       try {
+        const { organizationId } = getUserContext(request);
         const transparency = getReasoningTransparency();
-        const explanation = transparency.explainDecision(requestId);
+        const explanation = transparency.explainDecisionForOrganization(requestId, organizationId);
+        if (explanation === null) return traceNotFound(reply, requestId);
 
         return reply.send({ explanation });
       } catch (error) {

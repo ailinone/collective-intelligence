@@ -29,7 +29,8 @@ export default defineConfig({
         },
         fileParallelism: false,
         setupFiles: ['./tests/evals/setup.ts'],
-        passWithNoTests: true,
+        // A run that selects no eval is a failure, never a pass (R1-16).
+        passWithNoTests: false,
         reporters: ['default'],
     },
     resolve: {

@@ -305,7 +305,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/workflows/execute',
-      payload: { workflow: TOOL_WORKFLOW },
+      payload: { workflow: TOOL_WORKFLOW, max_cost: 0.5 },
     });
 
     expect(res.statusCode).toBe(403);
@@ -323,7 +323,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/workflows/execute',
-      payload: { workflow: TOOL_WORKFLOW },
+      payload: { workflow: TOOL_WORKFLOW, max_cost: 0.5 },
     });
 
     expect(res.statusCode).toBe(403);
@@ -340,7 +340,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/workflows/execute',
-      payload: { workflow: TOOL_WORKFLOW },
+      payload: { workflow: TOOL_WORKFLOW, max_cost: 0.5 },
     });
 
     expect(res.statusCode).toBe(200);
@@ -357,7 +357,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/workflows/execute',
-      payload: { workflow: LLM_ONLY_WORKFLOW },
+      payload: { workflow: LLM_ONLY_WORKFLOW, max_cost: 0.5 },
     });
 
     expect(res.statusCode).toBe(200);
@@ -374,7 +374,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/workflows/execute',
-      payload: { workflow: SAFE_TOOL_WORKFLOW },
+      payload: { workflow: SAFE_TOOL_WORKFLOW, max_cost: 0.5 },
     });
 
     expect(res.statusCode).toBe(200);
@@ -393,7 +393,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
       const res = await server.inject({
         method: 'POST',
         url: '/v1/workflows/execute',
-        payload: { workflow: nestedDangerousToolWorkflow(compositeType) },
+        payload: { workflow: nestedDangerousToolWorkflow(compositeType), max_cost: 0.5 },
       });
 
       expect(res.statusCode).toBe(403);
@@ -411,7 +411,7 @@ describe('POST /v1/workflows/execute — platform-admin gate', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/workflows/execute',
-      payload: { workflow: nestedDangerousToolWorkflow('sub_workflow') },
+      payload: { workflow: nestedDangerousToolWorkflow('sub_workflow'), max_cost: 0.5 },
     });
 
     expect(res.statusCode).toBe(200);

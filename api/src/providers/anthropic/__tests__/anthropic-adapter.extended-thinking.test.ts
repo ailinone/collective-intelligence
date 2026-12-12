@@ -9,9 +9,9 @@
 
 /**
  * Unit tests for AnthropicAdapter's native extended-thinking forwarding
- * (LOTE AZ follow-up, 2026-09).
+ * (2026-09).
  *
- * Audited gap: the codebase's canonical `reasoning_effort`/`thinking_budget`
+ * Gap: the codebase's canonical `reasoning_effort`/`thinking_budget`
  * (see `resolveReasoningEffort()`, `@/utils/reasoning-effort`) was never
  * forwarded to Claude's real `thinking: {type: 'enabled', budget_tokens}`
  * Messages API field — the adapter had zero support for it. These tests

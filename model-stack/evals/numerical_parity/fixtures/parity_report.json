@@ -1,0 +1,134 @@
+{
+  "kind": "oracle-run",
+  "generatedAt": "2026-10-23T11:25:20.335957+00:00",
+  "manifestVersion": "1.0.0",
+  "schemaVersion": "1.0.0",
+  "checkpoint": {
+    "path": "/Users/alissonidalo/Documents/GitHub/ailin.one/ci/audit-output/cfm-v3-crossrepo-20261022-b5ecc3e/wt-modelstack-oracles/model-stack/smoke-run/checkpoint",
+    "config_sha256": "ba69a8d7d62e2d2f46b8a6e9b5a8073aab71ee3f8a6f9bdf4a27e500a69cffc1",
+    "weights_sha256": "8688e90c1d9abb5ae5000e919a2a1c81074e1a9eedfa60dccf4c14a2af6888fd"
+  },
+  "backend": {
+    "name": "numpy",
+    "numpy": "2.5.4",
+    "platform": "Darwin/x86_64",
+    "python": "3.13.7",
+    "byteorder": "little",
+    "safetensors": "0.8.0"
+  },
+  "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+  "dtypes": {
+    "float32": {
+      "goldenPath": "/Users/alissonidalo/Documents/GitHub/ailin.one/ci/audit-output/cfm-v3-crossrepo-20261022-b5ecc3e/wt-modelstack-oracles/model-stack/evals/numerical_parity/fixtures/golden_float32.json",
+      "determinism": "bitwise (2 rounds identical)",
+      "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+      "cases": {
+        "uniform_l1": {
+          "logits_sha256": "8c83629220f154738c6492cff64d5f1032facd964f3cf93117f705bbf34695d9",
+          "n_tokens": 1
+        },
+        "uniform_l4": {
+          "logits_sha256": "63f9014eddc893d6959dc341900234771fbccb898cd1ad83be50f4e9ceedfea5",
+          "n_tokens": 4
+        },
+        "uniform_l16": {
+          "logits_sha256": "9bac6ef932862481ffba5ec224266987610346a956a1366bdcbbfcf6b3cf8a90",
+          "n_tokens": 16
+        },
+        "uniform_l64": {
+          "logits_sha256": "935748276a03fee666309f5677fde7c227292a758212eac60dc823bd2d702318",
+          "n_tokens": 64
+        },
+        "const_l16": {
+          "logits_sha256": "a2ba943a656c5d208e432a60ad2ef9ebb65b7af3ae9da1b7cac0b5d270ffd53a",
+          "n_tokens": 16
+        },
+        "descending_l16": {
+          "logits_sha256": "3507ac50d661b3058e1e062a4304835b321753aee79db5237e06a903c4bd68c2",
+          "n_tokens": 16
+        },
+        "ops_probe_l8": {
+          "logits_sha256": "67e4d7f8b91ca7d955fa39b4aa1b301e2b8e09e182953b45b69fb0fcef82d809",
+          "n_tokens": 8
+        }
+      },
+      "wroteGolden": true
+    },
+    "float16": {
+      "goldenPath": "/Users/alissonidalo/Documents/GitHub/ailin.one/ci/audit-output/cfm-v3-crossrepo-20261022-b5ecc3e/wt-modelstack-oracles/model-stack/evals/numerical_parity/fixtures/golden_float16.json",
+      "determinism": "bitwise (2 rounds identical)",
+      "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+      "cases": {
+        "uniform_l1": {
+          "logits_sha256": "3f6b0e7e5897ae524ed0cdf51fb97800a4cae60dbb47b03ce5aae0827f5d68ab",
+          "n_tokens": 1
+        },
+        "uniform_l4": {
+          "logits_sha256": "f82ef02253dfe2bf694071569b6a91b93a9361cc1253c7b686a4a6a85bc1d022",
+          "n_tokens": 4
+        },
+        "uniform_l16": {
+          "logits_sha256": "914f82c29fafe29f15149d7f15d9aff6ed6eda1b11e36399ad9304c6880d2d7e",
+          "n_tokens": 16
+        },
+        "uniform_l64": {
+          "logits_sha256": "a851161480e391de290cc87f1602970f4f5a4b2fc3203284dfdeb5927218344e",
+          "n_tokens": 64
+        },
+        "const_l16": {
+          "logits_sha256": "cf865bc67f3da0fabf686435eb488c34d95df2682702657bd9fc700633ded93e",
+          "n_tokens": 16
+        },
+        "descending_l16": {
+          "logits_sha256": "a3648808f5a76ce5c67a543e6d5271eeb29170f16be92001cdf5c2d5e8a8b83f",
+          "n_tokens": 16
+        },
+        "ops_probe_l8": {
+          "logits_sha256": "d8f8ccfb2070765fdae43a8f52469f2ede7a8744141154dab569d7906482283c",
+          "n_tokens": 8
+        }
+      },
+      "wroteGolden": true
+    },
+    "bfloat16": {
+      "goldenPath": "/Users/alissonidalo/Documents/GitHub/ailin.one/ci/audit-output/cfm-v3-crossrepo-20261022-b5ecc3e/wt-modelstack-oracles/model-stack/evals/numerical_parity/fixtures/golden_bfloat16.json",
+      "determinism": "bitwise (2 rounds identical)",
+      "inputSetSha256": "3df25b3d7a4649e28d0d349a8c5f35a8ba6e166c81fe2ddfd4e88568abb6a75a",
+      "cases": {
+        "uniform_l1": {
+          "logits_sha256": "6f2d2bfe8c21f78e8318fa1d57e8b577125e6827a7e57db33b73215d8c487b00",
+          "n_tokens": 1
+        },
+        "uniform_l4": {
+          "logits_sha256": "c117968c9845ddd8692b93776361b9393649221ab44195786966661d70989338",
+          "n_tokens": 4
+        },
+        "uniform_l16": {
+          "logits_sha256": "edfdda90865546f48d171a7ab854eb9427098eae5c4579bac4ed5d0716cbfaf4",
+          "n_tokens": 16
+        },
+        "uniform_l64": {
+          "logits_sha256": "dd9980849e3770b42e9d8d9de371de4be92f693221c8214f1380340d4890fee4",
+          "n_tokens": 64
+        },
+        "const_l16": {
+          "logits_sha256": "9c4724b57fbd0078941607f61bd2c909795b3b4ff27d5c96acf60e37489d97f0",
+          "n_tokens": 16
+        },
+        "descending_l16": {
+          "logits_sha256": "01fbe4b1facc5a49feee7793f1a89c01b3a11a8cc2543ed15e8d29f99342182c",
+          "n_tokens": 16
+        },
+        "ops_probe_l8": {
+          "logits_sha256": "7ea308828e841db75a885d5278193b4c5ca5c28402c5a571fc6d132ba79f0f1e",
+          "n_tokens": 8
+        }
+      },
+      "wroteGolden": true
+    }
+  },
+  "verdict": {
+    "ok": true,
+    "reasons": []
+  }
+}

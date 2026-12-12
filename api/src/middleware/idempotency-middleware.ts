@@ -38,6 +38,7 @@ import {
   beginIdempotentRequest,
   finalizeIdempotentRequest,
   releaseIdempotentRequest,
+  startIdempotencyLockRenewal,
   normalizeIdempotencyKey,
   MAX_IDEMPOTENCY_KEY_LENGTH,
   type IdempotencyStore,
@@ -257,9 +258,14 @@ export async function withIdempotency<T>(
   }
 
   // ── outcome === 'acquired': we own execution ─────────────────────────────
-  const { redisKey, requestHash } = begin;
+  const { redisKey, requestHash, lockValue } = begin;
+  // The request may outlive the lock's TTL: renew it so a client retry that
+  // arrives while the work is still running gets 409 in_progress instead of
+  // starting (and billing) the same work a second time.
+  const stopLockRenewal = startIdempotencyLockRenewal({ redisKey, lockValue, store });
   try {
     const { httpStatus, body } = await handler();
+    stopLockRenewal();
 
     if (httpStatus >= 200 && httpStatus < 300) {
       // Cache successful responses so retries replay them.
@@ -271,6 +277,7 @@ export async function withIdempotency<T>(
 
     return sendResponse(reply, httpStatus, body);
   } catch (error) {
+    stopLockRenewal();
     // Thrown error → release the lock (do not cache failures) and re-throw so
     // the route's existing error handling produces the response.
     await releaseIdempotentRequest({ redisKey, store });

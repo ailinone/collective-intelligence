@@ -1,0 +1,799 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Prometheus-native alert rules for the public endpoints probed by blackbox_http*.
+# The platform's own (application) rules stay in Grafana: api/grafana/ci-alert-rules.yml.
+#
+# Unit tests: infra-alerts.test.yml  (promtool test rules).
+groups:
+  - name: infra-probes
+    rules:
+      # A probed endpoint has been failing for 3 minutes (wrong status, timeout, TLS error,
+      # connection refused). 3m rides out a single deploy rollover without paging.
+      - alert: ProbeDown
+        expr: probe_success{job=~"blackbox_http.*"} == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} is failing its probe"
+          description: "{{ $labels.instance }} has not passed the {{ $labels.job }} probe for 3 minutes."
+
+      # The exporter itself is down or unreachable. probe_success is then absent (not 0), so
+      # ProbeDown alone would stay silent while nothing is being checked.
+      - alert: ProbeExporterDown
+        expr: up{job=~"blackbox_http.*"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Probe exporter unreachable for {{ $labels.instance }}"
+          description: "Prometheus cannot scrape the blackbox exporter for {{ $labels.instance }}; no probe results are being recorded."
+
+      # No probe target series at all (job removed or misconfigured): nothing is watching.
+      - alert: ProbeTargetsMissing
+        expr: absent(up{job="blackbox_http"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No blackbox probe targets are being scraped"
+          description: "The blackbox_http job has produced no series for 10 minutes; the public endpoints are not being probed."
+
+      # Certificate expires in under 14 days.
+      - alert: TlsCertificateExpiringSoon
+        expr: (probe_ssl_earliest_cert_expiry{job=~"blackbox_http.*"} - time()) < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "TLS certificate for {{ $labels.instance }} expires soon"
+          description: "The certificate served for {{ $labels.instance }} expires in {{ $value | humanizeDuration }}."
+
+  # ---------------------------------------------------------------------------------------
+  # Public endpoints, second layer: slowness and a certificate that is about to lapse.
+  # ---------------------------------------------------------------------------------------
+  - name: infra-probes-extra
+    rules:
+      - alert: ProbeSlow
+        expr: probe_duration_seconds{job=~"blackbox_http.*"} > 5 and probe_success{job=~"blackbox_http.*"} == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} answers slowly"
+          description: "The probe of {{ $labels.instance }} has taken more than 5 s for 10 minutes."
+
+      - alert: TlsCertificateExpiryImminent
+        expr: (probe_ssl_earliest_cert_expiry{job=~"blackbox_http.*"} - time()) < 3 * 86400
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "TLS certificate for {{ $labels.instance }} expires within 3 days"
+          description: "The certificate served for {{ $labels.instance }} expires in {{ $value | humanizeDuration }}."
+
+  # ---------------------------------------------------------------------------------------
+  # The API and the worker, seen from their own metrics. Prometheus scrapes `api:3000` through
+  # the swarm VIP, so one series stands for all replicas: a single dead replica does not move
+  # `up`. These rules watch what the replicas do (errors, latency, event loop, memory), not
+  # whether each one answers. Service names are the `service` label the metrics carry.
+  # ---------------------------------------------------------------------------------------
+  - name: ci-service-health
+    rules:
+      - alert: CiApiMetricsDown
+        expr: up{job="ci_api"} == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The ci_api metrics endpoint is not answering"
+          description: "Prometheus could not scrape ci_api for 3 minutes."
+
+      - alert: CiWorkerMetricsDown
+        expr: up{job="ci_worker"} == 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The ci_worker metrics endpoint is not answering"
+          description: "Prometheus could not scrape ci_worker for 3 minutes."
+
+      - alert: CiScrapeJobsMissing
+        expr: absent(up{job="ci_api"}) or absent(up{job="ci_worker"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ci_api or ci_worker is no longer a scrape target"
+          description: "No `up` series for ci_api or ci_worker for 10 minutes: the job was removed or the configuration is wrong."
+
+      - alert: CiApiServerErrorsHigh
+        expr: |
+          sum(rate(ailin_dev_http_requests_total{service="ci-api", status_code=~"5.."}[5m]))
+            / sum(rate(ailin_dev_http_requests_total{service="ci-api"}[5m])) > 0.05
+          and sum(rate(ailin_dev_http_requests_total{service="ci-api"}[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5% of ci_api responses are 5xx"
+          description: "{{ $value | humanizePercentage }} of ci_api responses were 5xx over 5 minutes, sustained for 10 minutes."
+
+      - alert: CiApiServerErrorsCritical
+        expr: |
+          sum(rate(ailin_dev_http_requests_total{service="ci-api", status_code=~"5.."}[5m]))
+            / sum(rate(ailin_dev_http_requests_total{service="ci-api"}[5m])) > 0.25
+          and sum(rate(ailin_dev_http_requests_total{service="ci-api"}[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "More than 25% of ci_api responses are 5xx"
+          description: "{{ $value | humanizePercentage }} of ci_api responses were 5xx over 5 minutes, sustained for 5 minutes."
+
+      - alert: CiApiNoTraffic
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api"}[15m])) == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ci_api has served no request for 30 minutes"
+          description: "Not even the health probes were counted. The service may be wedged while still scraped."
+
+      - alert: CiApiLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api"}[10m]))) > 45
+          and sum(rate(ailin_dev_http_requests_total{service="ci-api"}[10m])) > 0.05
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ci_api p95 latency above 45 s"
+          description: "The 95th percentile response time has been {{ $value | humanizeDuration }} for 15 minutes. Collective strategies are slow by design, so the threshold is high."
+
+      - alert: CiEventLoopLagHigh
+        expr: ailin_dev_nodejs_eventloop_lag_p99_seconds > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} event loop lag p99 above 0.5 s"
+          description: "{{ $labels.service }} has had an event loop lag p99 of {{ $value | humanizeDuration }} for 10 minutes: CPU bound work or a blocked loop."
+
+      - alert: CiEventLoopLagSevere
+        expr: ailin_dev_nodejs_eventloop_lag_p99_seconds > 2
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} event loop lag p99 above 2 s"
+          description: "{{ $labels.service }} is barely responsive (p99 lag {{ $value | humanizeDuration }})."
+
+      - alert: CiProcessMemoryHigh
+        expr: ailin_dev_process_resident_memory_bytes > 3 * 1024 * 1024 * 1024
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} resident memory above 3 GiB"
+          description: "{{ $labels.service }} holds {{ $value | humanize1024 }}B resident for 15 minutes (about 1.7 GiB is normal). Look for a leak before the container is OOM killed."
+
+      # GAP-054: Heap usage alert — fires earlier than RSS since heap growth precedes OOM.
+      # The 2026-11-12 OOM had heap at ~2.8 GiB before crash. Threshold 2.5 GiB gives margin.
+      - alert: CiHeapUsedHigh
+        expr: ailin_dev_nodejs_heap_size_used_bytes > 2.5 * 1024 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} heap usage above 2.5 GiB"
+          description: "{{ $labels.service }} heap is {{ $value | humanize1024 }}B (sustained 10 min). Normal is ~1.0–1.7 GiB. This preceded the 2026-11-12 OOM; investigate before it climbs further."
+
+      # GAP-054: Heap usage critical — container is likely to OOM soon.
+      - alert: CiHeapUsedCritical
+        expr: ailin_dev_nodejs_heap_size_used_bytes > 2.8 * 1024 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} heap usage above 2.8 GiB — OOM imminent"
+          description: "{{ $labels.service }} heap is {{ $value | humanize1024 }}B. The 2026-11-12 OOM crashed at this level. Drain or restart the container."
+
+      # GAP-054: Detect recent container restarts via process_start_time.
+      # Fires if the process started less than 5 minutes ago (after a restart or crash).
+      # Excludes the first 10 minutes after deploy to avoid noise.
+      - alert: CiApiRecentRestart
+        expr: |
+          (time() - ailin_dev_process_start_time_seconds{service="ci-api"}) < 300
+          and on() (time() - timestamp(ailin_dev_process_start_time_seconds offset 10m)) > 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ci_api container restarted within the last 5 minutes"
+          description: "ci_api process started {{ $value | humanizeDuration }} ago. If not a deploy, check for OOM kill or crash in container logs."
+
+      # GAP-054: Multiple restarts in a short window — crash loop or instability.
+      - alert: CiApiRestartLoop
+        expr: |
+          changes(ailin_dev_process_start_time_seconds{service="ci-api"}[30m]) > 2
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: "ci_api restarted more than twice in 30 minutes"
+          description: "ci_api has restarted {{ $value }} times in the last 30 minutes. This indicates instability — check for OOM, crash loops, or deployment issues."
+
+  # ---------------------------------------------------------------------------------------
+  # Database as the application sees it. `/health` stays 200 with the database down, so these
+  # are the signals that would have shown the 2026-11-14 outage.
+  # ---------------------------------------------------------------------------------------
+  - name: ci-database
+    rules:
+      - alert: CiDbErrors
+        expr: sum by (service) (rate(ailin_dev_db_errors_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }} is recording database errors"
+          description: "{{ $labels.service }} has recorded database errors continuously for 5 minutes."
+
+      - alert: CiDbPoolStarved
+        expr: ailin_dev_db_connection_pool_size{state="waiting"} > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} has requests waiting for a database connection"
+          description: "{{ $value }} request(s) have waited on the {{ $labels.pool }} pool for 5 minutes."
+
+      - alert: CiDbPoolMetricsMissing
+        expr: absent(ailin_dev_db_connection_pool_size{service="ci-api", state="total"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ci_api no longer reports its database pool"
+          description: "The pool gauge disappeared for 10 minutes: the service is down, wedged or no longer reaching the database."
+
+      - alert: CiDbQueriesSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le, service) (rate(ailin_dev_db_query_duration_seconds_bucket[10m]))) > 2
+          and on (service) sum by (service) (rate(ailin_dev_db_query_duration_seconds_count[10m])) > 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} database queries are slow"
+          description: "The 95th percentile query time of {{ $labels.service }} has been {{ $value | humanizeDuration }} for 15 minutes."
+
+  # ---------------------------------------------------------------------------------------
+  # The database node (S0-13): are the dumps being taken and leaving the node, is the node disk
+  # about to fill up, is Redis answering. Nothing here existed before: a stale backup, a disk
+  # at 100% (it took db down for hours) and a dead Redis were all silent.
+  #
+  # Sources: job db_backup (the db-backup service, a text file written next to the loop that
+  # runs backup-database.sh, see the db-backup command in docker-compose.production.yml) and
+  # job blackbox_redis (PING over TCP, module tcp_redis_ping in blackbox.yml); both are
+  # scraped by api/monitoring/prometheus.production.yml. The service's own metrics-less
+  # failure modes (the file not served, the job gone) have alerts of their own, below.
+  # ---------------------------------------------------------------------------------------
+  - name: ci-database-node
+    rules:
+      # The success marker moves only after a dump was verified and, when a bucket is configured,
+      # uploaded; a failed upload or a failed dump leaves it alone. The cycle runs every 24 h and
+      # a dump takes under an hour, so 26 h without a success means a cycle was missed or keeps
+      # failing (a persistent failure retries every 30 min, see BACKUP_RETRY_SECONDS).
+      - alert: DbBackupStale
+        expr: (time() - ailin_db_backup_last_success_timestamp_seconds{job="db_backup"}) > 26 * 3600
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No successful database backup for more than 26 hours"
+          description: "The last backup cycle that finished OK is older than 26 hours (or none has finished since the backup volume was created). Read the db-backup service logs: docker logs <db-backup container>."
+
+      # Dumps still stay on the database node. Not an incident by itself, a standing risk: it
+      # fires for as long as no bucket is configured (BACKUP_S3_BUCKET + BACKUP_AWS_CREDENTIALS).
+      - alert: DbBackupOffsiteNotConfigured
+        expr: ailin_db_backup_offsite_configured{job="db_backup"} == 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database backups are not shipped off the database node"
+          description: "db-backup has no S3 bucket: every dump lives on the same node, and the same disk, as the database it protects. Losing the node loses both."
+
+      # A dump was taken but its upload failed: it is the only copy until the retry works.
+      - alert: DbBackupUploadPending
+        expr: ailin_db_backup_pending_upload{job="db_backup"} == 1
+        for: 2h
+        labels:
+          severity: critical
+        annotations:
+          summary: "A database dump is waiting for its off-host upload"
+          description: "The upload of the last dump failed and has been retried for 2 hours without success. Check the bucket, the credential (Swarm secret ci_backup_aws_credentials_*) and the db-backup logs."
+
+      # The endpoint that feeds the alerts above is not answering: they would all be silent.
+      - alert: DbBackupMetricsDown
+        expr: up{job="db_backup"} == 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The db-backup metrics endpoint is not answering"
+          description: "Prometheus cannot scrape db-backup:9101. The service is down or its metrics server did not start, so backup age and node disk are not being watched."
+
+      - alert: DbBackupJobMissing
+        expr: absent(up{job="db_backup"})
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "db-backup is no longer a scrape target"
+          description: "No `up` series for the db_backup job for 15 minutes: the job was removed from the Prometheus configuration or the configuration is wrong."
+
+      # The disk that holds the database volume (and the local dumps). At 100% Postgres stops
+      # accepting writes. The ratio is of the filesystem under the backup volume, which on the
+      # ci-dedicated node is the same disk as the db-data volume.
+      - alert: DbNodeDiskLow
+        expr: ailin_db_backup_volume_avail_bytes{job="db_backup"} / ailin_db_backup_volume_size_bytes{job="db_backup"} < 0.15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Less than 15% free on the database node disk"
+          description: "The filesystem under the database backup volume has less than 15% free. Each dump is about 15 GB: shrink RETENTION_DAYS or free space before the disk fills."
+
+      - alert: DbNodeDiskCritical
+        expr: ailin_db_backup_volume_avail_bytes{job="db_backup"} / ailin_db_backup_volume_size_bytes{job="db_backup"} < 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Less than 5% free on the database node disk"
+          description: "The filesystem under the database backup volume has less than 5% free: Postgres and the next dump are about to fail. Free space now."
+
+      # Redis answers PING with +PONG (probe_success is 1) or it does not. The queue instance
+      # holds BullMQ state and the idempotency store of the money path; the cache instance holds
+      # rate-limit and cache traffic.
+      - alert: RedisDown
+        expr: probe_success{job="blackbox_redis"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis {{ $labels.redis }} does not answer PING"
+          description: "{{ $labels.instance }} has not answered PING with +PONG for 2 minutes (connection refused, timeout or an unexpected reply)."
+
+      # The prober itself is down: probe_success is then absent, not 0, so RedisDown stays silent.
+      - alert: RedisProbeExporterDown
+        expr: up{job="blackbox_redis"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis probe exporter unreachable for {{ $labels.instance }}"
+          description: "Prometheus cannot scrape the blackbox exporter for {{ $labels.instance }}; no Redis probe results are being recorded."
+
+      - alert: RedisProbeTargetsMissing
+        expr: absent(up{job="blackbox_redis"})
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No Redis probe targets are being scraped"
+          description: "The blackbox_redis job has produced no series for 10 minutes; Redis is not being probed."
+
+      # The weekly restore drill (docker/backup/restore-drill.sh, scheduled on the host by
+      # install-restore-drill-cron.sh) writes its result next to the dumps and db-backup
+      # publishes it. No pass for 8 days means a missed or failing week; no series at all means
+      # the drill was never scheduled on this node.
+      - alert: RestoreDrillStale
+        expr: |
+          (time() - ailin_restore_drill_last_success_timestamp_seconds{job="db_backup"}) > 8 * 86400
+          or (up{job="db_backup"} == 1 unless on (job, instance) ailin_restore_drill_last_success_timestamp_seconds{job="db_backup"})
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "No passing database restore drill in the last 8 days"
+          description: "The last restore drill that passed is older than 8 days, or no drill has ever reported on this node (run docker/backup/install-restore-drill-cron.sh there)."
+
+      - alert: RestoreDrillFailed
+        expr: ailin_restore_drill_success{job="db_backup"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The last database restore drill failed"
+          description: "The newest dump could not be restored into a throwaway database with its key tables filled. Read /var/log/ci-restore-drill.log on the database node."
+
+  # ---------------------------------------------------------------------------------------
+  # Background work: queues, outboxes, scheduled jobs and the provider circuit breakers.
+  # ---------------------------------------------------------------------------------------
+  - name: ci-background-work
+    rules:
+      - alert: CiQueueBacklog
+        expr: ailin_dev_queue_size > 100
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Queue {{ $labels.queue_name }} on {{ $labels.service }} is backing up"
+          description: "{{ $labels.queue_name }} holds {{ $value }} items and has stayed above 100 for 15 minutes."
+
+      - alert: CiOutboxBacklog
+        expr: ailin_dev_outbox_unpublished_count > 1000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The event outbox of {{ $labels.service }} is not draining"
+          description: "{{ $value }} events are waiting to be published (above 1000 for 15 minutes)."
+
+      - alert: CiBroadcastOutboxBacklog
+        expr: ailin_broadcast_outbox_backlog_rows > 1000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The broadcast outbox of {{ $labels.service }} is not draining"
+          description: "{{ $value }} rows are waiting for delivery (above 1000 for 15 minutes)."
+
+      - alert: CiCronJobsFailing
+        expr: sum by (service) (increase(ailin_dev_cron_execution_errors_total[1h])) > 3
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Scheduled jobs of {{ $labels.service }} keep failing"
+          description: "{{ $value }} scheduled job executions failed in the last hour."
+
+      # The nightly training-data export (R1-44). It runs in the worker and used to fail every
+      # night for lack of its secret without anyone being told. The timestamp is the oldest
+      # stream state in the database, so it is the same on every replica and survives restarts.
+      - alert: TrainingDataExportStale
+        expr: time() - max(ailin_dev_training_data_export_last_success_timestamp_seconds) > 93600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The training-data export has not advanced all its streams in over 26 hours"
+          description: "The nightly export (02:00 UTC) has not completed for every stream in over 26 hours. Check the worker logs for 'Training data export job failed', FEEDBACK_HASH_PEPPER and the ci-feedback-export volume."
+
+      - alert: TrainingDataExportFailing
+        expr: sum(increase(ailin_dev_training_data_export_errors_total{stage!="pii_residual"}[25h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The training-data export reported an error in the last 25 hours"
+          description: "A stream failed to fetch or write, or the erasure sweep failed. The cursor did not advance for the stream that failed; nothing was skipped."
+
+      - alert: TrainingDataExportPiiResidual
+        expr: sum(increase(ailin_dev_training_data_export_errors_total{stage="pii_residual"}[25h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The training-data export found PII after redaction above its limit"
+          description: "The residual PII rate of an export passed FEEDBACK_PII_RESIDUAL_LIMIT. The rows that carried it were dropped, but the extraction must be reviewed before it is used for training (its manifest pii.status is residual_above_limit)."
+
+      - alert: TrainingDataExportBacklog
+        expr: max by (stream) (ailin_dev_training_data_export_backlog) > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "The training-data export of {{ $labels.stream }} stopped at its page limit"
+          description: "The last run left rows of {{ $labels.stream }} unread; it resumes from its cursor on the next run. Raise FEEDBACK_EXPORT_MAX_PAGES or run the ad-hoc export if this persists."
+
+  # ---------------------------------------------------------------------------------------
+  # Service level objectives by request class (R1-47). Proposed targets, to be confirmed by
+  # the owner after 30 days of measurement: availability 99.5% (no 5xx) and latency 95% under
+  # the class threshold (chat and media 30 s, the rest of the API 2 s). The class comes from
+  # the route template of ailin_dev_http_requests_total; health and metrics routes are not
+  # counted. Burn-rate alerts follow the multi-window method: a fast burn (14.4x the budget
+  # over 1 h and over 5 m) pages, a slow burn (6x over 6 h and over 30 m) warns, and a class
+  # with almost no traffic never fires.
+  # ---------------------------------------------------------------------------------------
+  - name: ci-slo
+    rules:
+      - record: ci:slo_requests:rate5m
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[5m]))
+      - record: ci:slo_errors:rate5m
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", status_code=~"5.."}[5m]))
+      - record: ci:slo_slow:rate5m
+        labels: {request_class: 'chat'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[5m]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", le="30"}[5m]))
+      - record: ci:slo_requests:rate30m
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[30m]))
+      - record: ci:slo_errors:rate30m
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", status_code=~"5.."}[30m]))
+      - record: ci:slo_slow:rate30m
+        labels: {request_class: 'chat'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[30m]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", le="30"}[30m]))
+      - record: ci:slo_requests:rate1h
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[1h]))
+      - record: ci:slo_errors:rate1h
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", status_code=~"5.."}[1h]))
+      - record: ci:slo_slow:rate1h
+        labels: {request_class: 'chat'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[1h]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", le="30"}[1h]))
+      - record: ci:slo_requests:rate6h
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[6h]))
+      - record: ci:slo_errors:rate6h
+        labels: {request_class: 'chat'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", status_code=~"5.."}[6h]))
+      - record: ci:slo_slow:rate6h
+        labels: {request_class: 'chat'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions"}[6h]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions", le="30"}[6h]))
+      - record: ci:slo_requests:rate5m
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[5m]))
+      - record: ci:slo_errors:rate5m
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", status_code=~"5.."}[5m]))
+      - record: ci:slo_slow:rate5m
+        labels: {request_class: 'media'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[5m]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", le="30"}[5m]))
+      - record: ci:slo_requests:rate30m
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[30m]))
+      - record: ci:slo_errors:rate30m
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", status_code=~"5.."}[30m]))
+      - record: ci:slo_slow:rate30m
+        labels: {request_class: 'media'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[30m]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", le="30"}[30m]))
+      - record: ci:slo_requests:rate1h
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[1h]))
+      - record: ci:slo_errors:rate1h
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", status_code=~"5.."}[1h]))
+      - record: ci:slo_slow:rate1h
+        labels: {request_class: 'media'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[1h]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", le="30"}[1h]))
+      - record: ci:slo_requests:rate6h
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[6h]))
+      - record: ci:slo_errors:rate6h
+        labels: {request_class: 'media'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", status_code=~"5.."}[6h]))
+      - record: ci:slo_slow:rate6h
+        labels: {request_class: 'media'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*"}[6h]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route=~"/v1/(images|audio|video|realtime|translation).*", le="30"}[6h]))
+      - record: ci:slo_requests:rate5m
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[5m]))
+      - record: ci:slo_errors:rate5m
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", status_code=~"5.."}[5m]))
+      - record: ci:slo_slow:rate5m
+        labels: {request_class: 'api'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[5m]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", le="2"}[5m]))
+      - record: ci:slo_requests:rate30m
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[30m]))
+      - record: ci:slo_errors:rate30m
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", status_code=~"5.."}[30m]))
+      - record: ci:slo_slow:rate30m
+        labels: {request_class: 'api'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[30m]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", le="2"}[30m]))
+      - record: ci:slo_requests:rate1h
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[1h]))
+      - record: ci:slo_errors:rate1h
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", status_code=~"5.."}[1h]))
+      - record: ci:slo_slow:rate1h
+        labels: {request_class: 'api'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[1h]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", le="2"}[1h]))
+      - record: ci:slo_requests:rate6h
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[6h]))
+      - record: ci:slo_errors:rate6h
+        labels: {request_class: 'api'}
+        expr: sum(rate(ailin_dev_http_requests_total{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", status_code=~"5.."}[6h]))
+      - record: ci:slo_slow:rate6h
+        labels: {request_class: 'api'}
+        expr: |
+          sum(rate(ailin_dev_http_request_duration_seconds_count{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*"}[6h]))
+            - sum(rate(ailin_dev_http_request_duration_seconds_bucket{service="ci-api", route!~"/v1/chat/completions|/v1/responses.*|/v1/messages.*|/v1/completions|/v1/(images|audio|video|realtime|translation).*|/health.*|/metrics.*|/ready.*|/live.*", le="2"}[6h]))
+      - record: ci:slo_error_ratio:rate5m
+        expr: ci:slo_errors:rate5m / ci:slo_requests:rate5m
+      - record: ci:slo_slow_ratio:rate5m
+        expr: ci:slo_slow:rate5m / ci:slo_requests:rate5m
+      - record: ci:slo_error_ratio:rate30m
+        expr: ci:slo_errors:rate30m / ci:slo_requests:rate30m
+      - record: ci:slo_slow_ratio:rate30m
+        expr: ci:slo_slow:rate30m / ci:slo_requests:rate30m
+      - record: ci:slo_error_ratio:rate1h
+        expr: ci:slo_errors:rate1h / ci:slo_requests:rate1h
+      - record: ci:slo_slow_ratio:rate1h
+        expr: ci:slo_slow:rate1h / ci:slo_requests:rate1h
+      - record: ci:slo_error_ratio:rate6h
+        expr: ci:slo_errors:rate6h / ci:slo_requests:rate6h
+      - record: ci:slo_slow_ratio:rate6h
+        expr: ci:slo_slow:rate6h / ci:slo_requests:rate6h
+
+      - alert: CiSloAvailabilityFastBurn
+        expr: |
+          ci:slo_error_ratio:rate1h > 14.4 * 0.005
+          and ci:slo_error_ratio:rate5m > 14.4 * 0.005
+          and ci:slo_requests:rate1h > 0.01
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.request_class }} requests are burning the availability budget fast"
+          description: "The 5xx ratio of {{ $labels.request_class }} requests is above 14.4x the 0.5% budget over 1 hour and over 5 minutes: at this rate a 30-day budget lasts about 2 days."
+
+      - alert: CiSloAvailabilitySlowBurn
+        expr: |
+          ci:slo_error_ratio:rate6h > 6 * 0.005
+          and ci:slo_error_ratio:rate30m > 6 * 0.005
+          and ci:slo_requests:rate6h > 0.01
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.request_class }} requests are burning the availability budget"
+          description: "The 5xx ratio of {{ $labels.request_class }} requests is above 6x the 0.5% budget over 6 hours and over 30 minutes: at this rate a 30-day budget lasts about 5 days."
+
+      - alert: CiSloLatencyFastBurn
+        expr: |
+          ci:slo_slow_ratio:rate1h > 14.4 * 0.05
+          and ci:slo_slow_ratio:rate5m > 14.4 * 0.05
+          and ci:slo_requests:rate1h > 0.01
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.request_class }} requests are burning the latency budget fast"
+          description: "More than 14.4x the 5% budget of {{ $labels.request_class }} requests are slower than the class threshold over 1 hour and over 5 minutes."
+
+      - alert: CiSloLatencySlowBurn
+        expr: |
+          ci:slo_slow_ratio:rate6h > 6 * 0.05
+          and ci:slo_slow_ratio:rate30m > 6 * 0.05
+          and ci:slo_requests:rate6h > 0.01
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.request_class }} requests are burning the latency budget"
+          description: "More than 6x the 5% budget of {{ $labels.request_class }} requests are slower than the class threshold over 6 hours and over 30 minutes."
+
+  # ---------------------------------------------------------------------------------------
+  # Exporters (R1-47): Postgres, Redis and the nodes, seen from the inside.
+  # ---------------------------------------------------------------------------------------
+  - name: ci-exporters
+    rules:
+      - alert: ExporterDown
+        expr: up{job=~"postgres_exporter|redis_exporter|node_exporter"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} is not answering for {{ $labels.instance }}"
+          description: "Prometheus cannot scrape {{ $labels.job }} at {{ $labels.instance }}; the metrics it exports are not being recorded."
+
+      - alert: ExporterJobsMissing
+        expr: absent(up{job="postgres_exporter"}) or absent(up{job="redis_exporter"}) or absent(up{job="node_exporter"})
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "An exporter job is no longer a scrape target"
+          description: "postgres_exporter, redis_exporter or node_exporter has produced no `up` series for 15 minutes: the service is not deployed or the configuration is wrong."
+
+      - alert: PostgresDown
+        expr: pg_up{job="postgres_exporter"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Postgres refuses the exporter's connection"
+          description: "postgres_exporter answers but cannot connect to db for 2 minutes."
+
+      - alert: PostgresConnectionsNearLimit
+        expr: sum(pg_stat_activity_count{job="postgres_exporter"}) / max(pg_settings_max_connections{job="postgres_exporter"}) > 0.85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Postgres is above 85% of max_connections"
+          description: "{{ $value | humanizePercentage }} of the connection slots of db are in use."
+
+      - alert: RedisMemoryNearLimit
+        expr: redis_memory_used_bytes{job="redis_exporter"} / (redis_memory_max_bytes{job="redis_exporter"} > 0) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis {{ $labels.redis }} is above 90% of maxmemory"
+          description: "{{ $labels.instance }} uses {{ $value | humanizePercentage }} of its maxmemory."
+
+      - alert: NodeMemoryLow
+        expr: node_memory_MemAvailable_bytes{job="node_exporter"} / node_memory_MemTotal_bytes{job="node_exporter"} < 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Less than 10% memory available on {{ $labels.instance }}"
+          description: "The node has had less than 10% of its memory available for 10 minutes."
+
+  # ---------------------------------------------------------------------------------------
+  # The alerting pipeline itself. Nothing here can notify if Prometheus or Alertmanager is the
+  # thing that stopped: that case is covered by the Watchdog heartbeat, which Alertmanager
+  # forwards to an external dead man's switch (see api/monitoring/alertmanager.yml).
+  # ---------------------------------------------------------------------------------------
+  - name: ci-alerting-pipeline
+    rules:
+      # Always firing, by design. Alertmanager routes it only to the heartbeat receiver. The
+      # external service expects it every few minutes; when it stops arriving, Prometheus, the
+      # Alertmanager or the node is down, and that service raises the page.
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Alerting pipeline heartbeat"
+          description: "Always firing. If the external dead man's switch stops receiving it, the monitoring stack is down."
+
+      - alert: AlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Alertmanager is unreachable"
+          description: "Prometheus has not been able to scrape the Alertmanager for 5 minutes; alerts are not being delivered."
+
+      - alert: AlertmanagerNotificationsFailing
+        expr: sum by (integration) (rate(alertmanager_notifications_failed_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Alertmanager cannot deliver {{ $labels.integration }} notifications"
+          description: "Notifications through the {{ $labels.integration }} integration have been failing for 10 minutes (check the SMTP relay and the webhook URLs)."

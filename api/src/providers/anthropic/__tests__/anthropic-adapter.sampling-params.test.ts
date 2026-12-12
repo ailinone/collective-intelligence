@@ -10,7 +10,7 @@
 /**
  * Unit tests for AnthropicAdapter sampling-parameter gating.
  *
- * Live-traffic finding (LOTE AN): the adapter sent `temperature` on every
+ * Live-traffic finding: the adapter sent `temperature` on every
  * request, because the public chat route declares `temperature` with a schema
  * `default: 1` and Fastify's Ajv materialises defaults — so the field arrives
  * populated even when the caller never set it.

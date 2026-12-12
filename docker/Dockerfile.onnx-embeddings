@@ -19,7 +19,7 @@
 # Models must be pre-exported to ONNX and mounted at /models/
 # Example: optimum-cli export onnx --model BAAI/bge-small-en-v1.5 /models/bge-small-en-v1.5/
 
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:61e01f72680f86a5279ad510818ab7b2ee9f049822589d4e34e33e044360356c
 
 WORKDIR /app
 

@@ -33,8 +33,8 @@ import { config as appConfig } from '@/config';
  * Produce a safe-to-log representation of a bucket identifier.
  *
  * `identifier` is opaque to this module — for scope `'api-key'` it is the
- * raw `x-api-key` request header value (see token-bucket-rate-limit.ts),
- * so logging it verbatim would put a live secret in plaintext logs
+ * validated API key id (see token-bucket-rate-limit.ts); older callers passed
+ * the raw key, so it is still fingerprinted rather than logged verbatim
  * (CWE-312/532). Every other scope (user/IP/organization) is a non-secret
  * identifier and is returned unchanged so existing debuggability is
  * unaffected. The fingerprint is stable per input, so repeated events for
@@ -134,6 +134,96 @@ export class TokenBucket {
       },
       'Token bucket created'
     );
+  }
+
+  /**
+   * Return previously-consumed tokens to the bucket (estimate reconciliation).
+   *
+   * WHY: TPM consumers reserve a worst-case estimate up front (e.g. request
+   * prompt + the model's full max_tokens ceiling) and the ACTUAL usage is only
+   * known after the call completes. Without a refund, a 128k-output model
+   * permanently burns ~129k of reservation per call while actually using a few
+   * thousand — collapsing the sustainable call rate to capacity/max_tokens
+   * per minute. Refunding the estimate-minus-actual surplus keeps the up-front
+   * burst protection while making the sustained rate reflect real usage.
+   *
+   * Tokens are capped at capacity (a refund never overfills the bucket).
+   */
+  async refund(tokens: number): Promise<void> {
+    if (!Number.isFinite(tokens) || tokens <= 0) return;
+
+    if (this.useLocalFallback) {
+      this.refundLocal(tokens);
+      return;
+    }
+
+    try {
+      await this.refundRedis(tokens);
+    } catch (error) {
+      logger.warn(
+        { error, identifier: safeLogIdentifier(this.config.scope, this.config.identifier) },
+        'Redis token bucket refund failed, using local fallback'
+      );
+      this.useLocalFallback = true;
+      this.refundLocal(tokens);
+    }
+  }
+
+  private async refundRedis(tokens: number): Promise<void> {
+    const redis = getRedisClient();
+    const now = Date.now();
+    const key = this.redisKey;
+
+    const script = `
+      local key = KEYS[1]
+      local capacity = tonumber(ARGV[1])
+      local refillRate = tonumber(ARGV[2])
+      local now = tonumber(ARGV[3])
+      local tokensToRefund = tonumber(ARGV[4])
+
+      local state = redis.call('HMGET', key, 'tokens', 'lastRefill')
+      local tokens = tonumber(state[1])
+      local lastRefill = tonumber(state[2])
+
+      -- Unknown bucket (never consumed / expired): nothing to reconcile.
+      if tokens == nil or lastRefill == nil then
+        return 0
+      end
+
+      local elapsedSeconds = (now - lastRefill) / 1000
+      tokens = math.min(capacity, tokens + elapsedSeconds * refillRate)
+      tokens = math.min(capacity, tokens + tokensToRefund)
+
+      redis.call('HMSET', key, 'tokens', tokens, 'lastRefill', now)
+      redis.call('EXPIRE', key, 3600)
+      return 1
+    `;
+
+    await redis.eval(
+      script,
+      1,
+      key,
+      this.config.capacity.toString(),
+      this.config.refillRate.toString(),
+      now.toString(),
+      Math.floor(tokens).toString()
+    );
+  }
+
+  private refundLocal(tokens: number): void {
+    const now = Date.now();
+    const elapsedSeconds = (now - this.localLastRefill) / 1000;
+    this.localFractionalTokens += elapsedSeconds * this.config.refillRate;
+    this.localTokens = Math.min(
+      this.config.capacity,
+      this.localTokens + Math.floor(tokens) + Math.floor(this.localFractionalTokens)
+    );
+    if (this.localTokens >= this.config.capacity) {
+      this.localFractionalTokens = 0;
+    } else {
+      this.localFractionalTokens -= Math.floor(this.localFractionalTokens);
+    }
+    this.localLastRefill = now;
   }
 
   /**

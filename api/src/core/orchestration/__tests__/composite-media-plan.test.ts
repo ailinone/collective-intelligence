@@ -8,13 +8,12 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * composite-media-plan.test.ts — LOTE AT PR4 (2026-09-07)
+ * composite-media-plan.test.ts (2026-09-07)
  *
- * Coverage for PR4 of the 5-PR media-generation-delegation plan: composite
- * (multi-artifact) detection and the new parallel, deadline-bounded
- * execution pipeline.
+ * Coverage for composite (multi-artifact) detection and the new parallel,
+ * deadline-bounded execution pipeline.
  *
- * Three layers, matching the review's own scoping:
+ * Three layers:
  *  1. `detectMediaGenerationModalities` (pure function, orchestration-engine.ts)
  *     — the plural counterpart of `detectMediaGenerationModality`.
  *  2. `TriagingService.runHeuristics` (triage-service.ts) — wiring composite

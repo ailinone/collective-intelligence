@@ -12,6 +12,7 @@
  * Core component that coordinates multi-model execution strategies
  */
 
+import { normalizeSelectionTaskType } from '@/core/selection/selection-scoring';
 import { BaseStrategy, safeResponseContent } from './base-strategy';
 import { ensureArtifactDeliveryUrl } from './artifact-delivery';
 // StrategyLeader removed — was a no-op pass-through
@@ -29,6 +30,10 @@ import { AdaptiveStrategy } from './strategies/adaptive-strategy';
 import { ContextualStrategy } from './strategies/contextual-strategy';
 
 import { ConsensusStrategy } from './strategies/consensus-strategy';
+import { createStrategyOutputEvaluator } from './strategies/evaluation/evaluator-factory';
+import { loadEvaluatorConfigFromEnv } from './strategies/evaluation/evaluator-config';
+import { ProviderLLMJudgeClient } from './strategies/evaluation/provider-llm-judge-client';
+import { resolveConsensusJudgeModelId } from './strategies/evaluation/consensus-judge-model-resolution';
 import { ReinforcementStrategy } from './strategies/reinforcement-strategy';
 import { DebateStrategy } from './strategies/debate-strategy';
 import { WarRoomStrategy } from './strategies/war-room-strategy';
@@ -38,6 +43,7 @@ import { SafetyQuorumStrategy } from './strategies/safety-quorum-strategy';
 import { DiversityEnsembleStrategy } from './strategies/diversity-ensemble-strategy';
 import { StigmergicRefinementStrategy } from './strategies/stigmergic-refinement-strategy';
 import { SwarmExploreStrategy } from './strategies/swarm-explore-strategy';
+import { VerifiedCodeStrategy } from './strategies/verified-code-strategy';
 import { ClarificationFirstStrategy } from './strategies/clarification-first-strategy';
 import { ResearchSynthesizeStrategy } from './strategies/research-synthesize-strategy';
 import { CritiqueRepairStrategy } from './strategies/critique-repair-strategy';
@@ -47,18 +53,66 @@ import { PersonaExplorationStrategy } from './strategies/persona-exploration-str
 import { AgenticStrategy } from './strategies/agentic-strategy';
 import { SensitivityConsensusStrategy } from './strategies/sensitivity-consensus-strategy';
 import { TriRoleCollectiveStrategy } from './strategies/tri-role-collective-strategy';
+import { HierarchicalStrategy } from './strategies/hierarchical-strategy';
+import { CompositorStrategy } from './strategies/compositor-strategy';
 import { MediaPlannerStrategy } from './strategies/media-planner-strategy';
+import { isInsideMediaPlannerRun } from './strategies/media-planner-reentry-guard';
 import { MediaConsensusStrategy } from './strategies/media-consensus-strategy';
 import { DocumentReviewStrategy } from './strategies/document-review-strategy';
-import { buildMediaCritics } from '@/core/orchestration/strategies/media-critics-factory';
+import { applyEffectiveCatalogCosts, outcomePricingUncertain } from './effective-cost-enrichment';
+import { isMediaCostNullOnUnknownEnabled } from '@/services/cost-normalization-service';
+import {
+  buildMediaCritics,
+  QUALITY_JUDGING_DISABLED_REASON,
+} from '@/core/orchestration/strategies/media-critics-factory';
 import { buildDocumentCritics } from '@/core/orchestration/strategies/document-critics-factory';
+import { parseStrategyTier, resolveRequestCogsBudgetUsd } from '@/services/pricing-tiers';
 import {
   evaluateMediaPlannerGate,
   resolveEffectiveMediaPlannerEnabled,
+  resolveEffectiveMediaPlannerLlmRouting,
+  resolveEffectiveMediaPlannerToolAccess,
   resolveMediaPlanRouting,
+  ROUTER_RELEVANT_CAPABILITIES,
+  MEDIA_PLAN_TOOL_PARAM_SCHEMA,
 } from './strategies/media-planner-gate';
-import { MEDIA_GENERATION_CAPABILITIES } from './strategies/media-planner-types';
+import {
+  MEDIA_GENERATION_CAPABILITIES,
+  PLANNER_UNIVERSAL_GENERATION_CAPABILITIES,
+} from './strategies/media-planner-types';
+import { createMediaFileInvoker } from './strategies/media-file-invoker';
 import { resolveAilinAlias, applyAliasToRequest } from './ailin-alias-resolver';
+import { evaluateAdmission, isParetoFrontierSkipped, type AdmissionGateInput } from './strategy-admission';
+import {
+  computeModelsServedFromExecutions,
+  projectAnswerRecovery,
+  resolveAggregationMethod,
+} from './wire-provenance';
+import { getStrategyAutoPolicy } from './strategy-auto-policy';
+import { isLikelyPortuguese } from './prompts/language-directive';
+import {
+  enterOrInheritExecution,
+  bindParentContext,
+  getNestedExecutionState,
+  runWithNestedExecution,
+  remainingDeadlineMs,
+  strategyToolMaxDepth,
+  executeMaxDepth,
+  isStrategyToolEnabled,
+  STRATEGY_INVOKE_TOOL_PARAM_SCHEMA,
+} from './nested-execution-context';
+import { restrictionsFromRequest } from './request-restrictions';
+import {
+  GATED_COLLECTIVE_FAMILIES,
+  collectiveStrategyEnabledFromEnv,
+  isGatedCollectiveFamily,
+  type StrategyFamily,
+} from '@/services/strategy-family';
+import {
+  effectiveRemainingBudgetUsd,
+  strategyToolMaxInvocationsPerRun,
+  type DelegationStatus,
+} from './delegation-ledger';
 import { getROIEstimator } from '@/core/validation/c3/roi-estimator';
 import {
   ObserverService,
@@ -84,7 +138,8 @@ import { PDFService } from '@/services/pdf-service';
 import { CodeExecutionService } from '@/services/code-execution-service';
 import { executeCapabilityByPlan } from '@/routes/capabilities/capabilities-routes';
 import { getErrorMessage } from '@/utils/type-guards';
-import { ContextWindowExceededError } from '@/utils/custom-errors';
+import { StrictModelError, shouldRethrowPinnedModelError } from './strict-model';
+import { runSingleModelStream, type SingleModelStreamInput } from './streaming/single-model-stream';
 import { toolRegistry } from '@/core/tools/tool-registry';
 import type {
   ChatRequest,
@@ -111,17 +166,27 @@ import type {
   Tool,
   AilinArtifact,
   ModelExecution,
+  ModelRole,
+  AilinMetadata,
 } from '@/types';
-import { isModelCapability } from '@/types';
+import { isModelCapability, REQUEST_TENANT, SERVER_ATTACHED_TOOL_NAMES } from '@/types';
+import type { RequestTenant } from '@/types';
 import { logger } from '@/utils/logger';
 import { nanoid } from 'nanoid';
 import { autoLearningSystem } from '@/core/learning/auto-learning-system';
 import { TriagingService, applyFreeTierStrategyCap } from './triage-service';
+import { admitPlanStageStrategy, MAX_TRIAGE_PLAN_STAGES } from './plan-stage-admission';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
+import { usageCostUsd } from '@/providers/base/token-class-cost';
 import { RealtimeFeedbackLoop } from '@/core/feedback/realtime-feedback-loop';
 import { getQualityScorer } from '@/core/quality/quality-scorer';
 import { getReasoningTransparency } from '@/core/transparency/reasoning-transparency';
-import { getSemanticCache } from '@/core/cache/semantic-cache';
+import {
+  computeSemanticCacheKey,
+  getSemanticCache,
+  isSemanticCacheEligible,
+} from '@/core/cache/semantic-cache';
+import { resolveRequestMemorySubject } from '@/core/memory/memory-scope-policy';
 import { isTrivialSingleTurn } from '@/core/orchestration/trivial-request-triage';
 import {
   extractImageGenerationSpec,
@@ -130,11 +195,18 @@ import {
 } from '@/core/orchestration/media-generation-spec';
 import { isCacheEnabled } from '@/cache/cache-runtime-state';
 import {
+  recordAdmissionBypass,
+  recordMediaUnbilled,
   recordStrategyExecution,
+  recordStrategyInvokeExecution,
+  recordStrategyInvokeOffer,
   recordTriage,
   recordModelSelection,
   recordSpeculativeSelectionOutcome,
   recordStreamingStrategyRecovery,
+  recordRewardHackingMitigation,
+  selectionPreferSpeedSkipTotal,
+  executionDepthGuardBlockTotal,
 } from '@/observability/ci-metrics';
 import { getMemoryContextService } from '@/core/memory/memory-context-service';
 import { errorLearningSystem } from '@/core/learning/error-learning-system';
@@ -144,8 +216,21 @@ import {
   mapExecutionToCanonical,
   resolveExecutionStrategy,
 } from './strategy-contract';
-import { writeDecisionAudit } from './decision-audit';
+import {
+  evaluateCollectiveStrategyGate,
+  CollectiveStrategyGateDeniedError,
+} from '@/core/coordination/collective-strategy-gate';
+import { writeDecisionAudit, type StrategySelection } from './decision-audit';
+import { extractVerificationOutcome } from './verification/internal-oracle';
 import { strategyBandit } from '@/core/learning/strategy-bandit';
+import {
+  classifyExecutionOutcome,
+  evaluateLearningSignal,
+  learningTraceOf,
+  banditRewardOf,
+  resolveExperimentControls,
+  withLearningQuality,
+} from '@/core/learning/quality-signal';
 import { configurationArchive } from '@/core/learning/configuration-archive';
 import { triageCalibrator } from '@/core/learning/triage-calibrator';
 import { knowledgeGraphService } from '@/core/learning/knowledge-graph-service';
@@ -184,6 +269,7 @@ import {
   buildAilinIdentityResponse,
   isAilinIdentityQuestion,
 } from './prompts/identity-policy';
+import { applyIdentityLeakGuard } from './prompts/identity-leak-guard-response';
 import { maybeExecuteDetectedCode } from './code-execution-orchestration';
 import {
   explicitlyLacksFunctionCalling,
@@ -191,10 +277,25 @@ import {
   requestRequiresFunctionCalling,
 } from './function-calling-guard';
 import { getFunctionCallingVerdict } from './function-calling-probe';
+import {
+  getToolEmissionVerdict,
+  getToolEmissionProbeMode,
+} from './tool-emission-probe';
 import { injectPeerReviewPrompt, shouldInjectPeerReviewPrompt } from './prompts/peer-review-prompt';
 import { recordOutcome } from '@/core/evaluation/outcome-measurement';
+import { captureTrainingTraceV2 } from '@/core/training-data/trace-store';
 import { shouldRunShadowEval, recordShadowEvaluation } from '@/core/evaluation/shadow-evaluation';
 import { trace, SpanStatusCode } from '@opentelemetry/api';
+
+/** R1-31: the tenant a strategy's tools run for (see `REQUEST_TENANT`). */
+function tenantOf(context: OrchestrationContext): RequestTenant {
+  return { organizationId: context.organizationId, userId: context.userId };
+}
+
+/** Stamps the tenant on a request the engine prepared (same object, symbol-keyed). */
+function stampRequestTenant(request: ChatRequest, context: OrchestrationContext): void {
+  request[REQUEST_TENANT] = tenantOf(context);
+}
 
 /**
  * Orchestration Engine Configuration
@@ -214,6 +315,19 @@ export interface OrchestrationEngineConfig {
   enableFeedbackLoop?: boolean;
   maxFeedbackIterations?: number;
   qualityThreshold?: number;
+}
+
+/** Options of {@link OrchestrationEngine.executeStream}. */
+export interface ExecuteStreamOptions {
+  /**
+   * Run a `single`/`auto` request as the single-model stream, written straight
+   * to this sink (the chat route's SSE) with the request's execution envelope.
+   * The generator then yields nothing: every frame goes to the sink.
+   */
+  singleModelSink?: Omit<
+    SingleModelStreamInput,
+    'planner' | 'chatRequest' | 'organizationId' | 'userId' | 'executionPath'
+  >;
 }
 
 export interface StreamingExecutionPlan {
@@ -279,7 +393,7 @@ const TRIAGE_RECOMMENDABLE_TOOL_SCHEMAS: Record<string, Record<string, unknown>>
     },
     required: ['image_url'],
   },
-  // LOTE AO: the other two `image`-category tools became auto-attachable
+  // Capability-id unification (2026-09-05): the other two `image`-category tools became auto-attachable
   // when the hardcoded three-name allowlist was replaced by the structural
   // rule. Both executors ALSO accept `image*_path` (a server filesystem
   // read), so they get precise URL-only schemas rather than falling through
@@ -372,7 +486,7 @@ export function detectMediaGenerationModality(
 }
 
 /**
- * Plural counterpart of {@link detectMediaGenerationModality} (LOTE AT PR4,
+ * Plural counterpart of {@link detectMediaGenerationModality} (added
  * 2026-09-07 — composite multi-artifact detection). Detects EVERY distinct
  * media-generation modality present in `requiredCapabilities`, instead of
  * returning only the first (array-order: image > video > audio > file)
@@ -398,7 +512,7 @@ export function detectMediaGenerationModality(
  *    an ATTRIBUTE of the video (not a separately-generated file) does not
  *    independently trip those regexes, and is instead carried on the single
  *    `video_generation` tag via the pre-existing `stage.audioRequested` /
- *    `VideoGenInvokeOptions.audioRequested` plumbing (LOTE AS, 2026-09-06) —
+ *    `VideoGenInvokeOptions.audioRequested` plumbing (2026-09-06) —
  *    a native, vendor-generated soundtrack baked into the ONE video artifact,
  *    not a redundant, unsynchronized standalone audio file. Only a prompt
  *    that ALSO independently asks for a separate audio artifact (e.g.
@@ -435,42 +549,31 @@ export function detectMediaGenerationModalities(
  *  from the same requiredCapabilities strings `detectMediaGenerationModality`
  *  already inspected. */
 /**
- * Strategy reachability policy (SAC-01 fix, audit 2026-08-20):
+ * Strategy reachability policy (SAC-01 fix 2026-08-20 → data-driven I4,
+ * A05b §4(i)+§5):
  *
- * Strategies below are EXPLICIT-ONLY — expensive/experimental portfolios that
- * must never be picked by an AUTOMATIC path (triage recommendation,
- * configuration archive, Pareto frontier, Thompson Sampling bandit or
- * heuristic scoring). Before this guard, the bandit cold-start trap could let
- * exploration select one of these (costly multi-phase runs without an explicit
- * user request). They remain fully reachable via an explicit `request.strategy`.
- *
- * `critique-repair` is NOT here: it has a legitimate auto path (strategy hint
- * in TaskProfile). `hierarchical` is not here either — it is no longer
- * registered at all (see constructor, SAC-02).
+ * The old nominal `EXPLICIT_ONLY_STRATEGIES` list lived here; it is now the
+ * per-strategy `STRATEGY_AUTO_POLICY` table in ./strategy-auto-policy.ts.
+ * The engine's automatic paths (triage/archive/pareto/bandit pool, OI-10
+ * escalation, shadow challenger) and the adaptive sibling delegation consult
+ * it via `evaluateAdmission` (the contextual admission choke point, which
+ * while its contextual predicates are inert delegates verbatim to
+ * `evaluateAutoPolicy`), alongside `isAutoSelectableStrategy`. The
+ * realtime-feedback-loop escalation path (./feedback/realtime-feedback-loop.ts)
+ * is on the same choke point since the A4-07 migration (CFM v4).
+ * Classification:
+ * safety-quorum auto; 8 gated (budget pre-flight); research-synthesize and
+ * war-room strong_gate (complex task + quality/cost signal); the remaining 7
+ * stay explicit-only. Kill-switch `CFM_AUTO_STRATEGY_EXPANSION=false` reverts
+ * to the legacy 16-name block. Explicit `request.strategy` and the
+ * strategy_invoke tool (the composition path) are unaffected by the policy.
  */
-const EXPLICIT_ONLY_STRATEGIES: ReadonlySet<string> = new Set([
-  'massive-parallel',
-  'war-room',
-  'blind-debate',
-  'devil-advocate-consensus',
-  'safety-quorum',
-  'diversity-ensemble',
-  'stigmergic-refinement',
-  'swarm-explore',
-  'clarification-first',
-  'research-synthesize',
-  'double-diamond',
-  'multi-hop-qa',
-  'persona-exploration',
-  'agentic',
-  'sensitivity-consensus',
-  'tri-role-collective',
-]);
-
-/** True if the strategy may be selected by an automatic path (bandit/heuristic/etc). */
-export function isAutoSelectableStrategy(name: string): boolean {
-  return !EXPLICIT_ONLY_STRATEGIES.has(name);
-}
+export {
+  isAutoSelectableStrategy,
+  evaluateAutoPolicy,
+  getStrategyAutoPolicy,
+  STRATEGY_AUTO_POLICY,
+} from './strategy-auto-policy';
 
 export function detectFileGenerationFormat(
   requiredCapabilities: string[]
@@ -480,29 +583,6 @@ export function detectFileGenerationFormat(
     if (format) return format;
   }
   return 'markdown';
-}
-
-/**
- * Placeholder-text production incident fix (2026-09-08): a successful
- * media/file-generation stage's chat-visible response used to be the
- * literal internal pointer string
- * `[${modality} generated — see ailin_metadata.artifacts[${artifactIndex}]]`
- * — verified in production for both zip and PDF generation. That string was
- * never a fallback; it was the ONLY text ever produced for this response
- * type, because no natural-language synthesis existed for it. This section
- * generates one instead.
- *
- * Scope-limited PT/EN heuristic — NOT a general language identifier — so the
- * sentence at least matches the two languages ailin.chat's primary audience
- * uses. Falls back to English for anything else, the same "detect a strong
- * signal, don't fully classify" tradeoff MULTILINGUAL_RE in
- * capability-inference.ts documents for the same class of problem.
- */
-const PORTUGUESE_MARKER_RE =
-  /[ãõâêîôûáéíóúàçÃÕÂÊÎÔÛÁÉÍÓÚÀÇ]|\b(gere|crie|criar|cria|faça|fazer|arquivo|documento|imagem|vídeo|áudio|para baixar|baixável|por favor)\b/i;
-
-function isLikelyPortuguese(text: string): boolean {
-  return PORTUGUESE_MARKER_RE.test(text);
 }
 
 /**
@@ -646,7 +726,7 @@ function buildMediaSuccessMessage(
 }
 
 /**
- * Session affinity write hook (LOTE AW, 2026-09) — pure selection logic,
+ * Session affinity write hook (2026-09) — pure selection logic,
  * extracted to module scope so it's unit-testable without instantiating the
  * full `OrchestrationEngine`.
  *
@@ -753,7 +833,7 @@ export function evaluateSessionAffinityPinAdmission(params: {
  * order: the stage's own task_context, then accumulated prior-stage output,
  * then the ORIGINAL user request text.
  *
- * LOTE AS finding #2/#3 fix (2026-09-06): `task_context` is documented as
+ * Fix (2026-09-06): `task_context` is documented as
  * OPTIONAL in TRIAGE_SYSTEM_PROMPT ("OMIT this field entirely if you have
  * nothing task-specific to add") and `accumulatedContext` is empty for the
  * (common) first/only stage — so the old two-tier fallback silently produced
@@ -799,7 +879,7 @@ const DELIVERABLE_PROSE_ALLOWANCE = 120;
  * diagram), as opposed to an illustrative snippet inside a longer prose
  * answer.
  *
- * Scoping (LOTE AS artifact-modality check, 2026-09-06): confirmed that no
+ * Scoping (artifact-modality check, 2026-09-06): confirmed that no
  * code path anywhere scans a plain chat completion's text for a
  * chart/diagram deliverable and promotes it to a first-class `AilinArtifact`
  * — every existing `AilinArtifact` construction site lives inside
@@ -858,6 +938,17 @@ export function detectFencedDeliverableArtifact(
  * - Cost optimization
  * - Quality assurance
  */
+/**
+ * D-1 (A10c): the policy-aware score shape produced by
+ * QualityScorer.calculatePolicyAwareScore — module-level so BOTH the
+ * execute() closure and finalizeLearningTail() share one alias. Derived from
+ * getQualityScorer()'s return type (a `typeof this.x` class-index alias is
+ * only legal inside the class body).
+ */
+type PolicyAwareScore = Awaited<
+  ReturnType<ReturnType<typeof getQualityScorer>['calculatePolicyAwareScore']>
+>;
+
 export class OrchestrationEngine {
   private providerRegistry: ProviderRegistry;
   private strategies: Map<ExecutionStrategyName, BaseStrategy> = new Map();
@@ -868,6 +959,12 @@ export class OrchestrationEngine {
   private mediaPlannerStrategyPromise?: Promise<MediaPlannerStrategy>;
   private feedbackLoop: RealtimeFeedbackLoop;
   private qualityScorer = getQualityScorer();
+
+  // ── D-1 (A10c): learning-tail idempotency guard ─────────────────────────
+  // runIds whose learning tail has already executed (see tryClaimLearningTail).
+  private readonly learningTailFinalizedRuns = new Set<string>();
+  private readonly learningTailFinalizedOrder: string[] = [];
+  private static readonly LEARNING_TAIL_GUARD_MAX_ENTRIES = 8_192;
   private reasoningTransparency = getReasoningTransparency();
 
   constructor(config: OrchestrationEngineConfig) {
@@ -906,21 +1003,29 @@ export class OrchestrationEngine {
     this.registerStrategy(new QualityMultiPassStrategy());
     this.registerStrategy(new AdaptiveStrategy());
     this.registerStrategy(new ContextualStrategy());
-    // hierarchical (STUB) intentionally NOT registered (SAC-02, audit 2026-08-20):
-    // it is an honest single-model passthrough — an explicit caller naming it would
-    // silently receive single-model output while believing they got manager→worker
-    // delegation. Unregistered, an explicit request fails loudly (invalid_strategy)
-    // instead of misleading. Restore registration alongside real delegation.
+    // hierarchical (SOTA wave 2, 2026-10-22): REAL manager→worker delegation
+    // (plan → topological dispatch → manager synthesis) replaces the SAC-02
+    // single-model stub, which stayed unregistered since the 2026-08-20 audit.
+    // EXPLICIT-ONLY: reachable solely via an explicit `request.strategy`.
+    this.registerStrategy(new HierarchicalStrategy());
     this.registerStrategy(new ConsensusStrategy());
+    this.wireConsensusEvaluator(
+      this.getStrategy('consensus') as ConsensusStrategy | undefined
+    );
     this.registerStrategy(new ReinforcementStrategy());
     this.registerStrategy(new DebateStrategy()); // Multi-Turn Debate strategy
     this.registerStrategy(new WarRoomStrategy()); // Decompose → Specialists → Critique → Synthesize
+    this.wireWarRoomEvaluator(this.getStrategy('war-room') as WarRoomStrategy | undefined);
     this.registerStrategy(new BlindDebateStrategy()); // Parallel blind responses → adjudicator (independence preservation)
     this.registerStrategy(new DevilAdvocateConsensusStrategy()); // N-1 propose + 1 critique → synthesis (anti-groupthink)
     this.registerStrategy(new SafetyQuorumStrategy()); // Majority vote safety assessment (quorum sensing)
+    this.wireSafetyQuorumEvaluator(
+      this.getStrategy('safety-quorum') as SafetyQuorumStrategy | undefined
+    );
     this.registerStrategy(new DiversityEnsembleStrategy()); // Max cross-provider diversity (diversity-yields-better-aggregation)
     this.registerStrategy(new StigmergicRefinementStrategy()); // Draft → refine → critique → synthesize (stigmergy)
     this.registerStrategy(new SwarmExploreStrategy()); // Multi-angle parallel exploration (swarm intelligence)
+    this.registerStrategy(new VerifiedCodeStrategy()); // Generate → execute (sandbox) → repair → select
     this.registerStrategy(new ClarificationFirstStrategy()); // Ambiguity assessment → clarification questions → delegate
     this.registerStrategy(new ResearchSynthesizeStrategy()); // Parallel research → evidence ranking → synthesis
     this.registerStrategy(new CritiqueRepairStrategy()); // Adaptive loop: generate → critique → repair until quality met
@@ -930,24 +1035,25 @@ export class OrchestrationEngine {
     this.registerStrategy(new AgenticStrategy()); // Plan workflow → execute steps (tools + LLM)
     this.registerStrategy(new SensitivityConsensusStrategy()); // Iterative sensitivity-based coordination
     this.registerStrategy(new TriRoleCollectiveStrategy()); // F2.1 — Planner / Solver / Auditor cyclical strategy
+    // compositor (SOTA wave 2, 2026-10-22): pipeline/DAG of registered
+    // strategies dispatched via getStrategy().execute() — first production
+    // consumer of the per-request COGS budget cap. EXPLICIT-ONLY.
+    this.registerStrategy(new CompositorStrategy());
 
-    // ── Strategy reachability (audited 2026-06-11) ──────────────────────────
-    // All strategies above are registered and INVOCABLE, but only a subset has
-    // an AUTOMATIC selection path. A request reaches a strategy via exactly one
-    // of: (1) explicit `request.strategy` / a virtual-model alias that maps to
-    // one; (2) the triage heuristic → strategy map (shouldRunTriage path);
-    // (3) AdaptiveStrategy delegating to a sub-strategy; (4) the Thompson
-    // Sampling bandit (seeded below). An adversarial audit found ~11 strategies
-    // (e.g. war-room, massive-parallel, agentic, sensitivity-consensus,
-    // tri-role-collective) have NO path via (2)/(3) and are
-    // therefore EXPLICIT-ONLY — reachable only by a caller naming them in
-    // `request.strategy`. Since the 2026-08-20 audit (SAC-01), this is ENFORCED
-    // by EXPLICIT_ONLY_STRATEGIES (see selectStrategyCore): the automatic paths
-    // (triage/archive/Pareto/bandit/heuristic) can no longer select them, so the
-    // bandit cold-start trap (needs ≥5 observations an explicit-only strategy
-    // can never accumulate on its own) cannot leak costly/experimental runs into
-    // auto traffic. These strategies are intentionally retained (they are valid
-    // explicit options), NOT dead code — see the 2026-06-11 orphan-code audit.
+    // ── Strategy reachability (audited 2026-06-11; policy table I4) ────────
+    // All strategies above are registered and INVOCABLE. Since SAC-01
+    // (2026-08-20) a nominal list blocked 16 of them from AUTOMATIC paths;
+    // I4 replaces that list with the data-driven STRATEGY_AUTO_POLICY table
+    // (see ./strategy-auto-policy.ts): safety-quorum is auto-eligible, 8 are
+    // gated by a budget pre-flight, 2 are strong-gated behind heavy-task
+    // signals, and 7 remain explicit-only. The automatic paths
+    // (triage/archive/Pareto/bandit/heuristic, plus OI-10 escalation, the
+    // shadow challenger and adaptive sibling delegation) consult
+    // evaluateAdmission (which delegates to the policy table) — explicit
+    // `request.strategy` and the strategy_invoke tool are the deliberate
+    // composition paths for the rest.
+    // These strategies are intentionally retained (they are valid explicit
+    // options), NOT dead code — see the 2026-06-11 orphan-code audit.
     // Do not delete on the basis of "no auto path"; if reducing the portfolio,
     // do a per-strategy value pass first.
 
@@ -1147,11 +1253,12 @@ export class OrchestrationEngine {
     const videoService = new VideoOrchestrationService();
     const imagesService = new ImagesOrchestrationService();
     const audioService = new AudioOrchestrationService();
+    const musicService = new MusicOrchestrationService();
     const searchService = new SearchOrchestrationService();
     const pdfService = new PDFService();
     const services = {
       audio: audioService,
-      music: new MusicOrchestrationService(),
+      music: musicService,
       image: imagesService,
       video: videoService,
       videoUnderstanding: new VideoUnderstandingService(audioService),
@@ -1185,12 +1292,28 @@ export class OrchestrationEngine {
       qualityJudgingUnavailableReason = builtMedia.qualityJudgingUnavailableReason;
       imageEditJudge = builtMedia.imageEditJudge;
       documentCritics = builtDocument.critics;
+    } else {
+      // Flag off: no critic runs, so record why (see the constant's doc).
+      // This wiring is memoized per process, so the warn is logged once.
+      qualityJudgingUnavailableReason = QUALITY_JUDGING_DISABLED_REASON;
+      this.log.warn(
+        'MediaPlanner: judgeEnabled is false, generated media candidates are not quality judged'
+      );
     }
 
     this.mediaPlannerStrategy = new MediaPlannerStrategy({
       mediaConsensusExecutor: new MediaConsensusStrategy({
         videoService,
         imagesService,
+        audioService,
+        musicService,
+        fileInvoker: createMediaFileInvoker((chatRequest, userContext) =>
+          this.execute(
+            chatRequest,
+            userContext.organizationId ?? '',
+            userContext.userId ?? ''
+          ).then((result) => result.finalResponse)
+        ),
         critics,
         qualityJudgingUnavailableReason,
       }),
@@ -1198,6 +1321,9 @@ export class OrchestrationEngine {
       documentReviewExecutor: new DocumentReviewStrategy({ critics: documentCritics }),
       capabilityDispatcher: (plan, body, context) =>
         executeCapabilityByPlan(plan, body, {}, undefined, context.requestId || '', context, services),
+      allowedGenerationCapabilities: config.mediaPlanner.universalGeneration
+        ? PLANNER_UNIVERSAL_GENERATION_CAPABILITIES
+        : undefined,
     });
     return this.mediaPlannerStrategy;
   }
@@ -1226,6 +1352,13 @@ export class OrchestrationEngine {
     context: OrchestrationContext,
     requestId: string
   ): Promise<OrchestrationResult | undefined> {
+    // A planner turn calls the engine via invoker.chat(), which would re-enter
+    // this function and launch another planner — unbounded recursion that OOMs
+    // the heap (2026-11-12 incident, exit 139). Break the cycle: if this call
+    // is already inside a MediaPlannerStrategy.execute, skip the safety net.
+    if (isInsideMediaPlannerRun()) {
+      return undefined;
+    }
     const planTouchesMediaGeneration = (context.requiredCapabilities ?? []).some((cap) =>
       MEDIA_GENERATION_CAPABILITIES.has(cap)
     );
@@ -1247,7 +1380,57 @@ export class OrchestrationEngine {
         'Routing request into MediaPlannerStrategy safety net'
       );
       const strategy = await this.getMediaPlannerStrategy();
-      return await strategy.execute(request, context);
+      // The safety net runs before execute() injects its own execution system
+      // prompt, so the identity policy, guardrails and language directive have
+      // to be prepended here, as the other MediaPlanner entry points
+      // (executeSoldMediaPlannerTarget, runMediaPlannerRequest) already do.
+      const preparedRequest = withExecutionSystemPrompt(request, {
+        ...context,
+        isCollectiveStrategy: true,
+      });
+      stampRequestTenant(preparedRequest, context);
+      return await strategy.execute(preparedRequest, context);
+    }
+
+    // F2 (2026-10-19): an ambiguous heuristic result + llmRouting enabled
+    // gets ONE cheap LLM classification call to decide the flow.
+    // Fail-closed: a null classification (timeout, no model, bad output)
+    // falls through to the exact pre-F2 behavior below. `direct`/
+    // `collective` classifications also fall through — the decision stays
+    // on `context.mediaRouting` for the pipeline and analytics.
+    if (gate.decision === 'ambiguous') {
+      const llmRouting = await resolveEffectiveMediaPlannerLlmRouting(context.organizationId);
+      if (llmRouting && this.triageService) {
+        const classification = await this.triageService.classifyMediaRouting(request, context, {
+          detectedCapabilities: gate.detectedCapabilities,
+          reason: gate.reason,
+        });
+        if (classification) {
+          context.mediaRouting = classification;
+          if (
+            classification.recommendedFlow === 'planner' ||
+            classification.recommendedFlow === 'media-consensus'
+          ) {
+            this.log.info(
+              {
+                requestId,
+                flow: classification.recommendedFlow,
+                capabilities: classification.capabilities,
+                confidence: classification.confidence,
+              },
+              'Ambiguous media request classified into MediaPlannerStrategy'
+            );
+            const strategy = await this.getMediaPlannerStrategy();
+            const preparedRequest = withExecutionSystemPrompt(request, {
+              ...context,
+              isCollectiveStrategy: true,
+            });
+            stampRequestTenant(preparedRequest, context);
+            return await strategy.execute(preparedRequest, context);
+          }
+          return undefined;
+        }
+      }
     }
 
     const gateDetectedMediaGeneration = gate.detectedCapabilities.some((cap) =>
@@ -1313,6 +1496,7 @@ export class OrchestrationEngine {
       ...context,
       isCollectiveStrategy: true,
     });
+    stampRequestTenant(preparedRequest, context);
     return strategy.execute(preparedRequest, context);
   }
 
@@ -1354,12 +1538,282 @@ export class OrchestrationEngine {
       ...context,
       isCollectiveStrategy: true,
     });
+    stampRequestTenant(preparedRequest, context);
     return {
       routed: true,
       reason: gate.reason,
       detectedCapabilities: gate.detectedCapabilities,
       result: await strategy.execute(preparedRequest, context),
     };
+  }
+
+  /**
+   * Programmatic sub-orchestration entry point for the `strategy_invoke`
+   * tool (A05b §4(iii) / I4) — the deliberate composition path that lets a
+   * strategy/agent run ANOTHER strategy (including explicit-only ones) as a
+   * nested execution. Distinct from getSiblingStrategy: no automatic path
+   * reaches this method; the tool is quorum-gated and feature-gated
+   * (STRATEGY_TOOL_ENABLED, default on — opt-out via `=false`) at the
+   * registration choke point.
+   *
+   * Guards (fail-closed, checked against the AsyncLocalStorage-carried
+   * nested-execution state — see nested-execution-context.ts):
+   *   - depth: refuses when the STRATEGY_TOOL_MAX_DEPTH cap is reached;
+   *   - deadline: INHERITED from the parent request — never renewed; the
+   *     sub-execution is raced against the remaining wall-clock budget;
+   *   - invocations: per-run cap STRATEGY_TOOL_MAX_INVOCATIONS (default 8)
+   *     counted from the delegation ledger (B12 — DeerFlow
+   *     subagent_limit_middleware pattern; failures debit too);
+   *   - budget: pre-flight estimate must fit the inherited remaining budget
+   *     MINUS actual spend by prior delegations in this run (when the chain
+   *     carries one).
+   * Reuses the parent request's model pool (state.parentContext.models) so
+   * the sub-strategy cannot widen the pool. Returns `ok: false` + a plain
+   * reason instead of throwing — the tool layer shapes the error ToolResult.
+   */
+  async runStrategyTool(params: {
+    strategyName: string;
+    prompt: string;
+    organizationId: string;
+    userId?: string;
+    qualityTarget?: number;
+    observerFeed?: ObserverFeed;
+  }): Promise<{ ok: true; result: OrchestrationResult } | { ok: false; error: string; code: string }> {
+    const parentState = getNestedExecutionState();
+    if (!parentState) {
+      return {
+        ok: false,
+        code: 'no_active_execution',
+        error: 'strategy_invoke: no active orchestration context to inherit budget/deadline from',
+      };
+    }
+    if (parentState.depth >= strategyToolMaxDepth()) {
+      return {
+        ok: false,
+        code: 'max_depth_reached',
+        error: `strategy_invoke: max nesting depth ${strategyToolMaxDepth()} reached (STRATEGY_TOOL_MAX_DEPTH)`,
+      };
+    }
+    const deadlineLeftMs = remainingDeadlineMs(parentState);
+    if (deadlineLeftMs <= 0) {
+      return {
+        ok: false,
+        code: 'deadline_exhausted',
+        error: 'strategy_invoke: inherited request deadline exhausted',
+      };
+    }
+    // B12 (DeerFlow subagent_limit pattern): per-RUN invocation cap counted
+    // from the delegation ledger — repeated tool-loop rounds cannot keep
+    // launching legal-sized delegations indefinitely. Refusal carries the
+    // ledger summary so the model sees WHY and can wrap up (stop-reason
+    // equivalent of DeerFlow's `subagent_limit_capped`).
+    const delegationLedger = parentState.delegationLedger;
+    const invocationCap = strategyToolMaxInvocationsPerRun();
+    const invocationNumber = delegationLedger.count(parentState.requestId) + 1;
+    if (invocationNumber > invocationCap) {
+      return {
+        ok: false,
+        code: 'max_invocations_reached',
+        error: `strategy_invoke: invocation cap ${invocationCap} reached for this run (STRATEGY_TOOL_MAX_INVOCATIONS); ${delegationLedger.summary(parentState.requestId)}`,
+      };
+    }
+
+    const strategy = this.strategies.get(params.strategyName as ExecutionStrategyName);
+    if (!strategy) {
+      return {
+        ok: false,
+        code: 'invalid_strategy',
+        error: `strategy_invoke: strategy "${params.strategyName}" is not registered`,
+      };
+    }
+    const parentContext = parentState.parentContext;
+    if (!parentContext) {
+      return {
+        ok: false,
+        code: 'no_parent_context',
+        error: 'strategy_invoke: parent execution context unavailable (pool cannot be reused)',
+      };
+    }
+    // D-01: delegation never runs a collective family the organization has
+    // behind a disabled runtime gate (this path skips selectStrategyCore).
+    if (!this.familyGateAllows(parentContext, params.strategyName)) {
+      return {
+        ok: false,
+        code: 'strategy_gate_disabled',
+        error: `strategy_invoke: the '${params.strategyName}' collective strategy is not enabled for this organization`,
+      };
+    }
+
+    const metadata = strategy.getMetadata();
+    if (parentContext.models.length < metadata.minModels) {
+      return {
+        ok: false,
+        code: 'strategy_requirements_not_met',
+        error: `strategy_invoke: "${params.strategyName}" requires ${metadata.minModels} models; parent pool has ${parentContext.models.length}`,
+      };
+    }
+
+    // Budget pre-flight against the INHERITED remaining budget MINUS the
+    // actual spend of prior delegations in this run (B12 breadth fix: the
+    // ceiling is no longer static across sequential invocations).
+    const effectiveBudgetUsd = effectiveRemainingBudgetUsd(
+      parentState.budgetRemainingUsd,
+      delegationLedger,
+      parentState.requestId
+    );
+    if (effectiveBudgetUsd !== undefined) {
+      const estimationSet = metadata.isCascading
+        ? parentContext.models
+        : parentContext.models.slice(0, metadata.maxModels);
+      const estimatedCostUsd = strategy.calculateEstimatedCost(
+        estimationSet,
+        params.prompt.length,
+        1000
+      );
+      if (estimatedCostUsd > effectiveBudgetUsd) {
+        return {
+          ok: false,
+          code: 'strategy_budget_exceeded',
+          error: `strategy_invoke: estimated cost (${estimatedCostUsd.toFixed(6)}) exceeds remaining budget (${effectiveBudgetUsd.toFixed(6)}; inherited ${parentState.budgetRemainingUsd?.toFixed(6) ?? 'n/a'} minus $${delegationLedger.spendUsd(parentState.requestId).toFixed(6)} already spent by prior delegations)`,
+        };
+      }
+    }
+
+    this.injectProviderRegistry(strategy, parentState.parentContext);
+
+    // A4-07: nested delegations skip contextual admission by design (the
+    // invoking agent composed them; quorum + depth/cap/budget guards bound
+    // the path) — counted so explicit-only strategies reachable here are
+    // observable in prod.
+    recordAdmissionBypass({ strategy: metadata.name, path: 'strategy_invoke' });
+
+    const subRequestId = `${parentState.requestId}-stool-${nanoid()}`;
+    const subRequest: ChatRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: params.prompt }],
+      [REQUEST_TENANT]: tenantOf(parentContext),
+      ...(params.qualityTarget !== undefined
+        ? { quality_target: params.qualityTarget }
+        : {}),
+    };
+    const subContext: OrchestrationContext = {
+      ...parentContext,
+      requestId: subRequestId,
+      // Sub-orchestration must not re-run the parent's triage/plan — the
+      // strategy was chosen explicitly by the invoking agent.
+      triage: undefined,
+      executionPlan: undefined,
+      mediaRouting: undefined,
+      budget: effectiveBudgetUsd ?? parentContext.budget,
+      qualityTarget: params.qualityTarget ?? parentContext.qualityTarget,
+    };
+    if (params.observerFeed) {
+      (subContext as { observerFeed?: ObserverFeed }).observerFeed = params.observerFeed;
+    }
+
+    const startedAt = Date.now();
+    const execution = runWithNestedExecution(parentState, () =>
+      withOverallDeadline(
+        strategy.execute(subRequest, subContext),
+        deadlineLeftMs,
+        (): OrchestrationResult => {
+          const degradedResponse: ChatResponse = {
+            id: `stool-deadline-${subRequestId}`,
+            object: 'chat.completion',
+            created: Math.floor(Date.now() / 1000),
+            model: 'auto',
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: `[DEGRADED] strategy_invoke sub-execution cut off by the inherited request deadline.`,
+                },
+                finish_reason: 'stop',
+                logprobs: null,
+              },
+            ],
+            usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+          };
+          return {
+            strategyUsed: metadata.name as ExecutionStrategyName,
+            modelsUsed: [],
+            finalResponse: degradedResponse,
+            totalCost: 0,
+            totalDuration: Date.now() - startedAt,
+            qualityScore: 0,
+            metadata: {
+              degraded: true,
+              degraded_reason: 'nested_deadline_exhausted',
+              nested_execution: { depth: parentState.depth + 1, parentRequestId: parentState.requestId },
+            },
+          };
+        }
+      )
+    );
+
+    let result: OrchestrationResult;
+    try {
+      result = await execution;
+    } catch (err) {
+      // B12: failures debit the ledger too — a loop of failing delegations
+      // must still hit the invocation cap (DeerFlow counts attempts, and a
+      // failed delegation has consumed wall-clock/budget headroom).
+      delegationLedger.record({
+        id: subRequestId,
+        runId: parentState.requestId,
+        strategyName: metadata.name,
+        depth: parentState.depth + 1,
+        status: 'failed',
+        resultContent: err instanceof Error ? err.message : String(err),
+        costUsd: 0,
+      });
+      recordStrategyInvokeExecution({ strategy: metadata.name, status: 'failed' });
+      throw err;
+    }
+    const degraded = result.metadata?.degraded === true;
+    const entryStatus: DelegationStatus = degraded
+      ? result.metadata?.['degraded_reason'] === 'nested_deadline_exhausted'
+        ? 'deadline_exhausted'
+        : 'degraded'
+      : 'completed';
+    delegationLedger.record({
+      id: subRequestId,
+      runId: parentState.requestId,
+      strategyName: metadata.name,
+      depth: parentState.depth + 1,
+      status: entryStatus,
+      resultContent: safeResponseContent(result.finalResponse),
+      costUsd: result.totalCost,
+      durationMs: result.totalDuration,
+    });
+    recordStrategyInvokeExecution({ strategy: metadata.name, status: entryStatus });
+    // Surface the composition provenance on the result handed to the tool.
+    result.metadata = {
+      ...result.metadata,
+      nested_execution: {
+        depth: parentState.depth + 1,
+        parentRequestId: parentState.requestId,
+        invokedStrategy: metadata.name,
+      },
+      delegation_ledger: {
+        runId: parentState.requestId,
+        invocation: invocationNumber,
+        cap: invocationCap,
+        spentUsd: delegationLedger.spendUsd(parentState.requestId),
+      },
+    };
+    this.log.info(
+      {
+        requestId: parentState.requestId,
+        subRequestId,
+        strategy: metadata.name,
+        depth: parentState.depth + 1,
+        costUsd: result.totalCost,
+      },
+      'strategy_invoke nested execution completed'
+    );
+    return { ok: true, result };
   }
 
   /**
@@ -1646,6 +2100,14 @@ export class OrchestrationEngine {
     organizationId: string,
     userId?: string
   ): Promise<OrchestrationResult> {
+    // S0-09: the semantic-cache key is computed ONCE, from the request exactly
+    // as received and before any of the mutations below, and reused for both
+    // lookup and store. Null when the request is not cacheable at all.
+    const semanticCacheKey =
+      isCacheEnabled() && !request.stream && !request.no_cache && isSemanticCacheEligible(request)
+        ? computeSemanticCacheKey({ request, organizationId, userId })
+        : null;
+
     // Resolve ailin_alias to configuration overrides BEFORE strategy resolution
     // Aliases define behavior profiles (e.g., 'ailin-ultra' → 9 models, collaborative, quality_target=0.98)
     const aliasProfile = resolveAilinAlias(request.ailin_alias);
@@ -1657,6 +2119,21 @@ export class OrchestrationEngine {
     const resolvedExecutionStrategy = resolveExecutionStrategy(strategyInput);
     if (resolvedExecutionStrategy && request.strategy !== resolvedExecutionStrategy) {
       request.strategy = resolvedExecutionStrategy;
+    }
+
+    // Per-family runtime gate BACKSTOP (defense in depth): the chat,
+    // /v1/responses and /v1/capabilities routes already enforce this pre-hold
+    // as a structured 403 — this repeat makes ANY current or future path into
+    // the engine fail closed, not just the wired routes. Zero-cost no-op for
+    // strategies outside the gated collective families (env + 60s org-canary
+    // cache make the check sub-millisecond in the common OFF-for-ungated case).
+    const engineGate = await evaluateCollectiveStrategyGate(
+      organizationId,
+      { strategy: strategyInput ?? request.strategy },
+      (s) => resolveExecutionStrategy(s)
+    );
+    if (engineGate.applied && !engineGate.allowed) {
+      throw new CollectiveStrategyGateDeniedError(engineGate.family, engineGate.body);
     }
 
     // Sold `media-planner:<tier>` target (2026-10-02): branch BEFORE strategy
@@ -1684,7 +2161,106 @@ export class OrchestrationEngine {
     // comment. Computed once so sequential steps share ONE remaining-time
     // budget instead of each getting its own full allowance (which would let
     // their sum blow far past the intended cap).
-    const overallDeadlineAt = startTime + executeOverallDeadlineMs();
+    // Nested execution (I4/G9): when this execute() runs INSIDE an already-
+    // active orchestration (document-review, strategy_invoke), the inherited
+    // deadline/budget are min()-ed in — the 180s ceiling is never renewed by
+    // nesting.
+    const inheritedDeadlineAt = getNestedExecutionState()?.deadlineAt;
+    const overallDeadlineAt = inheritedDeadlineAt
+      ? Math.min(startTime + executeOverallDeadlineMs(), inheritedDeadlineAt)
+      : startTime + executeOverallDeadlineMs();
+    const nestedExecutionState = enterOrInheritExecution({
+      requestId,
+      deadlineAt: overallDeadlineAt,
+      restrictions: restrictionsFromRequest(request),
+    });
+
+    // GAP-053: universal depth/deadline guard for ALL recursive paths
+    // (strategy_invoke, invoker.chat, fileInvoker, document-review).
+    const maxDepth = executeMaxDepth();
+    if (nestedExecutionState.depth > maxDepth) {
+      this.log.warn(
+        { requestId, depth: nestedExecutionState.depth, maxDepth },
+        'execute() blocked: recursion depth exceeded (EXECUTE_MAX_DEPTH)'
+      );
+      executionDepthGuardBlockTotal.inc({ reason: 'depth_exceeded' });
+      return {
+        strategyUsed: 'single' as ExecutionStrategyName,
+        modelsUsed: [],
+        finalResponse: {
+          id: `chatcmpl-${requestId}`,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: 'depth-guard',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: `[DEGRADED] Maximum execution depth (${maxDepth}) exceeded — cannot recurse further.`,
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        },
+        totalCost: 0,
+        totalDuration: Date.now() - startTime,
+        metadata: { depth_guard_blocked: true },
+      };
+    }
+    if (remainingDeadlineMs(nestedExecutionState) <= 0) {
+      this.log.warn(
+        { requestId, depth: nestedExecutionState.depth },
+        'execute() blocked: inherited deadline exhausted before entry'
+      );
+      executionDepthGuardBlockTotal.inc({ reason: 'deadline_exhausted' });
+      return {
+        strategyUsed: 'single' as ExecutionStrategyName,
+        modelsUsed: [],
+        finalResponse: {
+          id: `chatcmpl-${requestId}`,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: 'deadline-guard',
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: 'assistant',
+                content: '[DEGRADED] Inherited request deadline exhausted — cannot proceed.',
+              },
+              finish_reason: 'stop',
+            },
+          ],
+          usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+        },
+        totalCost: 0,
+        totalDuration: Date.now() - startTime,
+        metadata: { deadline_guard_blocked: true },
+      };
+    }
+
+    // Double-spend backstop — non-streaming twin of executeStream()'s
+    // requestController. withOverallDeadline() below leaves the losing
+    // strategy promise running in the background; without a real signal on
+    // this path (boundModelExecution's docstring: "Always undefined on the
+    // non-streaming execute() path"), a timed-out hierarchical/compositor
+    // fan-out kept dispatching model calls — provider spend with no client
+    // left to receive the result. Aborting this controller at the deadline
+    // engages every existing consumer: boundModelExecution abandons
+    // not-yet-started attempts and aborts in-flight calls via the
+    // parent-signal race, base-strategy.ts's context.signal gates fire, and
+    // the strategies' per-round abort checks skip remaining work.
+    const executeDeadlineController = new AbortController();
+    const executeDeadlineMs = Math.max(0, overallDeadlineAt - Date.now());
+    const executeDeadlineTimer = setTimeout(() => {
+      this.log.warn(
+        { requestId, executeDeadlineMs },
+        'Non-streaming request exceeded overall deadline — aborting orchestration spend'
+      );
+      executeDeadlineController.abort();
+    }, executeDeadlineMs);
     const tracer = trace.getTracer('ci-orchestration');
 
     // Wrap entire orchestration in a span for distributed tracing
@@ -1711,7 +2287,7 @@ export class OrchestrationEngine {
         );
 
         // Start reasoning transparency trace
-        this.reasoningTransparency.startTrace(requestId, request);
+        this.reasoningTransparency.startTrace(requestId, request, organizationId);
 
         // Direct identity questions are policy-governed, not generative. Serving
         // a deterministic answer avoids model cost and guarantees that no
@@ -1758,7 +2334,15 @@ export class OrchestrationEngine {
           'quality_multipass',
           'debate',
         ]);
+        // Memory is per (organization, end user), from the scope the route
+        // stamped (memory-scope-policy.ts). A request that may be enriched
+        // with memory is never served from or written to the semantic cache
+        // (the key cannot see the injected memory).
+        const memorySubjectId = resolveRequestMemorySubject(request, organizationId);
+        const memoryAllowed = memorySubjectId !== null;
         const allowSemanticCache =
+          semanticCacheKey !== null &&
+          !memoryAllowed &&
           CACHEABLE_STRATEGIES.has(requestedCanonicalStrategy) &&
           !request.no_cache &&
           !isAilinIdentityQuestion(extractLastUserTurnText(request.messages));
@@ -1785,9 +2369,9 @@ export class OrchestrationEngine {
           ReturnType<ReturnType<typeof getMemoryContextService>['buildContext']>
         >;
         const memoryContextPromise: Promise<MemoryContextResult | null> =
-          process.env.MEMORY_CONTEXT_ENABLED !== 'false' && !skipMemoryForTrivial
+          memoryAllowed && !skipMemoryForTrivial
             ? getMemoryContextService()
-                .buildContext(request, organizationId, userId, {
+                .buildContext(request, organizationId, memorySubjectId ?? undefined, {
                   maxMemories: 5,
                   minSimilarity: 0.7,
                 })
@@ -1801,12 +2385,14 @@ export class OrchestrationEngine {
             : Promise.resolve(null);
 
         // Check semantic cache for similar requests (if enabled)
-        if (allowSemanticCache && isCacheEnabled() && !request.stream) {
+        if (allowSemanticCache && semanticCacheKey && isCacheEnabled() && !request.stream) {
           try {
             const semanticCache = getSemanticCache();
             const cacheResult = await semanticCache.lookup({
               request,
               organizationId,
+              userId,
+              key: semanticCacheKey,
             });
 
             if (cacheResult) {
@@ -1938,7 +2524,15 @@ export class OrchestrationEngine {
         }
 
         let context = await this.buildContext(enrichedRequest, organizationId, userId, requestId);
+        // Double-spend backstop: expose the deadline signal to strategies and
+        // boundModelExecution (streaming sets the same field at its
+        // requestController creation).
+        context.signal = executeDeadlineController.signal;
         let triageDecision = context.triage;
+        // I4/G9: expose the request-scoped context (pool, budget, quality
+        // target) to nested sub-orchestration launched from this execution
+        // (strategy_invoke / nested engine.execute).
+        bindParentContext(nestedExecutionState, context);
 
         // LAT-3: tell strategies the engine already ran the memory search for
         // this request — strategy-level enrichWithMemories() must not repeat
@@ -1947,6 +2541,8 @@ export class OrchestrationEngine {
         // additionally means the request was actually mutated with a memory
         // block, so strategies reusing `enrichedRequest` get the merged content.
         context.memorySearched = memoryContext?.searched === true;
+        context.memoryAllowed = memoryAllowed;
+        context.memorySubjectId = memorySubjectId ?? undefined;
         if (enrichedRequest !== request) {
           context.memoryEnriched = true;
         }
@@ -1982,6 +2578,10 @@ export class OrchestrationEngine {
                   {
                     requestId,
                     triageConfidence: triageDecision.confidence,
+                    // LY-TR-01: the gate must show WHICH quantity it gated on —
+                    // threshold semantics differ per confidence kind.
+                    confidenceKind: triageDecision.confidenceScore?.kind ?? 'untyped',
+                    confidenceCalibration: triageDecision.confidenceScore?.calibrationStatus ?? 'unknown',
                     threshold: MIN_TRIAGE_CONFIDENCE,
                     intent: triageDecision.intent,
                   },
@@ -2161,6 +2761,20 @@ export class OrchestrationEngine {
           return mediaPlannerSafetyNetResult;
         }
 
+        // F3 (2026-10-19): resolve the media_plan tool-offer eligibility ONCE
+        // per request, and LAZILY — the org-settings lookup only happens for
+        // media-shaped requests, so plain text requests never pay for it.
+        // The result is a SERVER-CONSTRUCTED context field (never client
+        // input), which is what lets strategies trust it as half of the
+        // single-voter authorization predicate (the other half being the
+        // request marker `applyRecommendedTools` stamps).
+        context.__mediaPlannerToolAccess = false;
+        if ((context.requiredCapabilities ?? []).some((cap) => ROUTER_RELEVANT_CAPABILITIES.has(cap))) {
+          context.__mediaPlannerToolAccess = await resolveEffectiveMediaPlannerToolAccess(
+            context.organizationId
+          );
+        }
+
         try {
           // ── Multi-stage execution: if triage produced a multi-stage plan, execute stages sequentially ──
           const plan = context.executionPlan;
@@ -2176,7 +2790,7 @@ export class OrchestrationEngine {
               (plan.stages.length === 1 &&
                 detectMediaGenerationModality(plan.stages[0].requiredCapabilities) !== null));
 
-          // LOTE AT PR4 (2026-09-07): a COMPOSITE multi-artifact plan (2+
+          // 2026-09-07: a COMPOSITE multi-artifact plan (2+
           // distinct media modalities from ONE request — see
           // `TriageExecutionPlan.compositeMediaModalities`'s doc comment)
           // must be checked BEFORE the general `hasMultiStagePlan` branch —
@@ -2188,9 +2802,8 @@ export class OrchestrationEngine {
           const isCompositeMediaPlan = plan ? this.isCompositeMediaPlan(plan) : false;
 
           let result: OrchestrationResult;
-          // C4 fix: selectionSource is request-scoped (local variable), NOT an instance field.
-          // This prevents race conditions where concurrent requests overwrite each other's
-          // selection source, corrupting audit data and learning system attribution.
+          // C4 fix: selectionSource is request-scoped, NOT an instance field, so concurrent
+          // requests cannot overwrite each other's selection source.
           let selectionSource = 'unknown';
 
           if (isCompositeMediaPlan && plan) {
@@ -2263,9 +2876,10 @@ export class OrchestrationEngine {
               modelsSelected: [],
               decisionSource: selectionSource,
               decisionConfidence: triageDecision?.confidence ?? undefined,
+              propensity: selection.propensity,
             });
 
-            this.injectProviderRegistry(strategy);
+            this.injectProviderRegistry(strategy, context);
 
             const strategyName = strategy.getMetadata().name;
             const requestedMaxTokens =
@@ -2350,10 +2964,29 @@ export class OrchestrationEngine {
                 const altStrategy = this.strategies.get(
                   fallbackElite.elite.strategy as ExecutionStrategyName
                 );
-                if (altStrategy && altStrategy.isSuitable(request, context)) {
-                  this.injectProviderRegistry(altStrategy);
+                // SAC-01/I4 (G1): OI-10 escalation is an AUTOMATIC path — the
+                // archive elite must clear the auto policy table (explicit-
+                // level elites are skipped; gated/strong_gate pass the budget /
+                // heavy-signal pre-flight) before it may execute on auto traffic.
+                if (
+                  altStrategy &&
+                  evaluateAdmission(
+                    altStrategy.getMetadata().name,
+                    this.autoPolicyGateFor(request, context, altStrategy)
+                  ).allowed &&
+                  altStrategy.isSuitable(request, context)
+                ) {
+                  this.injectProviderRegistry(altStrategy, context);
                   escalationStrategy = altStrategy;
                   escalationReason = `archive-${fallbackElite.dimension}-elite (fitness: ${fallbackElite.elite.fitness.toFixed(3)})`;
+                } else if (altStrategy) {
+                  this.log.debug(
+                    {
+                      requestId: context.requestId,
+                      eliteStrategy: fallbackElite.elite.strategy,
+                    },
+                    'OI-10 escalation skipped: strategy blocked by auto policy'
+                  );
                 }
               }
             }
@@ -2414,6 +3047,9 @@ export class OrchestrationEngine {
               request = {
                 ...request,
                 messages: [{ role: 'system', content: executionSystemPrompt }, ...request.messages],
+                // Carrier for strategy sub-requests (2026-11): see
+                // execution-system-prompt-inheritance.ts.
+                ailin_execution_system_prompt: executionSystemPrompt,
               };
               enrichedRequest =
                 enrichedRequest === requestBeforePersonaPrompt
@@ -2424,6 +3060,7 @@ export class OrchestrationEngine {
                         { role: 'system', content: executionSystemPrompt },
                         ...enrichedRequest.messages,
                       ],
+                      ailin_execution_system_prompt: executionSystemPrompt,
                     };
             }
 
@@ -2432,10 +3069,10 @@ export class OrchestrationEngine {
             // will be peer-reviewed. Empirical evidence shows this improves
             // performance on well-practiced tasks.
             //
-            // Lote 2 refactor: the decision + injection logic is now centralized in
+            // The decision + injection logic is now centralized in
             // `peer-review-prompt.ts` so a future A/B benchmark can toggle the
             // behavior via `AILIN_PEER_REVIEW_MODE` without touching the engine.
-            // Default runtime behavior is IDENTICAL to Lote 1 — the helper resolves
+            // Default runtime behavior is IDENTICAL to the pre-refactor logic — the helper resolves
             // `mode='on'` unless the legacy `DISABLE_FACILITATION_PROMPT=true` is
             // set or the new env opts out explicitly.
             if (
@@ -2541,7 +3178,7 @@ export class OrchestrationEngine {
                 // and tries a DIFFERENT model with no awareness of the
                 // caller's pin — exactly the silent substitution this error
                 // exists to prevent. Re-throw immediately instead.
-                if (execErr instanceof ContextWindowExceededError) {
+                if (shouldRethrowPinnedModelError(execErr)) {
                   throw execErr;
                 }
                 this.log.error(
@@ -2672,7 +3309,7 @@ export class OrchestrationEngine {
                 // must reach the caller as a clean failure, never get
                 // "recovered" into a silently-different model via
                 // recoverEmptyFinalResponse() below.
-                if (execErr instanceof ContextWindowExceededError) {
+                if (shouldRethrowPinnedModelError(execErr)) {
                   throw execErr;
                 }
                 this.log.error(
@@ -2688,7 +3325,7 @@ export class OrchestrationEngine {
 
               // Memory recording: store high-quality results for future retrieval
               strategy.recordExecution(context, result).catch(() => {}); // fire-and-forget
-              // Session affinity write (LOTE AW): record whichever model
+              // Session affinity write: record whichever model
               // ACTUALLY served this turn — see recordSessionAffinityOutcome's
               // doc comment for why this is deliberately a SIBLING call, not
               // folded into recordExecution (which early-returns on a short
@@ -2730,7 +3367,7 @@ export class OrchestrationEngine {
           // ── Shared post-execution pipeline (quality, learning, cache) ──
           // Attach decision source to metadata for downstream auditability
           // C4 fix: uses request-scoped selectionSource, not shared instance field
-          result.metadata = { ...result.metadata, decision_source: selectionSource };
+          result.metadata = { ...result.metadata, decision_source: selectionSource, decision_id: requestId };
           result.finalResponse = this.ensureResponseUsage(result.finalResponse);
           result = await withOverallDeadline(
             this.recoverEmptyFinalResponse(result, request, context, requestId),
@@ -2788,13 +3425,9 @@ export class OrchestrationEngine {
           // `calculatePolicyAwareScore` (the only producer); using `Awaited<...>`
           // avoids hand-duplicating the inline type and keeps the two in lockstep.
           const scoringPolicy = context.scoringPolicy ?? 'learning';
-          // `typeof this.x` is invalid in a type-position alias (TS2304: `this`
-          // isn't bound at the type level inside a method body). Reach the
-          // method through the class index signature instead so the alias stays
-          // in lockstep with `calculatePolicyAwareScore`'s actual return type.
-          type PolicyAwareScore = Awaited<
-            ReturnType<OrchestrationEngine['qualityScorer']['calculatePolicyAwareScore']>
-          >;
+          // PolicyAwareScore: module-level alias (D-1) — shared with
+          // finalizeLearningTail()'s signature. Built from the getter's return
+          // type because the class-index form is only legal inside the class.
           let policyAwareScore: PolicyAwareScore | null = null;
 
           // ── LAT-1 (2026-06-11): defer the LLM judge + learning tail off the
@@ -2905,11 +3538,16 @@ export class OrchestrationEngine {
                 // C3 A.3: Record scoring pair for reward hacking detection
                 if (pas.heuristicScore != null && pas.judgeScore != null) {
                   try {
-                    const { getRewardHackingDetector } =
+                    const { getRewardHackingDetector, rewardHackingKey } =
                       await import('@/core/validation/c3/reward-hacking-detector.js');
                     const content = result.finalResponse?.choices?.[0]?.message?.content;
                     const contentStr = typeof content === 'string' ? content : '';
-                    getRewardHackingDetector().record({
+                    // One detector per strategy and task type: a traffic mix
+                    // shift in one bucket must not degrade learning in the rest.
+                    const rhDetector = getRewardHackingDetector(
+                      rewardHackingKey(result.strategyUsed, context.taskType)
+                    );
+                    rhDetector.record({
                       heuristicScore: pas.heuristicScore,
                       judgeScore: pas.judgeScore,
                       tokenCount: result.modelsUsed.reduce(
@@ -2920,6 +3558,30 @@ export class OrchestrationEngine {
                       codeBlocksCount: Math.floor((contentStr.match(/```/g) || []).length / 2),
                       contentLength: contentStr.length,
                     });
+
+                    // REWARD_HACKING_MITIGATION: off | shadow (default) | enforce.
+                    // Only enforce changes pas.confidence, which the learning gate
+                    // (policyAwareScore.confidence >= 0.3) reads afterwards.
+                    const mitigation = rhDetector.maybeDegradeConfidence(pas.confidence);
+                    if (mitigation.action) {
+                      this.log[mitigation.mitigated ? 'warn' : 'info'](
+                        {
+                          strategy: result.strategyUsed,
+                          taskType: context.taskType,
+                          action: mitigation.action,
+                          originalConfidence: pas.confidence,
+                          resultingConfidence: mitigation.confidence,
+                        },
+                        mitigation.mitigated
+                          ? 'Reward hacking alarm active, degrading round confidence below the learning threshold'
+                          : 'Reward hacking alarm active (shadow), round confidence left unchanged'
+                      );
+                      recordRewardHackingMitigation({
+                        strategy: result.strategyUsed,
+                        action: mitigation.action,
+                      });
+                      if (mitigation.mitigated) pas.confidence = mitigation.confidence;
+                    }
                   } catch {
                     /* non-blocking */
                   }
@@ -3053,7 +3715,19 @@ export class OrchestrationEngine {
             // 0.53-0.57 by design (no elaboration) but are highly cacheable (always identical)
             const totalTokens = result.finalResponse.usage?.total_tokens ?? 0;
             const cacheStoreThreshold = totalTokens > 0 && totalTokens < 150 ? 0.5 : 0.65;
+            // S0-09: same eligibility as the lookup, with the key computed
+            // before any mutation, and never when the answer was shaped by
+            // memory or by tools the strategy attached server-side.
+            const resultUsedTools =
+              (result.toolArtifacts?.length ?? 0) > 0 ||
+              result.finalResponse.choices?.some((c) => c.finish_reason === 'tool_calls') ===
+                true ||
+              result.modelsUsed.some((m) => (m.request?.tools?.length ?? 0) > 0);
             if (
+              allowSemanticCache &&
+              semanticCacheKey &&
+              !context.memoryEnriched &&
+              !resultUsedTools &&
               isCacheEnabled() &&
               !request.stream &&
               !isAilinIdentityQuestion(extractLastUserTurnText(request.messages)) &&
@@ -3067,6 +3741,8 @@ export class OrchestrationEngine {
               void semanticCache
                 .store({
                   request,
+                  key: semanticCacheKey,
+                  userId,
                   response: result.finalResponse,
                   organizationId,
                   metadata: {
@@ -3085,25 +3761,14 @@ export class OrchestrationEngine {
                 });
             }
 
-            // Store high-quality interactions as procedural memory.
-            // LAT-1: fire-and-forget (embedding + pgvector insert) and — because
-            // this runs inside __finalize, after the judge — the ≥0.85 gate uses
-            // the judged score, never the preliminary heuristic one.
-            if (result.qualityScore !== undefined) {
-              void this.storeProceduralMemory({
-                result,
-                request,
-                context,
-                organizationId,
-                userId,
-                qualityScore: result.qualityScore,
-              });
-            }
+            // Memory is written by the route, after the response is delivered
+            // and only from the end user's own turn (core/memory/end-user-
+            // memory.ts); model output is never stored as memory.
 
             // Record CI metrics
             recordStrategyExecution({
               strategy: result.strategyUsed,
-              taskType: context.taskType || 'general',
+              taskType: normalizeSelectionTaskType(context.taskType),
               status: 'success',
               durationMs: totalDuration,
               qualityScore: result.qualityScore,
@@ -3162,291 +3827,22 @@ export class OrchestrationEngine {
                   this.log.warn({ error: getErrorMessage(err) }, 'Knowledge graph recording failed')
                 );
 
-            // Update learning systems (non-blocking, in-memory)
-            // C3 P0.4: Only feed learning systems when the score is judge-validated
-            // (the judge ran above — synchronously for benchmark/sync_judge, inside
-            // the deferred __finalize for the production 'learning' policy).
-            // Observability: heuristic-only scores are NEVER valid for learning.
-            // (Fixes an inverted legacy condition that let heuristic scores feed
-            // the bandit whenever scoringPolicy === 'observability'.)
-            const scoreValidForLearning = policyAwareScore
-              ? !policyAwareScore.judgeFailed &&
-                policyAwareScore.confidence >= 0.3 &&
-                policyAwareScore.policy !== 'observability'
-              : false;
-            // Freeze learning when the caller asked (experiment 'frozen' phase). The
-            // runner set an X-Experiment-Freeze-Learning HEADER that no server code
-            // read — so learning kept updating during the supposedly-frozen phase,
-            // silently violating the experiment's own methodology. Honor the body flag.
-            const learningFrozen = request.freeze_learning === true;
-            if (result.qualityScore !== undefined && scoreValidForLearning && learningFrozen) {
-              this.log.debug(
-                { requestId, strategy: result.strategyUsed },
-                'Learning frozen for this request (freeze_learning=true) — skipping bandit/learning updates'
-              );
-            }
-            if (result.qualityScore !== undefined && scoreValidForLearning && !learningFrozen) {
-              this.applyLearningUpdates({
-                result,
-                context,
-                request,
-                triageDecision,
-                totalDuration,
-                qualityScore: result.qualityScore,
-              });
-            } else if (result.qualityScore !== undefined && !scoreValidForLearning) {
-              // C3 P0.4: Score exists but is invalid for learning (judge failed or observability-only)
-              this.log.warn(
-                {
-                  requestId,
-                  strategy: result.strategyUsed,
-                  qualityScore: result.qualityScore,
-                  policy: scoringPolicy,
-                  judgeFailed: policyAwareScore?.judgeFailed,
-                },
-                'Skipping learning update — score not valid for learning (LLM-Judge failed or observability-only policy)'
-              );
-            }
-
-            // Record learning insight (async, non-blocking, with timeout guard)
-            const LEARNING_TIMEOUT_MS = 5_000;
-            Promise.race([
-              autoLearningSystem.learn(result, {
-                type:
-                  request.task_type ||
-                  (this.isTaskType(triageDecision?.intent) ? triageDecision?.intent : 'general'),
-                complexity: this.estimateComplexity(request),
-                contextSize: this.estimateContextSize(request.messages),
-              }),
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error('Learning timeout')), LEARNING_TIMEOUT_MS)
-              ),
-            ]).catch((err) =>
-              this.log.warn({ error: getErrorMessage(err) }, 'Learning insight failed or timed out')
-            );
-
-            // ── Closed-Loop: Record execution outcome ────────────────────────
-            // Persists the measured result linked to the decision trace (requestId).
-            // This is the foundation for regret calculation, drift detection, and
-            // learning validation — proving the system actually improves.
-            const qualityMeta = result.metadata?.quality as
-              { dimensions?: Record<string, number> } | undefined;
-            recordOutcome({
-              decisionTraceId: requestId,
-              strategy: result.strategyUsed,
-              startedAt: new Date(Date.now() - totalDuration),
-              finishedAt: new Date(),
-              latencyMs: totalDuration,
-              costUsd: result.totalCost,
-              totalTokens: result.modelsUsed.reduce(
-                (sum, m) => sum + (m.response?.usage?.total_tokens ?? 0),
-                0
-              ),
-              success: (result.qualityScore ?? 0) > 0,
-              failureReason: result.modelsUsed.find((m) => !m.success)?.error,
-              retries: (result.metadata?.feedback_iterations as Array<unknown>)?.length ?? 0,
-              fallbackUsed: false,
-              escalationUsed: !!result.metadata?.escalation,
-              qualityScore: result.qualityScore ?? null,
-              qualityDimensions: qualityMeta?.dimensions,
-              feedbackIterations:
-                (result.metadata?.feedback_summary as { totalIterations?: number })
-                  ?.totalIterations ?? 1,
-              modelsUsed: result.modelsUsed.filter((e) => e.success).map((e) => e.modelId),
-              observedMetrics: {
-                strategyUsed: result.strategyUsed,
-                taskType: context.taskType || 'general',
-                complexity: this.estimateComplexity(request),
-              },
-            }).catch((err) =>
-              this.log.warn({ error: getErrorMessage(err) }, 'Outcome measurement recording failed')
-            );
-
-            // ── Closed-Loop: Shadow evaluation (async, non-blocking) ─────────
-            // For a fraction of requests, execute an alternative strategy and compare.
-            // This produces regret data for competitive benchmarking.
-            // C3 P0.2: Skip shadow evaluation when ablated
-            if (
-              shouldRunShadowEval() &&
-              result.qualityScore !== undefined &&
-              !context.ablationFlags?.disabled?.has('shadow')
-            ) {
-              const chosenStrategy = result.strategyUsed;
-              const taskType = context.taskType || 'general';
-              const complexity = this.estimateComplexity(request);
-              const alternatives = configurationArchive.getAlternatives(taskType, complexity);
-              const shadowCandidate = alternatives.find((a) => a.elite.strategy !== chosenStrategy);
-
-              if (shadowCandidate) {
-                const shadowStrategyObj = this.strategies.get(
-                  shadowCandidate.elite.strategy as ExecutionStrategyName
-                );
-                if (shadowStrategyObj && shadowStrategyObj.isSuitable(request, context)) {
-                  // Execute shadow strategy asynchronously — never blocks the response
-                  setImmediate(async () => {
-                    try {
-                      this.injectProviderRegistry(shadowStrategyObj);
-                      const shadowStart = Date.now();
-                      const shadowResult = await shadowStrategyObj.execute(request, context);
-                      const shadowDuration = Date.now() - shadowStart;
-
-                      const primaryExec =
-                        shadowResult.modelsUsed.find((e) => e.success) ??
-                        shadowResult.modelsUsed[0];
-                      const shadowQuality = this.qualityScorer.calculateScore(
-                        shadowResult.finalResponse,
-                        context,
-                        primaryExec
-                      );
-
-                      const qualityRegret = Math.max(
-                        0,
-                        shadowQuality.overall - (result.qualityScore ?? 0)
-                      );
-                      const winnerStrategy =
-                        qualityRegret > 0.02 ? shadowCandidate.elite.strategy : chosenStrategy;
-
-                      await recordShadowEvaluation(
-                        {
-                          decisionTraceId: requestId,
-                          taskType,
-                          complexity,
-                          chosenStrategy,
-                          chosenQuality: result.qualityScore ?? 0,
-                          chosenLatencyMs: totalDuration,
-                          chosenCostUsd: result.totalCost,
-                        },
-                        {
-                          shadowStrategy: shadowCandidate.elite.strategy,
-                          shadowQuality: shadowQuality.overall,
-                          shadowLatencyMs: shadowDuration,
-                          shadowCostUsd: shadowResult.totalCost,
-                          qualityRegret,
-                          winnerStrategy,
-                        }
-                      );
-                    } catch (err) {
-                      this.log.debug(
-                        { error: getErrorMessage(err) },
-                        'Shadow evaluation failed (non-fatal)'
-                      );
-                    }
-                  });
-                }
-              }
-            }
-
-            // Record provider/model reliability signals for error-aware learning
-            for (const execution of result.modelsUsed) {
-              const provider = this.inferProviderFromModelId(execution.modelId);
-              if (execution.success) {
-                errorLearningSystem.recordSuccess(
-                  provider,
-                  execution.modelName,
-                  context.taskType,
-                  result.strategyUsed,
-                  execution.durationMs
-                );
-              } else {
-                errorLearningSystem.recordError({
-                  provider,
-                  model: execution.modelName,
-                  errorType: this.classifyErrorForLearning(execution.error),
-                  taskType: context.taskType,
-                  strategy: result.strategyUsed,
-                  recovered: true,
-                  recoveryStrategy: result.strategyUsed,
-                  latencyMs: execution.durationMs,
-                });
-              }
-            }
-
-            // Record triage learning outcome (async, non-blocking)
-            // This helps the system learn which triage strategies work best for different request patterns
-            if (triageDecision) {
-              // Get triage model info from decision metadata (added by triage service)
-              const triageDecisionWithMetadata = triageDecision as TriageDecision & {
-                _metadata?: { triageModel?: { id: string; name: string } };
-              };
-              const triageModelInfo = triageDecisionWithMetadata._metadata?.triageModel;
-
-              // Extract prompt characteristics for learning
-              const promptText = request.messages
-                .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
-                .join(' ')
-                .toLowerCase();
-              const promptCharacteristics = {
-                urgency: /urgent|asap|immediately|quick|fast|hurry|deadline/gi.test(promptText),
-                costSensitive: /budget|cheap|cost.{0,40}effective|low.{0,40}cost/gi.test(
-                  promptText
-                ),
-                qualityCritical:
-                  /quality|accurate|precise|best.{0,40}result|high.{0,40}quality/gi.test(
-                    promptText
-                  ),
-                messageCount: request.messages.length,
-                hasTools: !!(request.tools && request.tools.length > 0),
-              };
-
-              // Get triage strategy used (from request or config)
-              const triageStrategyUsed =
-                request.triageStrategy || this.config.triageStrategy || 'balanced';
-
-              try {
-                triageLearningSystem.recordOutcome({
-                  triageStrategy: triageStrategyUsed,
-                  triageModelId: triageModelInfo?.id || 'unknown',
-                  triageModelName: triageModelInfo?.name || 'unknown',
-                  taskType: this.isTaskType(triageDecision.intent)
-                    ? triageDecision.intent
-                    : 'general',
-                  complexity: triageDecision.complexity || 'medium',
-                  contextSize: this.estimateContextSize(request.messages),
-                  promptCharacteristics,
-                  intent: triageDecision.intent || 'unknown',
-                  confidence: triageDecision.confidence || 0.5,
-                  executionStrategy: result.strategyUsed,
-                  executionSuccess: result.qualityScore !== undefined && result.qualityScore > 0,
-                  executionQuality: result.qualityScore || 0,
-                  executionCost: result.totalCost,
-                  executionLatency: result.totalDuration,
-                });
-              } catch (error: unknown) {
-                this.log.error({ error }, 'Failed to record triage learning outcome');
-              }
-            }
-
-            // ── LAT-1: judge-cost billing top-up (deferred path only) ──────────────
-            // The synchronous response already billed strategy+triage. Add ONLY the
-            // judge cost here as a COST-ONLY quota delta: requests:0 (the request was
-            // already counted by the main bill) and NO applyBillingProfile pass (the
-            // flat-fee/minimum-charge are per-request and were already applied) — using
-            // trackChatUsage here would double-count the request and re-apply the
-            // flat fee. No-op when the judge resolved to a free model.
-            if (deferLearning) {
-              const deferredJudgeCost = policyAwareScore?.judgeCostUsd ?? 0;
-              if (deferredJudgeCost > 0 && organizationId) {
-                try {
-                  const { recordQuotaUsage } = await import('@/services/quota-service.js');
-                  await recordQuotaUsage(organizationId, {
-                    organizationId,
-                    userId,
-                    operation: { requests: 0, tokens: 0, cost: deferredJudgeCost },
-                  });
-                } catch (billErr) {
-                  this.log.warn(
-                    { error: getErrorMessage(billErr), requestId },
-                    'Deferred judge-cost billing top-up failed'
-                  );
-                }
-              } else if (deferredJudgeCost > 0) {
-                // Paid judge but no org to bill — surface so under-collection is visible.
-                this.log.warn(
-                  { requestId, deferredJudgeCost },
-                  'Deferred judge cost not billed (no organizationId)'
-                );
-              }
-            }
+            // ── D-1 (A10c): learning tail — extracted verbatim into
+            // finalizeLearningTail() so executeStream() can run the SAME
+            // closed loop (bandit/archive/outcome/shadow/triage/error)
+            // exactly once per run. Idempotent per runId.
+            await this.finalizeLearningTail(requestId, {
+              result,
+              context,
+              request,
+              triageDecision,
+              totalDuration,
+              scoringPolicy,
+              policyAwareScore,
+              deferLearning,
+              organizationId,
+              userId,
+            });
           }; // ── end __finalize ──
 
           if (deferLearning) {
@@ -3472,6 +3868,13 @@ export class OrchestrationEngine {
             )
           );
           const finalDecider = this.resolveFinalDecider(result);
+          // As-served provenance (A10c item 6): stamp the models that actually
+          // served each role (fallback substitutions included) BEFORE the public
+          // copy below, distinct from fallback_chain (the attempt sequence).
+          // Strategies may stamp their own richer models_served — never clobber.
+          if (result.metadata.models_served === undefined) {
+            result.metadata.models_served = this.computeModelsServed(result);
+          }
           const resolvedModel =
             finalDecider.modelName ??
             result.modelsUsed.find((execution) => execution.success)?.modelName ??
@@ -3510,6 +3913,8 @@ export class OrchestrationEngine {
             __validForLearning: _internalValidForLearning,
             __judgeDeferred: _internalJudgeDeferred,
             __triageCostFolded: _internalTriageCostFolded,
+            __serverOfferedToolNames: _internalServerOfferedToolNames,
+            __gatedCollectiveFamiliesAllowed: _internalGatedCollectiveFamiliesAllowed,
             ...publicMetadata
           } = result.metadata;
 
@@ -3541,7 +3946,7 @@ export class OrchestrationEngine {
                     triage_intent: triageDecision?.intent,
                     triage_complexity: triageDecision?.complexity,
                     triage_strategy: triageDecision?.recommendedStrategy,
-                    // LOTE AS finding #4 (2026-09-06): surface whether this
+                    // 2026-09-06: surface whether this
                     // decision came from a real triage LLM call or the
                     // heuristic fallback, plus the human-readable reason —
                     // `metadata.triage` already carried the full decision
@@ -3600,6 +4005,7 @@ export class OrchestrationEngine {
 
           throw error;
         } finally {
+          clearTimeout(executeDeadlineTimer);
           orchestrationSpan.end();
         }
       }
@@ -3615,6 +4021,472 @@ export class OrchestrationEngine {
    * because on the deferred path the shipped response keeps the preliminary
    * heuristic score while learning must use the judged one.
    */
+  /**
+   * D-1 (A10c deep-dive): the post-execution LEARNING TAIL — everything that
+   * closes the feedback loop after a run: bandit/archive/calibrator updates
+   * (via applyLearningUpdates), auto-learning insight, execution-outcome
+   * persistence, shadow evaluation, error-learning signals, triage-learning
+   * outcome and the deferred judge-cost top-up.
+   *
+   * Extracted verbatim from execute()'s __finalize closure (2026-10-22) so
+   * executeStream() can run the IDENTICAL tail: previously the streaming path
+   * (the UI default) SELECTED via the bandit/archive but never updated any of
+   * them, so the learning loop never closed for the majority of production
+   * traffic.
+   *
+   * Idempotency (D-1 risk #3): executes at most once per runId. recordOutcome
+   * alone is protected (ON CONFLICT on decision_trace_id); the bandit/archive/
+   * triage writes have no such guard, so a general claim guard runs in front of
+   * the WHOLE tail. In-memory FIFO-bounded set — the double-run risk lives
+   * within one process (generator finally + retries); cross-process dedup
+   * (Redis SETNX learned:{runId}) is the documented hardening follow-up, not
+   * needed today because a request lifecycle never spans processes.
+   */
+  private async finalizeLearningTail(
+    runId: string,
+    args: {
+      result: OrchestrationResult;
+      context: OrchestrationContext;
+      request: ChatRequest;
+      triageDecision: TriageDecision | undefined;
+      totalDuration: number;
+      scoringPolicy: string;
+      policyAwareScore: PolicyAwareScore | null;
+      deferLearning: boolean;
+      organizationId?: string;
+      userId?: string;
+    }
+  ): Promise<void> {
+    const {
+      result,
+      context,
+      request,
+      triageDecision,
+      totalDuration,
+      scoringPolicy,
+      policyAwareScore,
+      deferLearning,
+      organizationId,
+      userId,
+    } = args;
+
+    if (!this.tryClaimLearningTail(runId)) {
+      this.log.debug({ runId }, 'Learning tail already ran for this run — skipping (idempotent)');
+      return;
+    }
+
+    try {
+    // C3 P0.4 / R1-25: one gate for every writer of learned state (quality-signal.ts):
+    // measured score only (judge, verifier, human; never a heuristic), frozen or
+    // experiment-controlled runs excluded. R2-04/R2-08: the objective verifiers
+    // adjust the quality, and the bandit learns the composite reward.
+    const learningSignal = evaluateLearningSignal({
+      result,
+      request,
+      policyAwareScore,
+      organizationId,
+      taskType: context.taskType,
+    });
+    const scoreValidForLearning = learningSignal.qualityAdmitted;
+    const learningFrozen = !learningSignal.runAdmitted;
+    if (result.qualityScore !== undefined && scoreValidForLearning && learningFrozen) {
+      this.log.debug(
+        { runId, strategy: result.strategyUsed },
+        'Learning frozen for this request (freeze_learning=true) — skipping bandit/learning updates'
+      );
+    }
+    if (learningSignal.qualityForLearning !== undefined && !learningFrozen) {
+      this.applyLearningUpdates({
+        result,
+        context,
+        request,
+        triageDecision,
+        totalDuration,
+        qualityScore: learningSignal.qualityForLearning,
+        reward: learningSignal.rewardForLearning,
+        organizationId,
+      });
+    } else if (result.qualityScore !== undefined && !scoreValidForLearning) {
+      // C3 P0.4: Score exists but is invalid for learning (judge failed or observability-only)
+      this.log.warn(
+        {
+          runId,
+          strategy: result.strategyUsed,
+          qualityScore: result.qualityScore,
+          policy: scoringPolicy,
+          judgeFailed: policyAwareScore?.judgeFailed,
+        },
+        'Skipping learning update — score not valid for learning (LLM-Judge failed or observability-only policy)'
+      );
+    }
+
+    // Record learning insight (async, non-blocking, with timeout guard)
+    const LEARNING_TIMEOUT_MS = 5_000;
+    Promise.race([
+      learningFrozen
+        ? Promise.resolve()
+        : autoLearningSystem.learn(withLearningQuality(result, learningSignal), {
+        type:
+          request.task_type ||
+          (this.isTaskType(triageDecision?.intent) ? triageDecision?.intent : 'general'),
+        complexity: this.estimateComplexity(request),
+        contextSize: this.estimateContextSize(request.messages),
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Learning timeout')), LEARNING_TIMEOUT_MS)
+      ),
+    ]).catch((err) =>
+      this.log.warn({ error: getErrorMessage(err) }, 'Learning insight failed or timed out')
+    );
+
+    // ── Closed-Loop: Record execution outcome ────────────────────────
+    // Persists the measured result linked to the decision trace (runId).
+    // This is the foundation for regret calculation, drift detection, and
+    // learning validation — proving the system actually improves.
+    const qualityMeta = result.metadata?.quality as
+      { dimensions?: Record<string, number> } | undefined;
+    // As-served models (A10c item 6): persisted into observed_metrics so
+    // reward/attribution analytics read the models that actually served each
+    // role, distinct from models_used (the attempt chain).
+    const modelsServed = this.computeModelsServed(result);
+    const modelsServedNames = modelsServed
+      .map((m) => m.modelName ?? m.modelId)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
+    // D-15: best-of-N verification verdict rides on the consensus artifacts
+    // (external spec or the flag-gated internal self-consistency oracle);
+    // undefined on every other strategy.
+    const verificationMeta = extractVerificationOutcome(result.metadata);
+    recordOutcome({
+      decisionTraceId: runId,
+      strategy: result.strategyUsed,
+      startedAt: new Date(Date.now() - totalDuration),
+      finishedAt: new Date(),
+      latencyMs: totalDuration,
+      costUsd: result.totalCost,
+      // D-1 (streaming): synthetic streamed results carry no modelsUsed
+      // executions — fall back to the aggregated final-response usage so the
+      // outcome row still records real token counts.
+      totalTokens:
+        result.modelsUsed.length > 0
+          ? result.modelsUsed.reduce((sum, m) => sum + (m.response?.usage?.total_tokens ?? 0), 0)
+          : (result.finalResponse.usage?.total_tokens ?? 0),
+      success: learningSignal.outcome.succeeded,
+      failureReason:
+        result.modelsUsed.find((m) => !m.success)?.error ?? learningSignal.outcome.reason,
+      retries: (result.metadata?.feedback_iterations as Array<unknown>)?.length ?? 0,
+      fallbackUsed: false,
+      escalationUsed: !!result.metadata?.escalation,
+      qualityScore: result.qualityScore ?? null,
+      qualityDimensions: qualityMeta?.dimensions,
+      feedbackIterations:
+        (result.metadata?.feedback_summary as { totalIterations?: number })
+          ?.totalIterations ?? 1,
+      modelsUsed:
+        result.modelsUsed.length > 0
+          ? result.modelsUsed.filter((e) => e.success).map((e) => e.modelId)
+          : modelsServedNames,
+      observedMetrics: {
+        strategyUsed: result.strategyUsed,
+        taskType: context.taskType || 'general',
+        complexity: this.estimateComplexity(request),
+        models_served: modelsServedNames,
+        // D-15: persist the best-of-N verification verdict (decision, method,
+        // confidence, source) so the quality axis of verification is queryable
+        // in outcomes — the artifact previously died in response telemetry.
+        ...(verificationMeta ? { verification: verificationMeta } : {}),
+        learning: learningTraceOf(learningSignal),
+        // Estimated-cost run marker (CFM_EFFECTIVE_COST, Task 4): true iff
+        // any EXECUTED model (modelsUsed, NOT the selection pool) was
+        // unknown-provenance — a run that picked only priced models out of a
+        // mixed pool stays unflagged. Downstream cost reconciliation reads
+        // this to separate estimated-cost runs from provider-priced ones.
+        ...(outcomePricingUncertain(result.modelsUsed)
+          ? { pricingUncertain: true as const }
+          : {}),
+      },
+    }).catch((err) =>
+      this.log.warn({ error: getErrorMessage(err) }, 'Outcome measurement recording failed')
+    );
+
+    // ── Training trace v2 (R1-44): prompt, candidates and labels, kept only while the
+    // organization allows training. Never throws; reads nothing of the request otherwise.
+    void captureTrainingTraceV2({
+      organizationId,
+      requestId: runId,
+      request,
+      result,
+      taskType: context.taskType || 'general',
+      complexity: this.estimateComplexity(request),
+      totalDurationMs: totalDuration,
+      policyAwareScore,
+    });
+
+    // ── Closed-Loop: Shadow evaluation (async, non-blocking) ─────────
+    // For a fraction of requests, execute an alternative strategy and compare.
+    // This produces regret data for competitive benchmarking.
+    // C3 P0.2: Skip shadow evaluation when ablated
+    if (
+      shouldRunShadowEval() &&
+      result.qualityScore !== undefined &&
+      !context.ablationFlags?.disabled?.has('shadow')
+    ) {
+      const chosenStrategy = result.strategyUsed;
+      const taskType = context.taskType || 'general';
+      const complexity = this.estimateComplexity(request);
+      const alternatives = configurationArchive.getAlternatives(taskType, complexity);
+      const shadowCandidate = alternatives.find((a) => a.elite.strategy !== chosenStrategy);
+
+      if (shadowCandidate) {
+        const shadowStrategyObj = this.strategies.get(
+          shadowCandidate.elite.strategy as ExecutionStrategyName
+        );
+        if (
+          shadowStrategyObj &&
+          // SAC-01/I4 (G3): the shadow challenger is an automatic path — never
+          // execute an explicit-level strategy (real spend, discarded answer)
+          // and honor the gated/strong_gate pre-flight like every other path.
+          evaluateAdmission(
+            shadowStrategyObj.getMetadata().name,
+            this.autoPolicyGateFor(request, context, shadowStrategyObj)
+          ).allowed &&
+          shadowStrategyObj.isSuitable(request, context)
+        ) {
+          // Execute shadow strategy asynchronously — never blocks the response
+          setImmediate(async () => {
+            try {
+              this.injectProviderRegistry(shadowStrategyObj, context);
+              const shadowStart = Date.now();
+              const shadowResult = await shadowStrategyObj.execute(request, context);
+              const shadowDuration = Date.now() - shadowStart;
+
+              const primaryExec =
+                shadowResult.modelsUsed.find((e) => e.success) ??
+                shadowResult.modelsUsed[0];
+              const shadowQuality = this.qualityScorer.calculateScore(
+                shadowResult.finalResponse,
+                context,
+                primaryExec
+              );
+
+              // ── D-3 (A10c): like-for-like comparison. The shadow side is
+              // scored by the fast heuristic scorer (calculateScore);
+              // result.qualityScore may be the LLM-JUDGE score
+              // (policies 'learning'/'benchmark'), which is not
+              // commensurable — mixing scorer kinds biases regret and
+              // the winner determination. Compare heuristic×heuristic:
+              // prefer the judge run's own heuristicScore when present
+              // (when no judge ran, qualityScore already IS heuristic).
+              const chosenComparableQuality =
+                policyAwareScore?.heuristicScore ?? result.qualityScore ?? 0;
+              const qualityRegret = Math.max(
+                0,
+                shadowQuality.overall - chosenComparableQuality
+              );
+              const winnerStrategy =
+                qualityRegret > 0.02 ? shadowCandidate.elite.strategy : chosenStrategy;
+
+              await recordShadowEvaluation(
+                {
+                  decisionTraceId: runId,
+                  taskType,
+                  complexity,
+                  chosenStrategy,
+                  chosenQuality: result.qualityScore ?? 0,
+                  chosenLatencyMs: totalDuration,
+                  chosenCostUsd: result.totalCost,
+                },
+                {
+                  shadowStrategy: shadowCandidate.elite.strategy,
+                  shadowQuality: shadowQuality.overall,
+                  shadowLatencyMs: shadowDuration,
+                  shadowCostUsd: shadowResult.totalCost,
+                  qualityRegret,
+                  qualityDelta: shadowQuality.overall - chosenComparableQuality,
+                  winnerStrategy,
+                }
+              );
+
+              // A13/I4 (task 7): stamp the scorer kind of each side so the
+              // shadow-promotion job (I2) can restrict promotions to
+              // like-for-like pairs. The comparable chosen score is the
+              // heuristic one whenever it exists (D-3, I1); the shadow side
+              // is always scored by the heuristic calculateScore. When the
+              // judge ran but produced no heuristic component, the fallback
+              // comparable is judge-based — record that honestly so the pair
+              // is (correctly) rejected as a scorer mismatch.
+              const chosenScorerKind =
+                policyAwareScore?.heuristicScore != null || scoringPolicy === 'observability'
+                  ? 'heuristic'
+                  : 'llm-judge';
+              try {
+                const { prisma } = await import('@/database/client');
+                await prisma.$executeRaw`
+                  UPDATE shadow_evaluations
+                  SET comparison_summary = jsonb_set(
+                    comparison_summary,
+                    '{scoringMethods}',
+                    ${JSON.stringify({ chosen: chosenScorerKind, shadow: 'heuristic' })}::jsonb,
+                    true
+                  )
+                  WHERE decision_trace_id = ${runId}
+                `;
+              } catch (scoringMethodsErr) {
+                this.log.debug(
+                  { error: getErrorMessage(scoringMethodsErr), runId },
+                  'Failed to stamp scoringMethods on shadow evaluation (non-fatal)'
+                );
+              }
+            } catch (err) {
+              this.log.debug(
+                { error: getErrorMessage(err) },
+                'Shadow evaluation failed (non-fatal)'
+              );
+            }
+          });
+        }
+      }
+    }
+
+    // Record provider/model reliability signals for error-aware learning
+    for (const execution of result.modelsUsed) {
+      const provider = this.inferProviderFromModelId(execution.modelId);
+      if (execution.success) {
+        errorLearningSystem.recordSuccess(
+          provider,
+          execution.modelName,
+          context.taskType,
+          result.strategyUsed,
+          execution.durationMs
+        );
+      } else {
+        errorLearningSystem.recordError({
+          provider,
+          model: execution.modelName,
+          errorType: this.classifyErrorForLearning(execution.error),
+          taskType: context.taskType,
+          strategy: result.strategyUsed,
+          recovered: true,
+          recoveryStrategy: result.strategyUsed,
+          latencyMs: execution.durationMs,
+        });
+      }
+    }
+
+    // Record triage learning outcome (async, non-blocking)
+    // This helps the system learn which triage strategies work best for different request patterns
+    if (triageDecision && !learningFrozen) {
+      // Get triage model info from decision metadata (added by triage service)
+      const triageDecisionWithMetadata = triageDecision as TriageDecision & {
+        _metadata?: { triageModel?: { id: string; name: string } };
+      };
+      const triageModelInfo = triageDecisionWithMetadata._metadata?.triageModel;
+
+      // Extract prompt characteristics for learning
+      const promptText = request.messages
+        .map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)))
+        .join(' ')
+        .toLowerCase();
+      const promptCharacteristics = {
+        urgency: /urgent|asap|immediately|quick|fast|hurry|deadline/gi.test(promptText),
+        costSensitive: /budget|cheap|cost.{0,40}effective|low.{0,40}cost/gi.test(
+          promptText
+        ),
+        qualityCritical:
+          /quality|accurate|precise|best.{0,40}result|high.{0,40}quality/gi.test(
+            promptText
+          ),
+        messageCount: request.messages.length,
+        hasTools: !!(request.tools && request.tools.length > 0),
+      };
+
+      // Get triage strategy used (from request or config)
+      const triageStrategyUsed =
+        request.triageStrategy || this.config.triageStrategy || 'balanced';
+
+      try {
+        triageLearningSystem.recordOutcome({
+          triageStrategy: triageStrategyUsed,
+          triageModelId: triageModelInfo?.id || 'unknown',
+          triageModelName: triageModelInfo?.name || 'unknown',
+          taskType: this.isTaskType(triageDecision.intent)
+            ? triageDecision.intent
+            : 'general',
+          complexity: triageDecision.complexity || 'medium',
+          contextSize: this.estimateContextSize(request.messages),
+          promptCharacteristics,
+          intent: triageDecision.intent || 'unknown',
+          confidence: triageDecision.confidence || 0.5,
+          executionStrategy: result.strategyUsed,
+          executionSuccess: learningSignal.outcome.succeeded,
+          executionQuality: learningSignal.qualityForLearning ?? 0,
+          executionCost: result.totalCost,
+          executionLatency: result.totalDuration,
+        });
+      } catch (error: unknown) {
+        this.log.error({ error }, 'Failed to record triage learning outcome');
+      }
+    }
+
+    // ── LAT-1: judge-cost billing top-up (deferred path only) ──────────────
+    // The synchronous response already billed strategy+triage. Add ONLY the
+    // judge cost here as a COST-ONLY quota delta: requests:0 (the request was
+    // already counted by the main bill) and NO applyBillingProfile pass (the
+    // flat-fee/minimum-charge are per-request and were already applied) — using
+    // trackChatUsage here would double-count the request and re-apply the
+    // flat fee. No-op when the judge resolved to a free model.
+    if (deferLearning) {
+      const deferredJudgeCost = policyAwareScore?.judgeCostUsd ?? 0;
+      if (deferredJudgeCost > 0 && organizationId) {
+        try {
+          const { recordQuotaUsage } = await import('@/services/quota-service.js');
+          await recordQuotaUsage(organizationId, {
+            organizationId,
+            userId,
+            operation: { requests: 0, tokens: 0, cost: deferredJudgeCost },
+          });
+        } catch (billErr) {
+          this.log.warn(
+            { error: getErrorMessage(billErr), runId },
+            'Deferred judge-cost billing top-up failed'
+          );
+        }
+      } else if (deferredJudgeCost > 0) {
+        // Paid judge but no org to bill — surface so under-collection is visible.
+        this.log.warn(
+          { runId, deferredJudgeCost },
+          'Deferred judge cost not billed (no organizationId)'
+        );
+      }
+    }
+      // D-1: post-tail marker (non-internal key — see internal-metadata
+      // contract test) so any future re-entry can also detect completion from
+      // the result itself.
+      result.metadata.learning_finalized = true;
+    } catch (tailErr) {
+      this.log.warn(
+        { error: getErrorMessage(tailErr), runId },
+        'Learning tail failed (non-fatal — outcome already delivered)'
+      );
+    }
+  }
+
+  /**
+   * D-1 idempotency claim: exactly-once learning tail per runId. See
+   * finalizeLearningTail() for the design notes.
+   */
+  private tryClaimLearningTail(runId: string): boolean {
+    if (this.learningTailFinalizedRuns.has(runId)) return false;
+    this.learningTailFinalizedRuns.add(runId);
+    this.learningTailFinalizedOrder.push(runId);
+    if (
+      this.learningTailFinalizedOrder.length > OrchestrationEngine.LEARNING_TAIL_GUARD_MAX_ENTRIES
+    ) {
+      const evicted = this.learningTailFinalizedOrder.shift();
+      if (evicted !== undefined) this.learningTailFinalizedRuns.delete(evicted);
+    }
+    return true;
+  }
+
   private applyLearningUpdates(args: {
     result: OrchestrationResult;
     context: OrchestrationContext;
@@ -3622,21 +4494,49 @@ export class OrchestrationEngine {
     triageDecision: TriageDecision | undefined;
     totalDuration: number;
     qualityScore: number;
+    reward?: number;
+    organizationId?: string;
   }): void {
     const { result, context, request, triageDecision, totalDuration, qualityScore } = args;
 
-    strategyBandit.update({
-      taskType: context.taskType || 'general',
-      complexity: this.estimateComplexity(request),
-      strategy: result.strategyUsed,
-      qualityScore,
-    });
-    // Record execution for Success-Story auto-rollback (OI-03)
+    // ── D-9 (A10c, partial): never credit/debit a strategy arm for content it
+    // did not produce. Two cases:
+    //  - degraded runs (applyDegradedFallback): qualityScore is 0 by contract
+    //    and the failure is a global provider outage, not a strategy-quality
+    //    signal — feeding it would punish the arm for something it did not cause.
+    //  - recovered runs (recoverStrategyThrow / recoverEmptyFinalResponse): the
+    //    served content comes from raw fallback candidates while
+    //    result.strategyUsed still names the strategy that THREW — a good
+    //    recovered score must not credit α to the failed arm. The fallback
+    //    content is produced outside any strategy arm: there is no arm to credit.
+    //  The arm learns the composite reward (quality, cost, latency; R2-08).
+    const contentServedByStrategyArm =
+      result.metadata?.degraded !== true && result.metadata?.empty_response_recovered !== true;
+
+    if (contentServedByStrategyArm) {
+      strategyBandit.update({
+        taskType: context.taskType || 'general',
+        complexity: this.estimateComplexity(request),
+        strategy: result.strategyUsed,
+        qualityScore: banditRewardOf(args.reward, qualityScore),
+        organizationId: args.organizationId,
+      });
+    } else {
+      this.log.debug(
+        { strategy: result.strategyUsed, degraded: result.metadata?.degraded === true },
+        'Skipping strategy-bandit arm update — content served by fallback/degraded path (D-9)'
+      );
+    }
+    // Stays unconditional: the Success-Story rollback reward rate is an
+    // outcome-based global signal (not per-arm attribution) and MUST see
+    // degraded runs to be able to trigger a rollback during outages.
     strategyBandit.recordExecution(qualityScore, totalDuration);
 
     // OI-06: Feed production result into configuration archive
     // C3 P0.2: Skip archive ingestion when ablated
-    if (!context.ablationFlags?.disabled?.has('archive')) {
+    // D-9: also skip when the content was not produced by this strategy arm
+    // (degraded/recovered runs) — same attribution rule as the bandit above.
+    if (!context.ablationFlags?.disabled?.has('archive') && contentServedByStrategyArm) {
       configurationArchive.ingestProductionResult({
         taskType: context.taskType || 'general',
         complexity: this.estimateComplexity(request),
@@ -3688,46 +4588,6 @@ export class OrchestrationEngine {
         hasTools: !!(request.tools && request.tools.length > 0),
         messageCount: request.messages.length,
       });
-    }
-  }
-
-  /**
-   * Persist high-quality interactions (score ≥ 0.85) as procedural memory
-   * (embedding + pgvector insert). Best-effort; never awaited on the
-   * response path (LAT-1).
-   */
-  private async storeProceduralMemory(args: {
-    result: OrchestrationResult;
-    request: ChatRequest;
-    context: OrchestrationContext;
-    organizationId: string;
-    userId?: string;
-    qualityScore: number;
-  }): Promise<void> {
-    const { result, request, context, organizationId, userId, qualityScore } = args;
-    if (qualityScore < 0.85) return;
-    try {
-      const memoryContextService = getMemoryContextService();
-      const responseContent = result.finalResponse.choices?.[0]?.message?.content || '';
-      if (responseContent.length > 50 && responseContent.length < 5000) {
-        await memoryContextService.storeOutcome({
-          organizationId,
-          userId,
-          content: `Task: ${this.extractTaskSummary(request)}\nApproach: ${responseContent.slice(0, 500)}`,
-          type: 'procedural',
-          importance: qualityScore,
-          metadata: {
-            strategy: result.strategyUsed,
-            models: result.modelsUsed,
-            taskType: context.taskType,
-          },
-        });
-      }
-    } catch (memoryError) {
-      this.log.warn(
-        { error: getErrorMessage(memoryError) },
-        'Failed to store interaction as memory'
-      );
     }
   }
 
@@ -3824,7 +4684,7 @@ export class OrchestrationEngine {
     if (!strategy || !(strategy instanceof SingleModelStrategy)) {
       throw new Error('Single model strategy not available for streaming');
     }
-    this.injectProviderRegistry(strategy);
+    this.injectProviderRegistry(strategy, context);
 
     // Speculative parallel selection (2026-07-14): this call-site's strategy
     // class is ALWAYS 'single' regardless of what triage recommends (the SSE
@@ -3963,10 +4823,48 @@ export class OrchestrationEngine {
      * cost is absorbed by the platform, per the 2026-10-04 product decision);
      * steps not yet started never start.
      */
-    externalSignal?: AbortSignal
+    externalSignal?: AbortSignal,
+    options?: ExecuteStreamOptions
   ): AsyncGenerator<ChatResponse, void, unknown> {
     const requestId = nanoid();
     const lastUserTurn = extractLastUserTurnText(request.messages);
+
+    // Per-family runtime gate BACKSTOP on the streaming path — same defense-
+    // in-depth contract as execute(): the wired routes enforce this pre-hold,
+    // this repeat makes the engine itself fail closed for any caller. Runs
+    // BEFORE the first yield so a gated-off family never spends a tick of
+    // orchestration; the no-op path (non-gated strategy) returns in one tick.
+    const streamGate = await evaluateCollectiveStrategyGate(
+      organizationId,
+      { strategy: typeof request.strategy === 'string' ? request.strategy : undefined },
+      (s) => resolveExecutionStrategy(s)
+    );
+    if (streamGate.applied && !streamGate.allowed) {
+      throw new CollectiveStrategyGateDeniedError(streamGate.family, streamGate.body);
+    }
+
+    // R1-03: the single-model stream runs here, inside the engine, when the
+    // caller hands a sink. Only for requests that resolve to `single`/`auto`;
+    // a collective strategy keeps the generator path below.
+    if (options?.singleModelSink) {
+      const resolved = resolveExecutionStrategy(
+        typeof request.strategy === 'string' ? request.strategy : ''
+      );
+      if (resolved && resolved !== 'single' && resolved !== 'auto') {
+        throw new Error(
+          `executeStream: a single-model sink was handed for the '${resolved}' strategy`
+        );
+      }
+      await runSingleModelStream({
+        ...options.singleModelSink,
+        planner: this,
+        chatRequest: request,
+        organizationId,
+        userId,
+        executionPath: 'engine',
+      });
+      return;
+    }
 
     // Direct identity questions do not need selection, triage, cache, or a
     // provider call. Keep the streaming contract while enforcing the same
@@ -4035,6 +4933,19 @@ export class OrchestrationEngine {
     // double-diamond/sequential (the heaviest multi-round strategies) before
     // relying on it in production, per the design doc's rollout note.
     const requestDeadlineMs = Number(process.env.STREAM_REQUEST_DEADLINE_MS ?? 180000);
+    // I4/G9: inherit (never renew) the ceiling when this stream runs inside an
+    // active orchestration; expose budget/deadline to nested sub-orchestration
+    // (strategy_invoke) launched from within this stream.
+    const inheritedStreamDeadlineAt = getNestedExecutionState()?.deadlineAt;
+    const streamDeadlineAt = inheritedStreamDeadlineAt
+      ? Math.min(Date.now() + requestDeadlineMs, inheritedStreamDeadlineAt)
+      : Date.now() + requestDeadlineMs;
+    const streamNestedState = enterOrInheritExecution({
+      requestId,
+      deadlineAt: streamDeadlineAt,
+      restrictions: restrictionsFromRequest(request),
+    });
+    const effectiveDeadlineMs = Math.max(0, streamDeadlineAt - Date.now());
     // Latency waterfall (P0.8): decompose the pre-strategy phases of the
     // streaming path. Anonymous "oi" evidence (2026-08-18): SSE opens in
     // ~50ms, but the strategy's first yield (progress chunk) lands at
@@ -4057,7 +4968,7 @@ export class OrchestrationEngine {
     }
     const requestDeadlineTimer = setTimeout(() => {
       this.log.warn(
-        { requestId, requestDeadlineMs },
+        { requestId, requestDeadlineMs: effectiveDeadlineMs },
         'Streaming request exceeded overall deadline'
       );
       // No custom abort reason — forwarded transitively through
@@ -4065,7 +4976,30 @@ export class OrchestrationEngine {
       // error.name === 'AbortError' survives at every layer (see
       // base-strategy.ts's wasDeliberatelyCancelled health-exemption check).
       requestController.abort();
-    }, requestDeadlineMs);
+    }, effectiveDeadlineMs);
+
+    // ── D-1 (A10c): streaming learning-tail bookkeeping ─────────────────────
+    // The non-streaming execute() closes the learning loop in __finalize →
+    // finalizeLearningTail(). executeStream() historically NEVER ran any of
+    // those updates (A10c D-1: zero update call sites in this generator), so
+    // the majority production path SELECTED via the bandit/archive but never
+    // fed them back. These accumulators let the generator's finally block fire
+    // the SAME tail exactly once — on normal completion or terminal error
+    // only. A consumer abort (disconnect / return() out of the for-await)
+    // also reaches that finally, but with NEITHER flag set: an undelivered
+    // answer must never feed learning a score for content the user did not
+    // receive.
+    const streamStartedAt = Date.now();
+    let streamCompletedNormally = false;
+    let streamTerminalError: unknown;
+    let streamOutcomeResult: OrchestrationResult | undefined;
+    let streamContextRef: OrchestrationContext | undefined;
+    let streamTriageDecision: TriageDecision | undefined;
+    let streamStrategyName: ExecutionStrategyName | undefined;
+    let streamAnswerText = '';
+    let streamAnswerModel: string | undefined;
+    let streamAnswerUsage: ChatResponse['usage'] | undefined;
+
     try {
       // Latency: kick off the memory-context lookup (embedding + pgvector)
       // CONCURRENTLY with buildContext() instead of serially after it.
@@ -4090,10 +5024,16 @@ export class OrchestrationEngine {
       type MemoryContextResult = Awaited<
         ReturnType<ReturnType<typeof getMemoryContextService>['buildContext']>
       >;
+      // Per end-user memory only (see memory-scope-policy.ts).
+      const streamMemorySubjectId = resolveRequestMemorySubject(request, organizationId);
+      const streamMemoryAllowed = streamMemorySubjectId !== null;
       const memoryContextPromise: Promise<MemoryContextResult | null> =
-        process.env.MEMORY_CONTEXT_ENABLED !== 'false' && !skipMemoryForTrivial
+        streamMemoryAllowed && !skipMemoryForTrivial
           ? getMemoryContextService()
-              .buildContext(request, organizationId, userId, { maxMemories: 5, minSimilarity: 0.7 })
+              .buildContext(request, organizationId, streamMemorySubjectId ?? undefined, {
+                maxMemories: 5,
+                minSimilarity: 0.7,
+              })
               .catch((memoryError: unknown) => {
                 this.log.warn(
                   { error: getErrorMessage(memoryError) },
@@ -4106,6 +5046,8 @@ export class OrchestrationEngine {
       const context = await this.buildContext(request, organizationId, userId, requestId);
       const wfBuildContextMs = Date.now() - wfT0;
       context.signal = requestController.signal;
+      // I4/G9: expose pool/budget/quality target to nested sub-orchestration.
+      bindParentContext(streamNestedState, context);
 
       // Sold `media-planner:<tier>` target on the streaming path: the planner
       // has no executeStream (STRATEGY_STREAMING_SUPPORT['media-planner'] is
@@ -4118,7 +5060,16 @@ export class OrchestrationEngine {
           organizationId,
           userId
         );
-        yield outcome.finalResponse;
+        // CI-CHAT-0010c — project provenance/degraded metadata like the
+        // non-streaming-strategy branch does; this branch IS the same
+        // "single-chunk final response" contract.
+        // D-1: this early return IS a normal completion of the generator —
+        // feed the full outcome to the learning tail in the finally below.
+        streamContextRef = context;
+        streamTriageDecision = context.triage;
+        streamOutcomeResult = outcome;
+        yield this.withFinalChunkMetadata(outcome);
+        streamCompletedNormally = true;
         return;
       }
 
@@ -4137,7 +5088,8 @@ export class OrchestrationEngine {
         singleStrategyCandidate instanceof SingleModelStrategy
           ? singleStrategyCandidate
           : undefined;
-      if (singleStrategyForSpeculation) this.injectProviderRegistry(singleStrategyForSpeculation);
+      if (singleStrategyForSpeculation)
+        this.injectProviderRegistry(singleStrategyForSpeculation, context);
       const speculativeSelectionPromise = singleStrategyForSpeculation
         ? this.resolveSpeculativeSingleSelection(
             singleStrategyForSpeculation,
@@ -4179,6 +5131,8 @@ export class OrchestrationEngine {
       // strategy-level fallback search below (and enrichWithMemories() inside
       // strategy.executeStream()) doesn't repeat a search that already ran.
       context.memorySearched = streamMemoryContext?.searched === true;
+      context.memoryAllowed = streamMemoryAllowed;
+      context.memorySubjectId = streamMemorySubjectId ?? undefined;
       if (streamMemoryContext?.hasContext) {
         memRequestFromMemory = getMemoryContextService().enrichRequest(
           request,
@@ -4221,13 +5175,19 @@ export class OrchestrationEngine {
           ? this.applyTriageTaskType(request, context.taskType, triageDecision)
           : context.taskType,
       };
+      // D-1: capture the resolved context/triage for the learning tail.
+      streamContextRef = enrichedContext;
+      streamTriageDecision = triageDecision;
 
       if (triageDecision) {
         await this.applyPreferredModels(request, enrichedContext, triageDecision);
       }
 
       const { strategy } = this.selectStrategy(request, enrichedContext);
-      this.injectProviderRegistry(strategy);
+      this.injectProviderRegistry(strategy, enrichedContext);
+      // D-1: the arm the bandit actually drew for this run — the tail must
+      // credit/debit THIS arm, not a post-hoc mapping.
+      streamStrategyName = strategy.getMetadata().name;
       const wfSelectMs = Date.now() - wfT0 - wfBuildContextMs - wfMemoryMs;
 
       // Streaming-persona fix (2026-08-13): execute() (the non-streaming path)
@@ -4264,6 +5224,9 @@ export class OrchestrationEngine {
         request = {
           ...request,
           messages: [{ role: 'system', content: streamExecutionSystemPrompt }, ...request.messages],
+          // Carrier for strategy sub-requests (2026-11): see
+          // execution-system-prompt-inheritance.ts.
+          ailin_execution_system_prompt: streamExecutionSystemPrompt,
         };
         memRequestFromMemory =
           memRequestFromMemory === requestBeforePersonaPrompt
@@ -4274,6 +5237,7 @@ export class OrchestrationEngine {
                   { role: 'system', content: streamExecutionSystemPrompt },
                   ...memRequestFromMemory.messages,
                 ],
+                ailin_execution_system_prompt: streamExecutionSystemPrompt,
               };
       }
 
@@ -4398,13 +5362,27 @@ export class OrchestrationEngine {
       // it already carries the merged memory block that the concurrent
       // memoryContextPromise above fetched, and calling strategy.enrichWith-
       // Memories() here would just early-return its RAW `request` param,
-      // silently dropping that block. On a MISS (memorySearched true,
-      // memoryEnriched false) — or when the engine's search never resolved at
-      // all — call strategy.enrichWithMemories(): its own guard now runs a
-      // scope-appropriate fallback (narrowed to the engine's coverage gap on
-      // a miss; the full unscoped search when nothing resolved) instead of
-      // unconditionally skipping, so episodic/org-wide recall isn't silently
-      // lost on the streaming path either.
+      // silently dropping that block. Otherwise call
+      // strategy.enrichWithMemories(): it returns at once after a resolved
+      // miss (the engine search covers every type) and only searches, for the
+      // same end-user subject, when the engine search never resolved.
+      // F3 (2026-10-19): streaming mirror of the block in execute() — resolve
+      // the media_plan tool-offer eligibility lazily, BEFORE the (single)
+      // applyRecommendedTools call below. Without it, every streaming request
+      // saw the field undefined → the offer never fired (fail-closed, but the
+      // user-facing chat path is streaming, so the flag would have been dead
+      // in practice). Same server-constructed provenance contract.
+      enrichedContext.__mediaPlannerToolAccess = false;
+      if (
+        (enrichedContext.requiredCapabilities ?? []).some((cap) =>
+          ROUTER_RELEVANT_CAPABILITIES.has(cap)
+        )
+      ) {
+        enrichedContext.__mediaPlannerToolAccess = await resolveEffectiveMediaPlannerToolAccess(
+          enrichedContext.organizationId
+        );
+      }
+
       const memRequest = this.applyRecommendedTools(
         enrichedContext.ablationFlags?.disabled?.has('memory')
           ? request
@@ -4483,10 +5461,29 @@ export class OrchestrationEngine {
             if (!emittedAnswerContent && this.chunkCarriesAnswerContent(chunk)) {
               emittedAnswerContent = true;
             }
+            // D-1 (A10c): aggregate what the stream actually delivered so the
+            // learning tail can build a synthetic OrchestrationResult (answer
+            // text + final usage + the model that served the content — same
+            // mechanics as cost-cascade's streamedResultForMemory). Narration /
+            // progress chunks are excluded so only real answer content and the
+            // usage that rides the terminal chunk are counted.
+            const chunkMetaType = (chunk.ailin_metadata as { type?: string } | undefined)?.type;
+            const isAnswerChannelChunk =
+              chunkMetaType !== 'progress' &&
+              chunkMetaType !== 'observer' &&
+              chunkMetaType !== 'observer_inline';
+            if (isAnswerChannelChunk) {
+              const delta = chunk.choices?.[0]?.delta?.content;
+              if (typeof delta === 'string' && delta.length > 0) streamAnswerText += delta;
+              if (chunk.usage) streamAnswerUsage = chunk.usage;
+              if (chunk.model && this.chunkCarriesAnswerContent(chunk)) {
+                streamAnswerModel = chunk.model;
+              }
+            }
             yield chunk;
           }
         } catch (streamErr) {
-          if (emittedAnswerContent) throw streamErr;
+          if (emittedAnswerContent || streamErr instanceof StrictModelError) throw streamErr;
           this.log.error(
             {
               requestId,
@@ -4519,6 +5516,9 @@ export class OrchestrationEngine {
           });
           strategy.recordExecution(enrichedContext, recovered).catch(() => {});
           this.recordSessionAffinityOutcome(enrichedContext, recovered);
+          // D-1: recovered results are complete OrchestrationResults — hand
+          // them to the learning tail instead of a chunk-aggregated synthetic.
+          streamOutcomeResult = recovered;
           yield this.withStreamRecoveryMetadata(recovered, streamErr);
         }
       } else {
@@ -4591,13 +5591,255 @@ export class OrchestrationEngine {
         // Mirror the finished stream to the ailin.systems request trace
         // (stages, verdicts, narration; no request_logs row). Fire-and-forget.
         emitStreamTraceToSystems(result, request, { requestId, organizationId, userId });
-        yield result.finalResponse;
+        // D-1: full buffered result available — the learning tail consumes it
+        // directly (no chunk aggregation needed).
+        streamOutcomeResult = result;
+        yield this.withFinalChunkMetadata(result);
       }
+
+      // D-1: reaching the end of this try block means the generator completed
+      // normally (all chunks consumed, no terminal throw) — the learning tail
+      // may fire in the finally below.
+      streamCompletedNormally = true;
+    } catch (streamFatalErr) {
+      // D-1: terminal error — the tail still runs ONCE with success=false so
+      // the outcome row records the failure (bandit credit is gated by
+      // qualityScore, which stays undefined here). Re-thrown untouched: the
+      // client-facing error handling in chat-routes/responses-routes owns it.
+      streamTerminalError = streamFatalErr;
+      throw streamFatalErr;
     } finally {
       clearTimeout(requestDeadlineTimer);
       if (externalSignal && externalAbortListener) {
         externalSignal.removeEventListener('abort', externalAbortListener);
       }
+
+      // ── D-1 (A10c): close the learning loop for streaming ────────────────
+      // Fire the SAME learning tail the non-streaming path runs, exactly once
+      // per runId (finalizeLearningTail's own claim guard is the backstop even
+      // if this finally were reached twice). Only on real conclusion — normal
+      // completion or terminal error; a consumer abort leaves both flags unset.
+      // Off the wire (setImmediate): the last chunk has already been yielded.
+      // Default ON — this IS the fix; CFM_LEARNING_STREAMING_UPDATES=false
+      // restores the previous learning-silent streaming behavior.
+      if (
+        process.env.CFM_LEARNING_STREAMING_UPDATES !== 'false' &&
+        (streamCompletedNormally || streamTerminalError !== undefined)
+      ) {
+        const tailResult =
+          streamOutcomeResult ??
+          this.buildStreamedLearningResult({
+            requestId,
+            strategyName: streamStrategyName,
+            completedNormally: streamCompletedNormally,
+            terminalError: streamTerminalError,
+            answerText: streamAnswerText,
+            answerModel: streamAnswerModel,
+            answerUsage: streamAnswerUsage,
+            startedAt: streamStartedAt,
+          });
+        if (tailResult) {
+          const tailContext = streamContextRef;
+          const tailTriage = streamTriageDecision;
+          const tailTotalDuration = Date.now() - streamStartedAt;
+          setImmediate(() => {
+            void (async () => {
+              try {
+                // Same policy-aware scorer as execute()'s __finalize — the
+                // learning gate must see an authentic judge result, never a
+                // heuristic placeholder (C3 P0.4).
+                const scored = await this.scoreStreamedResultForLearning({
+                  result: tailResult,
+                  context: tailContext,
+                  request,
+                });
+                await this.finalizeLearningTail(requestId, {
+                  result: scored.result,
+                  context:
+                    tailContext ??
+                    ({ requestId, taskType: 'general' } as OrchestrationContext),
+                  request,
+                  triageDecision: tailTriage,
+                  totalDuration: tailTotalDuration,
+                  scoringPolicy: scored.scoringPolicy,
+                  policyAwareScore: scored.policyAwareScore,
+                  // Judge cost (when the judge ran) is billed via the tail's
+                  // top-up — never added to the already-yielded stream.
+                  deferLearning: true,
+                  organizationId,
+                  userId,
+                });
+              } catch (err) {
+                this.log.warn(
+                  { error: getErrorMessage(err), requestId },
+                  'Streaming learning tail failed (non-fatal)'
+                );
+              }
+            })();
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * D-1 (A10c): synthesize the OrchestrationResult the learning tail consumes
+   * from what the stream actually DELIVERED — aggregated answer text, the
+   * terminal chunk's usage, and the model that served the content (mechanics
+   * mirrored from cost-cascade-strategy.ts's streamedResultForMemory).
+   *
+   * Returns undefined when there is nothing measurable: no answer content on a
+   * normal completion (nothing to score), no strategy arm (error before
+   * selection — nothing to attribute), or an abort-like end with neither flag
+   * set (the finally already refuses to call the tail in that case; this is
+   * defense in depth). modelsUsed is intentionally empty: the pure-streaming
+   * path has no per-execution records at engine level — recordOutcome falls
+   * back to finalResponse.usage and models_served for tokens/attribution.
+   */
+  private buildStreamedLearningResult(args: {
+    requestId: string;
+    strategyName: ExecutionStrategyName | undefined;
+    completedNormally: boolean;
+    terminalError: unknown;
+    answerText: string;
+    answerModel: string | undefined;
+    answerUsage: ChatResponse['usage'] | undefined;
+    startedAt: number;
+  }): OrchestrationResult | undefined {
+    const {
+      requestId,
+      strategyName,
+      completedNormally,
+      terminalError,
+      answerText,
+      answerModel,
+      answerUsage,
+      startedAt,
+    } = args;
+
+    const hasMeasurableOutcome =
+      (completedNormally && answerText.trim().length > 0) || terminalError !== undefined;
+    if (!hasMeasurableOutcome || strategyName === undefined) return undefined;
+
+    const finalResponse: ChatResponse = {
+      id: `chatcmpl-${requestId}`,
+      object: 'chat.completion',
+      created: Math.floor(startedAt / 1000),
+      model: answerModel ?? strategyName,
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: answerText },
+          // D-1: terminal-error synthetics carry no provider finish reason.
+          finish_reason: completedNormally ? 'stop' : null,
+          logprobs: null,
+        },
+      ],
+      usage: answerUsage ?? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    };
+
+    return {
+      strategyUsed: strategyName,
+      modelsUsed: [],
+      finalResponse,
+      totalCost: 0,
+      totalDuration: Date.now() - startedAt,
+      metadata: {
+        stream_learning_result: true,
+        // As-served provenance (A10c item 6): the model that produced the
+        // delivered content, when the chunks identified one.
+        ...(answerModel
+          ? { models_served: [{ role: 'primary', modelId: answerModel, modelName: answerModel }] }
+          : {}),
+        ...(terminalError !== undefined
+          ? {
+              stream_terminal_error: true,
+              strategy_execution_error: getErrorMessage(terminalError),
+            }
+          : {}),
+      },
+    };
+  }
+
+  /**
+   * D-1 (A10c): score a streamed outcome with the SAME policy-aware scorer the
+   * non-streaming path uses, so the learning gate (scoreValidForLearning) sees
+   * an authentic judge result instead of a heuristic placeholder. Runs AFTER
+   * the generator completed — off the wire — mirroring execute()'s deferred
+   * __finalize. Skipped for degraded responses (the [DEGRADED] placeholder is
+   * not worth a judge call and the bandit skips degraded runs anyway — D-9)
+   * and when no context was captured (pre-selection terminal errors).
+   */
+  private async scoreStreamedResultForLearning(args: {
+    result: OrchestrationResult;
+    context: OrchestrationContext | undefined;
+    request: ChatRequest;
+  }): Promise<{
+    result: OrchestrationResult;
+    scoringPolicy: string;
+    policyAwareScore: PolicyAwareScore | null;
+  }> {
+    const { result, context, request } = args;
+    const scoringPolicy = context?.scoringPolicy ?? 'learning';
+    if (!context || result.metadata?.degraded === true) {
+      return { result, scoringPolicy, policyAwareScore: null };
+    }
+
+    try {
+      const primaryExecution =
+        result.modelsUsed.find((exec) => exec.success && exec.role === 'primary') ||
+        result.modelsUsed.find((exec) => exec.success) ||
+        result.modelsUsed[0];
+
+      if (scoringPolicy === 'observability') {
+        // Parity with execute(): heuristic-only, explicitly NOT valid for
+        // learning — the tail's gate drops it via policyAwareScore === null.
+        const heuristic = this.qualityScorer.calculateScore(
+          result.finalResponse,
+          context,
+          primaryExecution
+        );
+        result.qualityScore = heuristic.overall;
+        result.metadata = {
+          ...result.metadata,
+          quality: {
+            score: heuristic.overall,
+            dimensions: heuristic.dimensions,
+            confidence: heuristic.confidence,
+            method: heuristic.method,
+            policy: scoringPolicy,
+          },
+        };
+        return { result, scoringPolicy, policyAwareScore: null };
+      }
+
+      const pas = await this.qualityScorer.calculatePolicyAwareScore(
+        result.finalResponse,
+        context,
+        primaryExecution,
+        scoringPolicy as 'learning' | 'benchmark',
+        { originalRequest: request }
+      );
+      result.qualityScore = pas.overall;
+      result.metadata = {
+        ...result.metadata,
+        __scoringPolicy: scoringPolicy,
+        __judgeFailed: pas.judgeFailed ?? false,
+        quality: {
+          score: pas.overall,
+          dimensions: pas.dimensions,
+          confidence: pas.confidence,
+          method: pas.method,
+          policy: scoringPolicy,
+        },
+      };
+      return { result, scoringPolicy, policyAwareScore: pas };
+    } catch (err) {
+      this.log.warn(
+        { error: getErrorMessage(err), scoringPolicy },
+        'Streamed-result scoring failed — tail proceeds without a judge score'
+      );
+      return { result, scoringPolicy, policyAwareScore: null };
     }
   }
 
@@ -4913,7 +6155,7 @@ export class OrchestrationEngine {
   }
 
   /**
-   * Session affinity write hook (LOTE AW): record whichever model ACTUALLY
+   * Session affinity write hook: record whichever model ACTUALLY
    * served this turn — via `result.modelsUsed`, which
    * `executeModelWithRetry()` already fills with the fallback-resolved
    * winner, never the original candidate that may have died — so a pin that
@@ -5004,7 +6246,19 @@ export class OrchestrationEngine {
     // streaming call-sites have no gate (pre-existing asymmetry) — enforcing
     // the same threshold here covers all three uniformly.
     const MIN_TRIAGE_CONFIDENCE = Number(process.env.MIN_TRIAGE_CONFIDENCE ?? 0.4);
-    if ((triage.confidence ?? 0) < MIN_TRIAGE_CONFIDENCE) return triage;
+    if ((triage.confidence ?? 0) < MIN_TRIAGE_CONFIDENCE) {
+      // LY-TR-01: trace the kind at the threshold decision point so a low
+      // self-reported score is never confused with a low calibrated one.
+      this.log.debug(
+        {
+          confidence: triage.confidence,
+          confidenceKind: triage.confidenceScore?.kind ?? 'untyped',
+          threshold: MIN_TRIAGE_CONFIDENCE,
+        },
+        'Triage route fast-path rejected: confidence below threshold'
+      );
+      return triage;
+    }
 
     const clientWantsTools = Array.isArray(request.tools) && request.tools.length > 0;
     const clientWantsHighQuality =
@@ -5017,18 +6271,51 @@ export class OrchestrationEngine {
   /**
    * Consume `TriageExecutionPlan.recommendedTools`: populate `request.tools`
    * when the client didn't already supply its own — client-supplied tools
-   * always win, never overridden. Resolves names against the same
-   * strategy-safe tool catalog the triage prompt was shown
+   * always win on name collisions, never overridden. Resolves names against
+   * the same strategy-safe tool catalog the triage prompt was shown
    * (`toolRegistry.listStrategyTools()` / `describeStrategyToolsForPrompt()`).
+   *
+   * 2026-10-21 (owner ask — "o modelo deveria ter pelo menos as tools do ci
+   * disponíveis"): when the client DID send tools (ailin-chat always sends
+   * its builtin surface: memórias/KB/calendário/...), the server's
+   * auto-recommendable tools (web/image/video/audio categories only, same
+   * `isAutoRecommendable` rule as the no-tools path) are MERGED into the
+   * request instead of skipped. Client tools keep their names; server
+   * additions are stamped in `__serverOfferedToolNames` so
+   * `executeModelWithTools` provenance stays intact. Opt-out:
+   * TOOLS_CLIENT_MERGE_DISABLED=1 restores the historical skip behavior.
    *
    * Parameter JSON Schema is precise for the curated highest-value tools
    * (`TRIAGE_RECOMMENDABLE_TOOL_SCHEMAS`) and a generic permissive stopgap
    * for anything else.
    */
   private applyRecommendedTools(request: ChatRequest, context: OrchestrationContext): ChatRequest {
-    if (Array.isArray(request.tools) && request.tools.length > 0) return request;
+    // F3 provenance sanitation FIRST: a client-crafted
+    // `__serverOfferedToolNames` must never survive into strategy execution —
+    // the only value strategies see is one THIS method stamped below (or
+    // nothing). Applied before every early return so all paths are covered.
+    const prepared: ChatRequest = {
+      ...request,
+      __serverOfferedToolNames: undefined,
+      [SERVER_ATTACHED_TOOL_NAMES]: undefined,
+      // R1-31: tools executed by the strategies run for this tenant (strategy-tool-executor).
+      [REQUEST_TENANT]: { organizationId: context.organizationId, userId: context.userId },
+    };
+    const clientTools = Array.isArray(request.tools) ? request.tools : [];
+    const hasClientTools = clientTools.length > 0;
+    if (hasClientTools && process.env.TOOLS_CLIENT_MERGE_DISABLED === '1') return prepared;
     const recommended = context.triage?.executionPlan?.recommendedTools;
-    if (!recommended?.length) return request;
+    // I4 (A05b §4(iii)/G9): the strategy_invoke offer is deterministic like
+    // the media_plan one (flag-gated, not triage-driven), so the early
+    // return below must not bypass it.
+    const strategyToolOfferApplicable = isStrategyToolEnabled();
+    if (
+      !recommended?.length &&
+      !context.__mediaPlannerToolAccess &&
+      !strategyToolOfferApplicable
+    ) {
+      return prepared;
+    }
 
     // Security review fix (defense-in-depth): even though the triage prompt
     // only shows the auto-recommendable subset, enforce it here too — a
@@ -5036,10 +6323,12 @@ export class OrchestrationEngine {
     // server-filesystem tool (read_file, write_file, grep_search, ...) to a
     // request whose client never asked for tools. Both sides now read the
     // SAME registry-derived rule (`isAutoRecommendable`) instead of a
-    // hardcoded name list that could drift from the prompt (LOTE AO).
+    // hardcoded name list that could drift from the prompt.
     const safeNames = new Set(toolRegistry.listTriageRecommendableTools().map((t) => t.name));
     const tools: Tool[] = [];
-    for (const name of recommended) {
+    const serverOffered: string[] = [];
+    const triageAttached: string[] = [];
+    for (const name of recommended ?? []) {
       if (!safeNames.has(name)) continue;
       const reg = toolRegistry.get(name);
       if (!reg) continue;
@@ -5051,9 +6340,93 @@ export class OrchestrationEngine {
           parameters: TRIAGE_RECOMMENDABLE_TOOL_SCHEMAS[reg.name] ?? GENERIC_TOOL_PARAM_SCHEMA,
         },
       });
+      triageAttached.push(reg.name);
     }
-    if (tools.length === 0) return request;
-    return { ...request, tools };
+
+    // F3 (2026-10-19): server-side `media_plan` offer. Deterministic, NOT
+    // triage-recommendable (the tool stays out of the auto-attach surface —
+    // it fans out into multiple billable generations). Offered only when the
+    // engine resolved toolAccess for this request (`__mediaPlannerToolAccess`
+    // — media-shaped request AND global flag or org canary) and the client
+    // sent no tools of its own. The stamp below is the PROVENANCE marker the
+    // single-voter authorization in `executeModelWithTools` requires.
+    if (context.__mediaPlannerToolAccess) {
+      const reg = toolRegistry.get('media_plan');
+      if (reg && !tools.some((t) => t.function?.name === 'media_plan')) {
+        tools.push({
+          type: 'function',
+          function: {
+            name: reg.name,
+            description: reg.description,
+            parameters: MEDIA_PLAN_TOOL_PARAM_SCHEMA,
+          },
+        });
+        serverOffered.push('media_plan');
+      }
+    }
+
+    // I4 (A05b §4(iii)/G9): server-side `strategy_invoke` offer — without it
+    // the tool is registered (handler, quorumOnly mode, caps, ledger) but no
+    // model ever sees its definition, making the Fase 1 strategy-tool flip
+    // inert (no traffic path can ever produce a delegation). Deterministic,
+    // NOT triage-recommendable (category 'workflow' — same rationale as
+    // media_plan: billable fan-out). Execution stays quorumOnly per the
+    // documented policy: a nested orchestration is billable, so a majority
+    // of the collective's voters must independently propose the tool NAME
+    // before it fires (single-voter authorization is deliberately NOT
+    // granted — see single-model-strategy.ts). Bounded regardless: nesting
+    // depth, per-run invocation cap, inherited deadline and budget. Opt-out:
+    // STRATEGY_TOOL_ENABLED=false suppresses the offer AND the execution.
+    if (isStrategyToolEnabled()) {
+      const reg = toolRegistry.get('strategy_invoke');
+      if (reg && !tools.some((t) => t.function?.name === 'strategy_invoke')) {
+        tools.push({
+          type: 'function',
+          function: {
+            name: reg.name,
+            description: reg.description,
+            parameters: STRATEGY_INVOKE_TOOL_PARAM_SCHEMA,
+          },
+        });
+        serverOffered.push('strategy_invoke');
+        recordStrategyInvokeOffer();
+      }
+    }
+
+    if (tools.length === 0) return prepared;
+
+    // Client-tools merge path (see doc comment): client wins collisions, and
+    // the provenance stamp is computed AFTER the filter — a server tool the
+    // client shadowed must never be stamped (the stamp authorizes
+    // single-voter auto-execution, and the model would be seeing the
+    // client's schema for that name, not the server's).
+    if (hasClientTools) {
+      const clientNames = new Set(
+        clientTools
+          .map((t) => (typeof t?.function?.name === 'string' ? t.function.name : ''))
+          .filter(Boolean)
+      );
+      const serverAdditions = tools.filter((t) => !clientNames.has(t.function?.name ?? ''));
+      const survivedNames = new Set(serverAdditions.map((t) => t.function?.name));
+      const offered = serverOffered.filter((name) => survivedNames.has(name));
+      const attached = [...triageAttached, ...serverOffered].filter((name) =>
+        survivedNames.has(name)
+      );
+      return {
+        ...prepared,
+        tools: [...clientTools, ...serverAdditions],
+        __serverOfferedToolNames: offered.length > 0 ? offered : undefined,
+        [SERVER_ATTACHED_TOOL_NAMES]: attached.length > 0 ? attached : undefined,
+      };
+    }
+
+    const attached = [...triageAttached, ...serverOffered];
+    return {
+      ...prepared,
+      tools,
+      __serverOfferedToolNames: serverOffered.length > 0 ? serverOffered : undefined,
+      [SERVER_ATTACHED_TOOL_NAMES]: attached.length > 0 ? attached : undefined,
+    };
   }
 
   private applyTriageTaskType(
@@ -5198,6 +6571,7 @@ export class OrchestrationEngine {
     const imagesOrchestrationImport = import('@/services/images-orchestration-service.js');
     const fileGenerationServiceImport = import('@/services/file-generation-service.js');
     const filesServiceImport = import('@/services/files-service.js');
+    const collectiveStrategyGateImport = import('@/core/coordination/collective-strategy-gate.js');
 
     // ✅ FIX: Check if model was explicitly specified by user
     // Use type-safe helper instead of type casting
@@ -5528,11 +6902,73 @@ export class OrchestrationEngine {
     // ── Cascade: client-explicit (Layer 1) > inference (Layer 3) ──────
     // Layer 2 (triage LLM) is applied later after triage runs
     const taskType = request.task_type || inferredTaskType;
-    // `let`, not `const`: long-context compaction (LOTE AW, see below) may
+    // `let`, not `const`: long-context compaction (see below) may
     // rewrite `request.messages` and recompute this value later in this
     // same function, before `context.contextSize` is read by anything.
     let contextSize = this.estimateContextSize(request);
-    const maxCost = typeof request.max_cost === 'number' ? request.max_cost : undefined;
+    // Without a client `max_cost`, an automatic decision is bounded by the
+    // implicit ceiling the wallet held for it (auto-implicit-ceiling.ts).
+    const implicitCeilingUsd = request.ailin_auto_billing?.implicitCeilingUsd;
+    const maxCost =
+      typeof request.max_cost === 'number'
+        ? request.max_cost
+        : typeof implicitCeilingUsd === 'number' && Number.isFinite(implicitCeilingUsd)
+          ? implicitCeilingUsd
+          : undefined;
+    // SOTA wave-4: the COGS margin guard finally reaches orchestration.
+    // `cogsBudgetUsd` existed in pricing-tiers with zero production consumers;
+    // for a `<strategy>:<tier>` target the engine computes the cap
+    // (revenue × (1 − marginTarget), 1k completion estimate — same house
+    // heuristic base-strategy scores with) and bounds `budget` by it. An
+    // explicit smaller user max_cost still wins; the cap only prevents the
+    // collective from eating margin the user never paid for.
+    // Flag-gated, DEFAULT ON since the auto-universal Fase 1 flips
+    // (2026-10-27) — an explicit `=false` restores exact legacy parity (no
+    // cap): legacy strategies read context.budget to pick cascade
+    // depth/downgrades, so operators who cannot tolerate the cap (even with
+    // the calibrated ceiling — a cold calibration table degrades to the
+    // static per-family budget) can still opt out. Consumers fall back to
+    // context.budget/maxCost when this is undefined.
+    const cogsBudgetEnabled = process.env.COLLECTIVE_COGS_BUDGET_ENABLED !== 'false';
+    // Sum-semantics fanout scaling (#1024): billed presets/composites price the
+    // fanout (ailin-consensus bills fanoutFactor 5, "same rate as
+    // consensus:medium"), so the STATIC COGS allowance must scale with the
+    // requested strategy's model count — a single-unit allowance compared
+    // against the 5-model sum estimate turned every alias consensus request
+    // into a guaranteed strategy_budget_exceeded 400. Cascading strategies
+    // stop at the first success (spend ≈ one unit) and the calibrated p95
+    // ceiling is fanout-inclusive already (it observes real per-request
+    // costs), so neither gets the multiplier.
+    const requestedFanout = (() => {
+      const name =
+        typeof request.strategy === 'string' && request.strategy !== 'auto'
+          ? (request.strategy as ExecutionStrategyName)
+          : undefined;
+      const meta = name ? this.strategies.get(name)?.getMetadata() : undefined;
+      return meta && !meta.isCascading && typeof meta.maxModels === 'number' ? meta.maxModels : 1;
+    })();
+    // Name (strategy, complexity) for the calibrated-ceiling lookup inside
+    // resolveRequestCogsBudgetUsd. The best
+    // signal at context-build time (pre-selection) is the REQUESTED family —
+    // the `<strategy>:<tier>` composite from ailin_alias, else the explicit
+    // wire strategy — and the house estimateComplexity heuristic; a cold
+    // calibration table degrades to the static per-family budget unchanged.
+    const cogsBudget = cogsBudgetEnabled
+      ? resolveRequestCogsBudgetUsd(request.ailin_tier, contextSize, undefined, {
+          strategy:
+            parseStrategyTier(request.ailin_alias)?.strategy ??
+            (typeof request.strategy === 'string' && request.strategy !== 'auto'
+              ? request.strategy
+              : undefined),
+          complexity: this.estimateComplexity(request),
+        }, requestedFanout)
+      : undefined;
+    const budgetCandidates = [maxCost, cogsBudget].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v)
+    );
+    const budget: number | undefined = budgetCandidates.length
+      ? Math.min(...budgetCandidates)
+      : undefined;
     const preferSpeed = request.prefer_speed ?? inferredPreferSpeed;
     const qualityTarget = request.quality_target; // Will be enriched by triage Layer 2
     const requiredCapabilities = runtimeConstraints?.requiredCapabilities?.length
@@ -5540,7 +6976,12 @@ export class OrchestrationEngine {
       : inferredCapabilities;
 
     // Enrich models with empirical performance data from ModelPerformanceTracker.
-    const enrichedModels = constrainedModels.map((m) => modelPerformanceTracker.applyToModel(m));
+    const rawEnriched = constrainedModels.map((m) => modelPerformanceTracker.applyToModel(m));
+    // Effective catalog costs (CFM_EFFECTIVE_COST, default ON): zero-priced
+    // catalog rows that are NOT evidenced free get a conservative estimate so
+    // selection/budget pre-flight never sees them as free. See
+    // src/services/catalog-effective-cost.ts.
+    const enrichedModels = applyEffectiveCatalogCosts(rawEnriched);
 
     // ── Build CapabilityInvoker for cross-modal strategy access ─────────
     // Strategies receive this in context.invoker and can call STT, TTS,
@@ -5567,16 +7008,37 @@ export class OrchestrationEngine {
     // consensus strategy can select the checker-verified candidate over an
     // unverified synthesis. A malformed spec resolves to null (task stays
     // unverified) — never throws, never falsely passes.
-    const { resolveAnswerChecker } = await answerCheckResolverImport;
+    const { resolveAnswerChecker, resolveExecutionCheck } = await answerCheckResolverImport;
     const answerVerifier = resolveAnswerChecker(runtimeConstraints?.answer_check) ?? undefined;
+    // `execution_tests` is not a text predicate: it travels separately to the
+    // strategy that runs candidates in the sandbox (verified-code).
+    const executionCheck = resolveExecutionCheck(runtimeConstraints?.answer_check) ?? undefined;
+
+    // D-01 (2026-10-23): resolve the per-family collective RUNTIME gate once
+    // per request, so the AUTOMATIC selection cascade (selectStrategyCore —
+    // sync) can police the same families the route gate polices on explicit
+    // `strategy` requests. With every env flag explicitly 'true' (prod
+    // posture) each family short-circuits on the raw env read — ZERO I/O;
+    // only the unset-default-ON case reaches the per-org canary read, which
+    // is cached (60s/org) inside the gate module, and a DB failure falls
+    // back to the default (fail-safe, never throws).
+    const { resolveCollectiveStrategyFamilyEnabled } = await collectiveStrategyGateImport;
+    const gatedCollectiveFamiliesAllowed = new Set<string>();
+    for (const family of GATED_COLLECTIVE_FAMILIES) {
+      if (await resolveCollectiveStrategyFamilyEnabled(organizationId, family)) {
+        gatedCollectiveFamiliesAllowed.add(family);
+      }
+    }
+    const experimentControls = resolveExperimentControls(request, organizationId);
 
     const context: OrchestrationContext = {
       organizationId,
       userId,
       requestId,
       models: enrichedModels,
-      budget: maxCost,
+      budget,
       maxCost,
+      cogsBudgetUsd: cogsBudget,
       preferSpeed,
       qualityTarget,
       taskType,
@@ -5597,28 +7059,32 @@ export class OrchestrationEngine {
       // `require()` was an `eslint-disable`-magnet that hid types.
       // `request.ablation_disable` is `string[]`; filter to the canonical
       // 10-literal `AblationComponent` union before constructing the flags.
-      ablationFlags: request.ablation_disable?.length
+      // R1-26: experiment controls apply only to the experiment role.
+      ablationFlags: experimentControls.ablationDisable?.length
         ? createAblationFlags(
-            request.ablation_disable.filter((c): c is AblationComponent =>
+            experimentControls.ablationDisable.filter((c): c is AblationComponent =>
               ALL_ABLATION_COMPONENTS.includes(c as AblationComponent)
             )
           )
         : undefined,
       // C3: Scoring policy override
       scoringPolicy:
-        (request.scoring_policy as import('@/core/validation/c3/scoring-policy').ScoringPolicy) ??
-        undefined,
+        (experimentControls.scoringPolicy as
+          | import('@/core/validation/c3/scoring-policy').ScoringPolicy
+          | undefined) ?? undefined,
       // LAT-1: opt-in to synchronous judge/learning (default defers for 'learning')
-      syncJudge: request.sync_judge === true,
+      syncJudge: experimentControls.syncJudge,
       // Best-of-N (#2): objective verifier + tie-break, resolved above from the
       // serializable ailin_constraints.answer_check. Undefined for open-ended tasks.
       answerVerifier,
       answerVerifierAmong: runtimeConstraints?.answer_check_among,
       answerVerifierScope: runtimeConstraints?.answer_check_scope,
       answerVerifierCompletionAnyOf: runtimeConstraints?.answer_check_completion_any_of,
+      ...(executionCheck ? { executionCheck } : {}),
+      __gatedCollectiveFamiliesAllowed: gatedCollectiveFamiliesAllowed,
     };
 
-    // ── Session/conversation affinity (LOTE AW, 2026-09) ──────────────────
+    // ── Session/conversation affinity (2026-09) ──────────────────
     // Read-before-triage: propose reusing whichever model actually served
     // the PRIOR turn of this same conversation, so 'auto' routing stops
     // silently hopping models turn-to-turn for reasons unrelated to the
@@ -5699,7 +7165,7 @@ export class OrchestrationEngine {
                 'Session affinity: reusing pinned model from prior turn'
               );
 
-              // ── Long-context compaction + delegation (LOTE AW + follow-up)
+              // ── Long-context compaction + delegation
               // Extracted into applyLongContextHandling() so this real
               // wiring (ContextCompactionService + pickDelegationModel
               // acting on one request) is unit/integration-testable without
@@ -5920,7 +7386,7 @@ export class OrchestrationEngine {
   /**
    * True when `plan` is a COMPOSITE multi-artifact media plan that
    * `executeCompositeMediaPlan` should run instead of the sequential
-   * `executeMultiStagePlan` loop (LOTE AT PR4, 2026-09-07).
+   * `executeMultiStagePlan` loop (added 2026-09-07).
    *
    * Two independent conditions must both hold, for defense in depth:
    *  1. `plan.compositeMediaModalities` (the EXPLICIT signal — see its doc
@@ -5951,8 +7417,8 @@ export class OrchestrationEngine {
   /**
    * Execute a COMPOSITE multi-artifact media plan: one independent
    * generation sub-task per detected modality, run in PARALLEL, assembled
-   * into a single multi-part response (LOTE AT PR4, 2026-09-07 — see the PR
-   * description for the full design rationale).
+   * into a single multi-part response (added 2026-09-07; the rest of this
+   * doc comment lays out the full design rationale).
    *
    * Closes two review findings from the original media-generation-delegation
    * plan, scoped specifically to THIS pipeline (not every non-streaming
@@ -6320,7 +7786,14 @@ export class OrchestrationEngine {
     // legitimate retry-shaped stage still runs.
     const succeededMediaStageKeys = new Set<string>();
 
-    for (let i = 0; i < plan.stages.length; i++) {
+    if (plan.stages.length > MAX_TRIAGE_PLAN_STAGES) {
+      this.log.warn(
+        { requestId, planned: plan.stages.length, executed: MAX_TRIAGE_PLAN_STAGES },
+        'Triage plan exceeds the stage cap — extra stages dropped'
+      );
+    }
+    const executedStageCount = Math.min(plan.stages.length, MAX_TRIAGE_PLAN_STAGES);
+    for (let i = 0; i < executedStageCount; i++) {
       const stage = plan.stages[i];
       this.log.info(
         {
@@ -6331,7 +7804,7 @@ export class OrchestrationEngine {
           roleCount: stage.modelRoles.length,
           totalRoles: stage.modelRoles.reduce((sum, r) => sum + r.count, 0),
         },
-        `Executing stage ${i + 1}/${plan.stages.length}: "${stage.name}"`
+        `Executing stage ${i + 1}/${executedStageCount}: "${stage.name}"`
       );
 
       // Media-generation stage (image_generation/video_generation/
@@ -6390,8 +7863,36 @@ export class OrchestrationEngine {
         continue;
       }
 
-      // Resolve the strategy for this stage
-      const stageStrategy = this.strategies.get(stage.strategy) || this.strategies.get('single');
+      // Resolve the strategy for this stage through the same admission as
+      // automatic selection (free-tier cap, family gate, auto policy); the
+      // triage LLM's stage.strategy is free text and never trusted as-is.
+      const stageAdmission = admitPlanStageStrategy(stage.strategy, {
+        isRegistered: (name) => this.strategies.has(name as ExecutionStrategyName),
+        familyGateAllows: (name) => this.familyGateAllows(context, name),
+        admissionAllows: (name) => {
+          const candidate = this.strategies.get(name as ExecutionStrategyName);
+          return (
+            !!candidate &&
+            evaluateAdmission(name, this.autoPolicyGateFor(originalRequest, context, candidate))
+              .allowed
+          );
+        },
+        freeTierScope: originalRequest.ailin_free_tier_scope === true,
+      });
+      if (stageAdmission.refusedBecause) {
+        this.log.warn(
+          {
+            requestId,
+            stage: i + 1,
+            requestedStrategy: stage.strategy,
+            executedStrategy: stageAdmission.strategy,
+            reason: stageAdmission.refusedBecause,
+          },
+          'Triage plan stage strategy refused by admission — degraded'
+        );
+      }
+      const stageStrategy =
+        this.strategies.get(stageAdmission.strategy) || this.strategies.get('single');
       if (!stageStrategy) {
         this.log.error(
           { stage: stage.name, strategy: stage.strategy },
@@ -6399,7 +7900,7 @@ export class OrchestrationEngine {
         );
         continue;
       }
-      this.injectProviderRegistry(stageStrategy);
+      this.injectProviderRegistry(stageStrategy, context);
 
       // Build stage-specific request with accumulated context and SOTA system prompts
       const stageMessages = [...originalRequest.messages];
@@ -6474,7 +7975,7 @@ export class OrchestrationEngine {
         if (stageOutput) {
           accumulatedContext += `\n\n### Stage "${stage.name}" output:\n${stageOutput}`;
 
-          // LOTE AS artifact-modality fix (2026-09-06): promote a fenced
+          // Artifact-modality fix (2026-09-06): promote a fenced
           // svg/mermaid deliverable to a first-class AilinArtifact. See
           // detectFencedDeliverableArtifact's doc comment for the scoping
           // rationale. The original text response is left untouched —
@@ -6542,7 +8043,7 @@ export class OrchestrationEngine {
         // Use single strategy for continuation
         const singleStrategy = this.strategies.get('single');
         if (singleStrategy) {
-          this.injectProviderRegistry(singleStrategy);
+          this.injectProviderRegistry(singleStrategy, context);
           try {
             const contResult = await singleStrategy.execute(continuationRequest, context);
             const contContent = contResult.finalResponse.choices?.[0]?.message?.content || '';
@@ -6602,9 +8103,9 @@ export class OrchestrationEngine {
       artifacts: artifacts.length > 0 ? artifacts : undefined,
       metadata: {
         multiStage: true,
-        stagesExecuted: plan.stages.length,
+        stagesExecuted: executedStageCount,
         mediaStagesExecuted: artifacts.length,
-        stageNames: plan.stages.map((s) => s.name),
+        stageNames: plan.stages.slice(0, executedStageCount).map((s) => s.name),
         ...(anyStageSucceeded
           ? {}
           : { degraded: true, degraded_reason: 'multi_stage_all_stages_failed' }),
@@ -6705,15 +8206,15 @@ export class OrchestrationEngine {
         );
       }
       if (modality === 'video') {
-        // LOTE AS finding #3 fix (2026-09-06): forward the structured video
+        // Structured-attribute fix (2026-09-06): forward the structured video
         // attributes triage extracted (see TRIAGE_SYSTEM_PROMPT's
         // duration/resolution/aspect_ratio/audio_requested rule) instead of
         // only {prompt, responseFormat}.
         //
-        // 2026-09-09 follow-up fixes (Package A):
+        // 2026-09-09 follow-up fixes:
         //   1. `stage.resolution` now maps onto the invoker's dedicated
-        //      `resolution` field, not `size` — a same-day LATER commit (LOTE
-        //      AS Part 1, "fix dead options bag, wire soundtrack/resolution")
+        //      `resolution` field, not `size` — a same-day LATER commit
+        //      ("fix dead options bag, wire soundtrack/resolution")
         //      added that field and wired it to BytePlus's real RESOLUTIONS
         //      enum / Google Veo's resolution param, but this call site was
         //      never updated to use it and kept stuffing the value into the
@@ -6987,11 +8488,27 @@ export class OrchestrationEngine {
       role: 'media_generator',
       request: { messages: [{ role: 'user', content: prompt }] },
       response: syntheticResponse,
+      // `cost` itself stays a plain 0 regardless of the flag below: it feeds
+      // `executeMultiStagePlan`'s `totalCost` accumulator, which IS the real
+      // wallet-debit basis (`OrchestrationResult.totalCost` -> trackChatUsage
+      // -> debitChatRequest) whenever this stage runs inside a plan that also
+      // has priced text stages. Widening this to `null`/undefined, or giving
+      // `ModelExecution.cost` an optional type (136+ read sites across the
+      // codebase), is a materially different, billing-adjacent change — out
+      // of scope here. Only the LABEL below is corrected.
       cost: 0,
-      costSource: 'unknown_modality_pricing',
+      costSource: isMediaCostNullOnUnknownEnabled() ? 'missing' : 'unknown_modality_pricing',
       durationMs,
       success: true,
     };
+    // The charged value above is fixed at zero for generated media. Count it so
+    // the gap is visible; `file` stages are excluded (no media-provider spend).
+    if (modality === 'image' || modality === 'video' || modality === 'audio') {
+      recordMediaUnbilled({
+        path: 'triage_media_stage',
+        modality: modality === 'audio' ? 'audio_tts' : modality,
+      });
+    }
     return { artifact, execution, cost: 0, summaryText, syntheticResponse };
   }
 
@@ -7150,8 +8667,12 @@ export class OrchestrationEngine {
     const completionTokens = response.usage?.completion_tokens ?? 0;
     const totalTokens = response.usage?.total_tokens ?? promptTokens + completionTokens;
 
+    // Single application point of the output-side identity leak guard: every
+    // strategy's final non-streaming response passes through here. Inert unless
+    // IDENTITY_LEAK_GUARD_MODE is shadow/enforce; see identity-leak-guard-response.ts
+    // for the rollout contract and what is not covered (streaming, semantic cache).
     return {
-      ...response,
+      ...applyIdentityLeakGuard(response, this.log),
       usage: {
         prompt_tokens: promptTokens,
         completion_tokens: completionTokens,
@@ -7300,6 +8821,72 @@ export class OrchestrationEngine {
         },
       } as ChatResponse;
     }
+  }
+
+  /**
+   * Attach the OrchestrationResult → AilinMetadata projection to the FINAL
+   * chunk yielded by the non-streaming-strategy branch of executeStream().
+   *
+   * The streaming path never runs chat-request-processor's projection (and
+   * nothing else built the bag): before this, the final chunk of a streamed
+   * collective (consensus etc.) carried NO ailin_metadata beyond the R3 run
+   * annotations — `strategy_used` never reached the wire, so downstream
+   * provenance consumers (the chat's `collective_execution` StatusHistory
+   * summary keys off exactly that field) silently lost the run's provenance
+   * while the same answer on the non-streaming path carried it. Seen live
+   * 2026-10-21 via the chat→ci free-tier path.
+   *
+   * Model identity is SAFE by construction: applyBranding() runs AFTER this
+   * on the wire chunk and redacts `models_used`/`_internal` exactly as it
+   * does for every other response (AILIN_HIDE_MODELS in prod); `strategy_used`
+   * is deliberately branding-transparent (the observer narration already
+   * names the strategy on the same stream). Existing keys win — this is a
+   * fill-in for the missing projection, not an override.
+   */
+  private withFinalChunkMetadata(result: OrchestrationResult): ChatResponse {
+    const modelNames = result.modelsUsed
+      .map((execution) => execution.modelName)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
+    // As-served models (A10c item 6): names of the models that actually served
+    // each role (fallback substitutions included) — distinct from models_used
+    // (the full attempt chain). Existing wire keys always win.
+    const servedNames = this.computeModelsServed(result)
+      .map((m) => m.modelName ?? m.modelId)
+      .filter((name): name is string => typeof name === 'string' && name.length > 0);
+    const meta = result.metadata ?? {};
+    const asString = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.length > 0 ? v : undefined;
+    const existing = (result.finalResponse.ailin_metadata ?? {}) as Partial<AilinMetadata> &
+      Record<string, unknown>;
+    // Built as a Partial<AilinMetadata> intersection so the final cast to the
+    // metadata union stays a plain overlap-safe widening.
+    const projected: Partial<AilinMetadata> & Record<string, unknown> = {
+      ...existing,
+      strategy_used: existing.strategy_used ?? result.strategyUsed,
+      models_used: existing.models_used ?? modelNames,
+      models_served:
+        (existing.models_served as string[] | undefined) ??
+        (servedNames.length > 0 ? servedNames : modelNames),
+      model_count: existing.model_count ?? modelNames.length,
+      execution_time_ms: existing.execution_time_ms ?? result.totalDuration,
+      cost_usd: existing.cost_usd ?? result.totalCost,
+      aggregation_method: existing.aggregation_method ?? resolveAggregationMethod(meta),
+      // CI-CHAT-0010c — the [DEGRADED] placeholder must be machine-detectable
+      // on the wire, not just as a content-string prefix. Same completion-shaped
+      // contract as withStreamRecoveryMetadata() and the non-streaming projection
+      // (chat-request-processor): deliberately NO `type` discriminator, which
+      // would make branding skip model-name redaction and responses-routes drop
+      // the buffered answer.
+      degraded: existing.degraded ?? meta.degraded === true,
+      degraded_reason: existing.degraded_reason ?? asString(meta.degraded_reason),
+      // Synthesizer-failed recovery (2026-11): explicit, never overloads
+      // `degraded`. Existing keys win, as for every field above.
+      ...(existing.answer_recovered === undefined ? projectAnswerRecovery(meta) : {}),
+    };
+    return {
+      ...result.finalResponse,
+      ailin_metadata: projected as ChatResponse['ailin_metadata'],
+    };
   }
 
   /**
@@ -7747,14 +9334,7 @@ export class OrchestrationEngine {
           const fallbackResponse = this.ensureResponseUsage(fallbackResponseRaw);
           const durationMs = Date.now() - fallbackStart;
           const usable = this.hasUsableAssistantResponse(fallbackResponse);
-          const cost = Math.max(
-            0,
-            adapter.calculateCost(
-              candidate.model,
-              fallbackResponse.usage?.prompt_tokens ?? 0,
-              fallbackResponse.usage?.completion_tokens ?? 0
-            )
-          );
+          const cost = Math.max(0, usageCostUsd(adapter, candidate.model, fallbackResponse.usage));
 
           if (!usable) {
             this.log.warn(
@@ -7854,7 +9434,7 @@ export class OrchestrationEngine {
   private selectStrategy(
     request: ChatRequest,
     context: OrchestrationContext
-  ): { strategy: BaseStrategy; selectionSource: string } {
+  ): StrategySelection<BaseStrategy> {
     const selection = this.selectStrategyCore(request, context);
     if (selection.selectionSource === 'explicit') return selection;
 
@@ -7901,6 +9481,64 @@ export class OrchestrationEngine {
   }
 
   /**
+   * Admission gate input for the current request/strategy pair (I4).
+   * The cost estimate is only computed when a budget exists — it is the
+   * sole consumer of the estimate, mirroring the explicit-path pre-flight
+   * (same estimation-set semantics: full pool for cascading strategies,
+   * maxModels slice for sum-semantics ones).
+   *
+   * The COGS ceiling and speed preference are carried alongside the
+   * policy fields so the contextual admission gate sees the full request
+   * budget picture; while the contextual predicates are inert they have
+   * no effect on the decision.
+   */
+  private autoPolicyGateFor(
+    request: ChatRequest,
+    context: OrchestrationContext,
+    strategy?: BaseStrategy
+  ): AdmissionGateInput {
+    const budgetUsd = context.budget ?? context.maxCost;
+    let estimatedCostUsd: number | undefined;
+    if (strategy && budgetUsd !== undefined) {
+      const metadata = strategy.getMetadata();
+      const estimationSet = metadata.isCascading
+        ? context.models
+        : context.models.slice(0, metadata.maxModels);
+      estimatedCostUsd = strategy.calculateEstimatedCost(
+        estimationSet,
+        context.contextSize,
+        1000
+      );
+    }
+    return {
+      budgetUsd,
+      estimatedCostUsd,
+      complexity: this.estimateComplexity(request),
+      qualityTarget: context.qualityTarget,
+      cogsCeilingUsd: context.cogsBudgetUsd,
+      preferSpeed: context.preferSpeed,
+      taskType: context.taskType,
+    };
+  }
+
+  /**
+   * D-01 (2026-10-23): whether a selection source may run `name`. Gated
+   * collective families (wave-3 runtime gate) require the per-family flag —
+   * env OR org canary — precomputed per request in buildContext
+   * (`__gatedCollectiveFamiliesAllowed`). A context that predates the
+   * precompute (hand-made fixtures, nested paths) falls back to the pure env
+   * read: still enforcing the current default-ON-with-explicit-opt-out
+   * posture, just without the canary half.
+   */
+  private familyGateAllows(context: OrchestrationContext, name: string): boolean {
+    if (!isGatedCollectiveFamily(name)) return true;
+    if (context.__gatedCollectiveFamiliesAllowed) {
+      return context.__gatedCollectiveFamiliesAllowed.has(name);
+    }
+    return collectiveStrategyEnabledFromEnv(name as StrategyFamily);
+  }
+
+  /**
    * Core strategy selection cascade (explicit → triage → archive → pareto →
    * bandit → heuristic).
    * Returns both the strategy and the selection source as a request-scoped tuple
@@ -7910,12 +9548,27 @@ export class OrchestrationEngine {
   private selectStrategyCore(
     request: ChatRequest,
     context: OrchestrationContext
-  ): { strategy: BaseStrategy; selectionSource: string } {
+  ): StrategySelection<BaseStrategy> {
     // If strategy explicitly requested, use it
     if (request.strategy && request.strategy !== 'auto') {
       const requestedStrategy = request.strategy as ExecutionStrategyName;
       const strategy = this.strategies.get(requestedStrategy);
       if (strategy) {
+        // D-01: the route gate already fails closed on explicit wire requests;
+        // this repeat closes the INTERNAL dispatchers (strategy_invoke, nested
+        // contexts) that reach the cascade directly. Same 403 contract.
+        if (!this.familyGateAllows(context, requestedStrategy)) {
+          throw Object.assign(
+            new Error(
+              `The '${requestedStrategy}' collective strategy is not enabled for this organization yet.`
+            ),
+            {
+              statusCode: 403,
+              code: 'strategy_gate_disabled',
+            }
+          );
+        }
+
         const metadata = strategy.getMetadata();
 
         // Explicit user strategy must not silently downgrade to another strategy.
@@ -7970,7 +9623,11 @@ export class OrchestrationEngine {
           );
         }
 
+        // A4-07: an explicit request deliberately skips the contextual
+        // admission choke point (user-composition path) — counted, not silent.
+        recordAdmissionBypass({ strategy: requestedStrategy, path: 'explicit_request' });
         return { strategy, selectionSource: 'explicit' };
+
       }
 
       throw Object.assign(
@@ -7984,10 +9641,28 @@ export class OrchestrationEngine {
 
     if (context.triage?.recommendedStrategy) {
       const recommended = this.strategies.get(context.triage.recommendedStrategy);
-      // SAC-01: explicit-only strategies must never be reached by an automatic path
-      if (
+      // D-01: the per-family runtime gate polices AUTOMATIC dispatch too — a
+      // triage recommendation for a gated family whose flag is off falls
+      // through to the next selection source exactly like an unsuitable one.
+      if (recommended && !this.familyGateAllows(context, recommended.getMetadata().name)) {
+        this.log.warn(
+          {
+            requestId: context.requestId,
+            family: recommended.getMetadata().name,
+            source: 'triage',
+          },
+          'Auto-dispatch blocked: collective strategy family is behind a disabled runtime gate'
+        );
+      }
+      // SAC-01/I4: automatic paths consult STRATEGY_AUTO_POLICY — explicit-
+      // level strategies are never auto-run; gated/strong_gate must pass the
+      // budget/heavy-signal pre-flight.
+      else if (
         recommended &&
-        isAutoSelectableStrategy(recommended.getMetadata().name) &&
+        evaluateAdmission(
+          recommended.getMetadata().name,
+          this.autoPolicyGateFor(request, context, recommended)
+        ).allowed &&
         recommended.isSuitable(request, context)
       ) {
         this.log.debug(
@@ -8014,22 +9689,52 @@ export class OrchestrationEngine {
       : configurationArchive.getRecommendation(taskType, complexity, triagePreference);
     if (archiveRec) {
       const archiveStrategy = this.strategies.get(archiveRec.strategy as ExecutionStrategyName);
-      if (
-        archiveStrategy &&
-        isAutoSelectableStrategy(archiveStrategy.getMetadata().name) &&
-        archiveStrategy.isSuitable(request, context)
-      ) {
+      if (archiveStrategy && !this.familyGateAllows(context, archiveStrategy.getMetadata().name)) {
         this.log.debug(
           {
             requestId: context.requestId,
-            selectedStrategy: archiveRec.strategy,
-            fitness: archiveRec.fitness.toFixed(4),
-            dimension: archiveRec.dimension,
+            family: archiveStrategy.getMetadata().name,
             source: 'configuration-archive',
           },
-          'Strategy selected from quality-diversity configuration archive'
+          'Auto-dispatch blocked: collective strategy family is behind a disabled runtime gate'
         );
-        return { strategy: archiveStrategy, selectionSource: 'archive' };
+      } else if (
+        archiveStrategy &&
+        evaluateAdmission(
+          archiveStrategy.getMetadata().name,
+          this.autoPolicyGateFor(request, context, archiveStrategy)
+        ).allowed &&
+        archiveStrategy.isSuitable(request, context)
+      ) {
+        // prefer_speed soft gate: skip heavy strategies (>= 3.0x) when user prefers speed.
+        // The skip is a soft signal — falls through to pareto/bandit, not a hard block.
+        if (
+          context.preferSpeed &&
+          (getStrategyAutoPolicy(archiveRec.strategy)?.maxCostMultiplier ?? 1) >= 3.0
+        ) {
+          this.log.debug(
+            {
+              requestId: context.requestId,
+              strategy: archiveRec.strategy,
+              maxCostMultiplier: getStrategyAutoPolicy(archiveRec.strategy)?.maxCostMultiplier,
+              source: 'configuration-archive',
+            },
+            'prefer_speed: skipping heavy archive candidate (maxCostMultiplier >= 3.0)'
+          );
+          selectionPreferSpeedSkipTotal.inc({ source: 'archive' });
+        } else {
+          this.log.debug(
+            {
+              requestId: context.requestId,
+              selectedStrategy: archiveRec.strategy,
+              fitness: archiveRec.fitness.toFixed(4),
+              dimension: archiveRec.dimension,
+              source: 'configuration-archive',
+            },
+            'Strategy selected from quality-diversity configuration archive'
+          );
+          return { strategy: archiveStrategy, selectionSource: 'archive' };
+        }
       }
     }
 
@@ -8046,41 +9751,98 @@ export class OrchestrationEngine {
     };
     const paretoPreference = preferenceMap[triagePreference] ?? 'balanced';
     // C3 P0.2: Skip Pareto when ablated
-    const paretoCandidate = context.ablationFlags?.disabled?.has('pareto')
+    const paretoCandidate = isParetoFrontierSkipped(context.ablationFlags?.disabled?.has('pareto'))
       ? null
       : getBestFromFrontier(taskType, complexity, paretoPreference);
     if (paretoCandidate) {
       const paretoStrategy = this.strategies.get(paretoCandidate.strategy as ExecutionStrategyName);
-      if (
-        paretoStrategy &&
-        isAutoSelectableStrategy(paretoStrategy.getMetadata().name) &&
-        paretoStrategy.isSuitable(request, context)
-      ) {
+      if (paretoStrategy && !this.familyGateAllows(context, paretoStrategy.getMetadata().name)) {
         this.log.debug(
           {
             requestId: context.requestId,
-            selectedStrategy: paretoCandidate.strategy,
-            quality: paretoCandidate.objectives.quality.toFixed(4),
-            successRate: paretoCandidate.objectives.successRate.toFixed(4),
-            preference: paretoPreference,
+            family: paretoStrategy.getMetadata().name,
             source: 'pareto-frontier',
           },
-          'Strategy selected from Pareto frontier (OI-09)'
+          'Auto-dispatch blocked: collective strategy family is behind a disabled runtime gate'
         );
-        return { strategy: paretoStrategy, selectionSource: 'pareto' };
+      } else if (
+        paretoStrategy &&
+        evaluateAdmission(
+          paretoStrategy.getMetadata().name,
+          this.autoPolicyGateFor(request, context, paretoStrategy)
+        ).allowed &&
+        paretoStrategy.isSuitable(request, context)
+      ) {
+        // prefer_speed soft gate: skip heavy strategies (>= 3.0x) when user prefers speed.
+        // The skip is a soft signal — falls through to bandit, not a hard block.
+        if (
+          context.preferSpeed &&
+          (getStrategyAutoPolicy(paretoCandidate.strategy)?.maxCostMultiplier ?? 1) >= 3.0
+        ) {
+          this.log.debug(
+            {
+              requestId: context.requestId,
+              strategy: paretoCandidate.strategy,
+              maxCostMultiplier: getStrategyAutoPolicy(paretoCandidate.strategy)?.maxCostMultiplier,
+              source: 'pareto-frontier',
+            },
+            'prefer_speed: skipping heavy pareto candidate (maxCostMultiplier >= 3.0)'
+          );
+          selectionPreferSpeedSkipTotal.inc({ source: 'pareto' });
+        } else {
+          this.log.debug(
+            {
+              requestId: context.requestId,
+              selectedStrategy: paretoCandidate.strategy,
+              quality: paretoCandidate.objectives.quality.toFixed(4),
+              successRate: paretoCandidate.objectives.successRate.toFixed(4),
+              preference: paretoPreference,
+              source: 'pareto-frontier',
+            },
+            'Strategy selected from Pareto frontier (OI-09)'
+          );
+          return { strategy: paretoStrategy, selectionSource: 'pareto' };
+        }
       }
     }
 
     // Automatic strategy selection via Thompson Sampling Bandit (when available)
     // The bandit explores strategies probabilistically based on historical quality data.
-    // SAC-01: explicit-only strategies are excluded from the candidate pool so
-    // neither bandit exploration nor the heuristic fallback below can pick them.
+    // SAC-01/I4: the candidate pool is filtered by the auto policy table so
+    // neither bandit exploration nor the heuristic fallback below can pick an
+    // explicit-level strategy, nor a gated one whose budget pre-flight fails.
+    // D-01: the wave-3 per-family runtime gate filters the SAME pool — with
+    // every env flag off (prod default) the bandit never explores a gated
+    // collective arm, so no observation (reward or penalty) can accrue to it.
     const suitableStrategies = Array.from(this.strategies.values())
-      .filter((strategy) => isAutoSelectableStrategy(strategy.getMetadata().name))
-      .map((strategy) => ({
-        strategy,
-        score: strategy.scoreForRequest(request, context),
-      }))
+      .filter(
+        (strategy) =>
+          this.familyGateAllows(context, strategy.getMetadata().name) &&
+          evaluateAdmission(
+            strategy.getMetadata().name,
+            this.autoPolicyGateFor(request, context, strategy)
+          ).allowed
+      )
+      .map((strategy) => {
+        const name = strategy.getMetadata().name;
+        let score = strategy.scoreForRequest(request, context);
+        // prefer_speed latency predicate (SOFT signal): deprioritize heavy
+        // multi-stage strategies (policy cost ceiling >= 4x) by halving
+        // their heuristic score so they sort AFTER cheap equivalents in the
+        // fallback ordering below. Membership is untouched — the downstream
+        // score > 0 filter keeps passing (a positive score stays positive
+        // under ×0.5), so a heavy strategy remains selectable when no
+        // cheaper arm is suitable.
+        // Admission is NOT consulted here: the gate's preferSpeed field
+        // stays inert because this is selection ORDERING only, not an
+        // eligibility decision — a user asking for speed should see cheap
+        // arms first, not lose access to heavy ones. Hard pre-flights live
+        // exclusively in strategy-admission.ts.
+        if (context.preferSpeed && (getStrategyAutoPolicy(name)?.maxCostMultiplier ?? 1) >= 4) {
+          score *= 0.5;
+        }
+        return { strategy, score };
+      })
       .filter((s) => s.score > 0);
 
     if (suitableStrategies.length === 0) {
@@ -8095,17 +9857,26 @@ export class OrchestrationEngine {
     const candidateNames = suitableStrategies.map((s) => s.strategy.getMetadata().name);
 
     // Try bandit selection — only takes effect once enough observations exist
-    // C3 P0.2: Skip bandit when ablated — use random selection instead
-    const banditResult = context.ablationFlags?.disabled?.has('bandit')
-      ? strategyBandit.selectStrategy(taskType, complexity, candidateNames)
+    // C3 P0.2 / D-8 (A10c): when the bandit component is ablated, pick
+    // UNIFORMLY AT RANDOM instead of Thompson-sampling the posterior. The
+    // previous ternary called the SAME selectStrategy() in both branches, so
+    // the 'bandit' ablation was a silent no-op — every C3 experiment that
+    // contrasted "bandit on/off" measured nothing.
+    // The hasConfidence() gate is bypassed in the ablated branch on purpose:
+    // a uniformly-drawn arm that happens to lack observations must still win,
+    // otherwise the "random" baseline collapses back into the heuristic
+    // fallback and the ablation still isolates nothing.
+    // The 'ablation-random' label keeps experiment traces from attributing the
+    // uniformly-drawn arm to the learned bandit (A14 rec. 3).
+    const banditAblated = context.ablationFlags?.disabled?.has('bandit') === true;
+    const banditResult = banditAblated
+      ? strategyBandit.selectStrategyRandom(candidateNames)
       : strategyBandit.selectStrategy(taskType, complexity, candidateNames);
     if (banditResult) {
       const banditStrategy = this.strategies.get(banditResult.strategy as ExecutionStrategyName);
-      const banditHasConfidence = strategyBandit.hasConfidence(
-        taskType,
-        complexity,
-        banditResult.strategy
-      );
+      const banditHasConfidence =
+        banditAblated ||
+        strategyBandit.hasConfidence(taskType, complexity, banditResult.strategy);
       if (banditStrategy && banditHasConfidence) {
         this.log.debug(
           {
@@ -8113,11 +9884,17 @@ export class OrchestrationEngine {
             sampledScore: banditResult.sampledScore,
             taskType,
             complexity,
-            source: 'bandit',
+            source: banditAblated ? 'ablation-random' : 'bandit',
           },
-          'Strategy selected by Thompson Sampling bandit'
+          banditAblated
+            ? 'Strategy selected by uniformly-random ablation baseline'
+            : 'Strategy selected by Thompson Sampling bandit'
         );
-        return { strategy: banditStrategy, selectionSource: 'bandit' };
+        return {
+          strategy: banditStrategy,
+          selectionSource: banditAblated ? 'ablation-random' : 'bandit',
+          propensity: banditResult.propensity,
+        };
       }
     }
 
@@ -8144,6 +9921,26 @@ export class OrchestrationEngine {
   /**
    * Detect task type from request
    */
+  /**
+   * As-served provenance (A10c item 6): the model that EFFECTIVELY served each
+   * role — the last successful execution per role, including substitutions
+   * caused by fallback/retry chains — as opposed to `models_used`
+   * (result.modelsUsed / fallback_chain), which records the full ATTEMPT
+   * chain. This is what learning/analytics should attribute rewards to (D-9)
+   * and what `metadata.models_served` persists.
+   */
+  private computeModelsServed(result: OrchestrationResult): Array<{
+    role: ModelRole;
+    modelId?: string;
+    modelName?: string;
+  }> {
+    // 2026-11: keyed by (role, model), not by role. A consensus with three
+    // voters (all 'voter') or a debate with N 'debater's used to collapse to
+    // one participant per role, under-reporting the as-served roster of
+    // every collective run (the A07 protocol's identity basis).
+    return computeModelsServedFromExecutions(result.modelsUsed);
+  }
+
   private resolveFinalDecider(result: OrchestrationResult): {
     modelId?: string;
     modelName?: string;
@@ -8298,9 +10095,14 @@ export class OrchestrationEngine {
 
   /**
    * Inject provider registry into strategy
-   * This allows strategies to access provider adapters
+   * This allows strategies to access provider adapters.
+   * `context` is the per-request context of the execution being armed — it
+   * scopes the injected `getSiblingStrategy` closure to the same family gate
+   * the selection cascade applied (D-01 defense-in-depth). Call sites that
+   * arm a strategy outside a request leave it undefined; the closure then
+   * falls back to the pure-env gate read (fail-safe for gated families).
    */
-  private injectProviderRegistry(strategy: BaseStrategy): void {
+  private injectProviderRegistry(strategy: BaseStrategy, context?: OrchestrationContext): void {
     // Add method to get adapter for model
     // The method is optional and will be injected here
     // Using object property assignment with type-safe approach
@@ -8378,23 +10180,89 @@ export class OrchestrationEngine {
             }
           }
         }
-      return result?.adapter || null;
+        // TOOL-EMISSION GATE (ci#1005 wire-v3 follow-up, R4.2 residual §7.1):
+        // the FC probe above proves SHAPE ACCEPTANCE (its payload uses
+        // max_tokens:1 — emission is structurally impossible inside it), but
+        // run 8CQa3ZZKDp4LUPhNpqkea proved a model can accept tools +
+        // tool_choice and still answer in plain text: 200, clean contract,
+        // ZERO tool_call frames. This probe measures emission itself.
+        // Intentionally applies to DECLARED-FC models too — declared
+        // metadata describes the provider's API surface, not the model's
+        // observed behavior. Mode-gated (default 'off'):
+        //   shadow  → probe + metric + log only, candidate passes
+        //   enforce → a proven no-emission rejects the candidate so the
+        //             strategy walks to its next model. provider-dead and
+        //             null pass even in enforce (executor surfaces the real
+        //             failure; never empty the chain over an inconclusive
+        //             probe).
+        if (
+          result &&
+          (context.requiredCapabilities ?? []).includes('function_calling')
+        ) {
+          const emissionMode = getToolEmissionProbeMode();
+          if (emissionMode !== 'off') {
+            const emissionVerdict = await getToolEmissionVerdict(
+              result.adapter,
+              result.model.provider || model.provider || '',
+              model.id
+            );
+            if (emissionVerdict === false) {
+              this.log.info(
+                { modelId: model.id, resolvedProvider: result.model.provider, mode: emissionMode },
+                'tool-emission probe: model accepted the tools shape but did not emit a tool call — candidate flagged'
+              );
+              if (emissionMode === 'enforce') {
+                return null;
+              }
+            }
+          }
+        }
+      return result?.adapter ? (await import('@/core/byok/tenant-adapter')).resolveTenantAdapter(result.adapter, context.organizationId) : null;
     };
 
     // Cross-modal capability access is request-scoped via `context.invoker`
     // (built per-request in buildContext()), not a field on this shared
     // strategy singleton — see the comments in execute()/executeStream().
 
-    // Inject sibling strategy lookup for meta-strategies (adaptive, war-room)
+    // Inject sibling strategy lookup for meta-strategies (adaptive, war-room).
+    // The function now takes `ctx` as a parameter instead of closing over the
+    // `context` argument of injectProviderRegistry. The old closure-capture
+    // caused a race: concurrent requests calling injectProviderRegistry on the
+    // same singleton overwrote each other's closure, so request A's gate check
+    // ran with request B's OrchestrationContext (phase0 follow-up T3, 2026-10-25).
+    // callers must pass their per-request context explicitly (see adaptive-strategy.ts).
     type StrategyWithSiblings = BaseStrategy & {
-      getSiblingStrategy?: (name: string) => BaseStrategy | undefined;
+      getSiblingStrategy?: (name: string, ctx: OrchestrationContext) => BaseStrategy | undefined;
     };
     const strategyWithSiblings = strategy as StrategyWithSiblings;
-    strategyWithSiblings.getSiblingStrategy = (name: string): BaseStrategy | undefined => {
+    // D-01: callers that cannot thread a request context should pass an empty
+    // object cast to OrchestrationContext — familyGateAllows falls back to the
+    // pure-env read (default OFF for gated families).
+    strategyWithSiblings.getSiblingStrategy = (
+      name: string,
+      ctx: OrchestrationContext
+    ): BaseStrategy | undefined => {
+      // SAC-01/I4 (G4): sibling delegation is an automatic path driven by a
+      // meta-strategy (adaptive, war-room), not by the user — never hand out
+      // an explicit-level strategy here.
+      if (getStrategyAutoPolicy(name)?.autoPolicy === 'explicit') {
+        return undefined;
+      }
+      // D-01 defense-in-depth (Fase 0): sibling delegation is an automatic
+      // path — gated families must clear the same per-request gate the
+      // selection cascade applies. The calling meta-strategy also self-checks
+      // (adaptive does since Fase 0); this covers any future meta-strategy
+      // that forgets.
+      if (!this.familyGateAllows(ctx, name)) {
+        return undefined;
+      }
       const sibling = this.strategies.get(name as ExecutionStrategyName);
       if (sibling) {
-        // Ensure sibling also has provider registry injected
-        this.injectProviderRegistry(sibling);
+        // Ensure sibling also has provider registry injected — threaded with
+        // the caller's per-request context so its own sibling lookup is
+        // gated to the same request (recursive depth is bounded by the
+        // strategy graph, not by this function).
+        this.injectProviderRegistry(sibling, ctx);
       }
       return sibling;
     };
@@ -8419,6 +10287,95 @@ export class OrchestrationEngine {
    */
   getStrategy(name: ExecutionStrategyName): BaseStrategy | undefined {
     return this.strategies.get(name);
+  }
+
+  /**
+   * CI-CHAT-0002 (audit 2026-10-19): production wiring for the consensus
+   * output evaluator. Everything downstream already existed (env config →
+   * evaluator factory → ProviderLLMJudgeClient) but nothing ever called it
+   * outside tests, so prod always ran the Unavailable default and the LLM
+   * judge stayed LATENT_NOT_WIRED.
+   *
+   * Defaults are fail-safe: with no STRATEGY_EVALUATOR_MODE env (or
+   * mode='unavailable', or budget 0) this is a no-op and consensus keeps the
+   * Unavailable evaluator — no provider call can happen. Enabling requires
+   * explicit env opt-in:
+   *   STRATEGY_EVALUATOR_MODE=llm_judge|composite
+   *   STRATEGY_EVALUATOR_LLM_JUDGE_ENABLED=true
+   *   STRATEGY_EVALUATOR_LLM_JUDGE_MODEL_ID=<optional static pin>
+   *   STRATEGY_EVALUATOR_MAX_COST_USD=<hard budget per decision>
+   *
+   * MODEL_ID is OPTIONAL: when absent, the judge is resolved dynamically
+   * per decision from the live model catalog (capabilities + provider
+   * health + credits + cost, judge-role policy). Set it only to pin a
+   * specific model.
+   */
+  private wireConsensusEvaluator(strategy: ConsensusStrategy | undefined): void {
+    if (!strategy) return;
+    const evaluator = this.buildEnvironmentEvaluator('consensus');
+    if (evaluator) strategy.setEvaluator(evaluator);
+  }
+
+  /**
+   * Same evaluator wiring as consensus, plus the close-vote arbiter resolver:
+   * the arbitrator model comes from the SAME dynamic judge-role policy, so a
+   * safety quorum never has a voter grading its own output class when a
+   * judge-role model is available.
+   */
+  private wireSafetyQuorumEvaluator(strategy: SafetyQuorumStrategy | undefined): void {
+    if (!strategy) return;
+    const evaluator = this.buildEnvironmentEvaluator('safety-quorum');
+    if (evaluator) strategy.setEvaluator(evaluator);
+    strategy.setArbiterModelResolver(() => resolveConsensusJudgeModelId());
+  }
+
+  /**
+   * Same evaluator wiring as consensus: without it, war-room's qualityScore
+   * falls back to the specialist completion ratio instead of an LLM grade.
+   */
+  private wireWarRoomEvaluator(strategy: WarRoomStrategy | undefined): void {
+    if (!strategy) return;
+    const evaluator = this.buildEnvironmentEvaluator('war-room');
+    if (evaluator) strategy.setEvaluator(evaluator);
+  }
+
+  private buildEnvironmentEvaluator(
+    label: string
+  ): ReturnType<typeof createStrategyOutputEvaluator> | undefined {
+    const config = loadEvaluatorConfigFromEnv();
+    if (config.mode === 'unavailable') return undefined;
+
+    const llmClient = config.llmJudgeEnabled
+      ? new ProviderLLMJudgeClient({ registry: this.providerRegistry })
+      : undefined;
+
+    // Owner directive (2026-10-21): the judge is NEVER hardcoded to a
+    // single model/provider. When no STRATEGY_EVALUATOR_LLM_JUDGE_MODEL_ID
+    // pin is set, each decision resolves the judge dynamically from the
+    // live catalog via the same judge-role policy the strategies use.
+    const resolveJudgeModelId = llmClient
+      ? () =>
+          resolveConsensusJudgeModelId().then((id) => {
+            this.log.debug(
+              { resolvedJudgeModelId: id, strategy: label },
+              'Strategy judge resolved dynamically'
+            );
+            return id;
+          })
+      : undefined;
+
+    const evaluator = createStrategyOutputEvaluator(config, { llmClient, resolveJudgeModelId });
+    this.log.info(
+      {
+        strategy: label,
+        mode: config.mode,
+        judgeModelId: config.llmJudgeModelId,
+        judgeSelection: config.llmJudgeModelId ? 'static_env_pin' : 'dynamic_catalog',
+        maxCostUsd: config.maxCostUsd,
+      },
+      'Strategy evaluator wired from env config'
+    );
+    return evaluator;
   }
 
   /**

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * REGRESSION: the GLOBAL apiKeyAuthMiddleware (index.ts preHandler) resolves
+ * REGRESSION: the GLOBAL apiKeyAuthMiddleware (index.ts preValidation) resolves
  * the API key ITSELF via validateApiKeyAndGetUser() — it never calls
  * authenticate(). The forwarded-actor swap added to authenticate()'s
  * short-circuit (#724) was therefore dead code for ALL key-authed traffic:

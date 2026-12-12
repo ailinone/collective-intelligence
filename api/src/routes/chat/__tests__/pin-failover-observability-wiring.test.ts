@@ -26,11 +26,9 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readChatPathSource } from './chat-path-sources';
 
-const routesSource = readFileSync(
-  join(__dirname, '..', 'chat-routes.ts'),
-  'utf8'
-);
+const routesSource = readChatPathSource();
 
 describe('ci#765 defect 1: pin failover observability wiring (chat-routes streaming chain)', () => {
   it('derives pinnedRequest from the request before the candidate attempt loop', () => {

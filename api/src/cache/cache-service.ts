@@ -581,7 +581,13 @@ export class CacheService {
     }
 
     try {
-      const subscriber = getRedisClient().duplicate();
+      // A subscriber must queue its first command until the socket is up and
+      // must not inherit the fail-fast command timeout of the request client.
+      const subscriber = getRedisClient().duplicate({
+        enableOfflineQueue: true,
+        commandTimeout: undefined,
+        maxRetriesPerRequest: null,
+      });
       this.redisSubscriber = subscriber;
 
       await subscriber.subscribe(this.cacheBusChannel);

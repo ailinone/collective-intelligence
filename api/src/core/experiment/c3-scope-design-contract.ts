@@ -38,6 +38,17 @@
  * ABSOLUTE PROHIBITIONS:
  *   No C3 execution. No dryRun=false. No provider calls. No secrets.
  *   No schema changes. No package.json changes. No remote deploy.
+ *
+ * ────────────────────────────────────────────────────────────────────────────────
+ * DESIGN SPECIFICATION, NOT A PRODUCTION GATE: this file belongs to the 01C.1B
+ * offline design phase and is not consulted by any production code path. Its
+ * only importers are tests under `src/core/orchestration/__tests__/`. The guards
+ * that actually protect a real C3 run live in `experiment-runner.ts` and are
+ * wired in `startExperiment`: `assertJudgeInstrumentPinned`,
+ * `assertArmBudgetFeasible`, the `CreditGovernor` (`@/core/budget/credit-governor`)
+ * and the smart canary (`runSmartCanary` from `./policy`). Do not read the locks
+ * and constants below as an active gate.
+ * ────────────────────────────────────────────────────────────────────────────────
  */
 
 // ── Policy versioning ─────────────────────────────────────────────────────────
@@ -349,6 +360,11 @@ export type C3Baseline = (typeof C3_BASELINES)[number];
 // Quality source: benchlm+lmarena and AA (confirmed, not fabricated).
 // Pool separation invariant: judge NOT in synthesizer pool.
 
+// NEVER promote this fixed-pool pattern to production code: every model selection in
+// the product is dynamic, resolved from the live catalog. These pools are a documented,
+// intentional exception for the offline C3 experiment design only (see
+// C3_EXECUTION_AUTHORIZED = false above). If either id stops existing in the live
+// catalog, re-review the design before any dry-run.
 export const C3_SYNTHESIZER_POOL: readonly string[] = [
   'anthropic/claude-opus-4-7', // intelligenceIndex 57.3, quality 0.9625 (benchlm+lmarena)
 ];

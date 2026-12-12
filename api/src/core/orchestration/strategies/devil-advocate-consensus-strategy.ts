@@ -23,8 +23,16 @@ import {
   safeResponseContent,
   mergeArtifacts,
 } from '../base-strategy';
+import { renderPeerOutputs } from '../peer-output-blocks';
 import { resolvePreferredExecutor, assembleExecutors } from './preferred-model-helper';
-import { PROMPTS, ADAPTIVE_DEPTH_DIRECTIVE } from '../prompts/sota-system-prompts';
+import { compareDeciders } from './decider-selection';
+import { executeWithDeadline } from './deadline-signal';
+import { PROMPTS } from '../prompts/sota-system-prompts';
+import {
+  executionToFamilySignal,
+  familyRunTotals,
+  persistFamilyRunIfEnabled,
+} from './family-persist';
 import type {
   ChatRequest,
   ChatResponse,
@@ -34,10 +42,34 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import {
+  buildFinalWriterMessages,
+  collectiveTaskText,
+  renderClientTask,
+  taskContextTrace,
+} from '../task-context';
 
 const log = logger.child({ component: 'devil-advocate-consensus' });
 
 const TIMEOUT_MS = Number(process.env.DEVIL_ADVOCATE_TIMEOUT_MS ?? 300_000);
+
+/**
+ * Typed failure for the devil's-advocate pipeline. The critique phase is the
+ * strategy's raison d'être — a run that ships without dissent has silently
+ * degenerated into plain consensus at 4x the cost — so critique failure is
+ * FATAL after executeModelWithRetry's cross-provider fallbacks are exhausted,
+ * never a silent skip. The engine's streaming-recovery / empty-result recovery
+ * paths treat this like any other strategy throw.
+ */
+export class DevilAdvocateError extends Error {
+  constructor(
+    message: string,
+    readonly code: 'critique-failed' | 'no-critique-adapter'
+  ) {
+    super(message);
+    this.name = 'DevilAdvocateError';
+  }
+}
 
 export class DevilAdvocateConsensusStrategy extends BaseStrategy {
   getMetadata(): StrategyMetadata {
@@ -65,15 +97,9 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const startTime = Date.now();
-    return Promise.race([
-      this.executeCore(request, context, startTime),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Devil advocate timeout after ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
-      ),
-    ]);
+    return executeWithDeadline('Devil advocate', TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext, startTime)
+    );
   }
 
   private async executeCore(
@@ -102,7 +128,9 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
     const sorted = assembleExecutors(
       preference,
       Math.min(5, models.length),
-      (a, b) => (b.performance?.quality ?? 0.5) - (a.performance?.quality ?? 0.5)
+      // SOTA wave 4.2 decider-first (flag-gated; legacy parity when OFF).
+      // Synthesizer reads proposer outputs + the devil's critique.
+      (a, b) => compareDeciders(a, b, { legacyDefaultQuality: 0.5, fanInOutputs: 4 })
     );
     const synthesizer = sorted[0];
     const devilsAdvocate = sorted[1];
@@ -181,13 +209,16 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
 
     if (proposals.length === 0) return this.emptyResult(startTime, executions);
 
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
+    // `proposalsText` stays plain: the stream path's degraded fallback returns it
+    // to the caller verbatim. Only the prompts get the <voter_output> framing.
     const proposalsText = proposals
-      .map((p, i) => `### Proposal ${i + 1} (${p.name}):\n${p.content}`)
+      .map((p, i) => `### Proposal ${i + 1}:\n${p.content}`)
       .join('\n\n---\n\n');
+    const proposalsPrompt = renderPeerOutputs(
+      proposals.map((p) => ({ label: 'proposer', content: p.content })),
+      () => proposalsText
+    );
 
     this.emitObserverEvent(context, {
       type: 'round_complete',
@@ -196,29 +227,42 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
       summary: `${proposals.length} proposals received. Devil's advocate critiquing.`,
     });
 
-    // Phase 2: Devil's advocate critiques — via executeModel
+    // Phase 2: Devil's advocate critiques — retry + typed failure. An absent
+    // adapter for the #2-quality model means routing is broken, and a failed
+    // critique (after executeModelWithRetry's cross-provider fallbacks) fails
+    // the run rather than degrading it into unpriced plain consensus.
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
     const devilAdapter = await this.getAdapterForModel(devilsAdvocate, context);
-    let critique = '';
-    if (devilAdapter) {
-      const critiqueReq: ChatRequest = {
-        ...request,
-        messages: [
-          { role: 'system', content: PROMPTS.devilsAdvocate },
-          {
-            role: 'user',
-            content: `ORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS TO CRITIQUE:\n${proposalsText}`,
-          },
-        ],
-      };
-      const critiqueExec = await this.executeModel(
-        devilAdapter,
-        devilsAdvocate,
-        critiqueReq,
-        'critic'
+    if (!devilAdapter) {
+      throw new DevilAdvocateError(
+        `No adapter for devil's advocate model ${devilsAdvocate.id}`,
+        'no-critique-adapter'
       );
-      executions.push(critiqueExec);
-      critique = safeResponseContent(critiqueExec.response);
+    }
+    const critiqueReq: ChatRequest = {
+      ...request,
+      messages: [
+        { role: 'system', content: PROMPTS.devilsAdvocate },
+        {
+          role: 'user',
+          content: `ORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS TO CRITIQUE:\n${proposalsPrompt}`,
+        },
+      ],
+    };
+    const critiqueExec = await this.executeModelWithRetry(
+      devilAdapter,
+      devilsAdvocate,
+      critiqueReq,
+      'critic',
+      context
+    );
+    executions.push(critiqueExec);
+    const critique = safeResponseContent(critiqueExec.response);
+    if (!critiqueExec.success || !critique.trim()) {
+      throw new DevilAdvocateError(
+        `Devil's advocate critique failed (${critiqueExec.error ?? 'empty response'}) after retry/fallback`,
+        'critique-failed'
+      );
     }
 
     this.emitObserverEvent(context, {
@@ -235,18 +279,68 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
     // Phase 3: Synthesizer — via executeWithLeader
     const synthAdapter = await this.getAdapterForModel(synthesizer, context);
     if (!synthAdapter) throw new Error(`No adapter for synthesizer ${synthesizer.id}`);
-    const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
+    const reasoningTraces = reasoningEnabled
+      ? this.formatReasoningForSynthesizer(executions, { anonymize: true })
+      : '';
+    // The critic is another model too: its review reaches the synthesizer as
+    // quoted data (no second notice, the proposals block already carries it).
+    const criticReview = critique
+      ? renderPeerOutputs([{ label: 'critic', content: critique }], () => critique, {
+          notice: false,
+        })
+      : '(none)';
     const synthReq: ChatRequest = {
       ...request,
-      messages: [
+      // The synthesizer writes the answer the client receives: it gets the
+      // client's system prompt, history and media (task-context.ts).
+      messages: buildFinalWriterMessages(
         {
-          role: 'user',
-          content: `Synthesize the BEST answer.\n\nORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS:\n${proposalsText}\n\nCRITIC'S REVIEW:\n${critique || '(none)'}${reasoningTraces}\n\nProduce the definitive answer.\n${ADAPTIVE_DEPTH_DIRECTIVE}`,
+          request,
+          roleSystemPrompt: PROMPTS.devilAdvocateSynthesis,
+          instruction: `PROPOSALS:\n${proposalsPrompt}\n\nCRITIC'S REVIEW:\n${criticReview}${reasoningTraces}`,
         },
-      ],
+        () => [
+          {
+            role: 'user',
+            content: `${PROMPTS.devilAdvocateSynthesis}\n\nORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS:\n${proposalsPrompt}\n\nCRITIC'S REVIEW:\n${criticReview}${reasoningTraces}`,
+          },
+        ]
+      ).messages,
     };
     const synthExec = await this.executeModel(synthAdapter, synthesizer, synthReq, 'synthesizer');
     executions.push(synthExec);
+
+    // CI-CHAT-0018 — durable audit trail (best-effort, fire-and-forget;
+    // gated by the org's persistAuditTrail flag inside the helper).
+    void persistFamilyRunIfEnabled(context, {
+      strategy: 'devil-advocate-consensus',
+      rounds: 3,
+      stopReason: 'completed',
+      totalLatencyMs: Date.now() - startTime,
+      ...familyRunTotals(executions),
+      signals: [
+        ...executions
+          .filter((e) => e.role === 'proposer')
+          .map((e, i) =>
+            executionToFamilySignal(e, {
+              round: 1,
+              role: 'proposer',
+              decisionType: 'proposal',
+              participantIndex: i,
+            })
+          ),
+        executionToFamilySignal(critiqueExec, {
+          round: 2,
+          role: 'critic',
+          decisionType: 'critique',
+        }),
+        executionToFamilySignal(synthExec, {
+          round: 3,
+          role: 'synthesizer',
+          decisionType: 'synthesis',
+        }),
+      ],
+    });
 
     return {
       finalResponse: synthExec.response,
@@ -270,6 +364,7 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
       toolArtifacts: mergeArtifacts(executions),
       metadata: {
         strategy: 'devil-advocate-consensus',
+        task_context: taskContextTrace(renderClientTask(request.messages).report),
         proposers: proposers.length,
         proposals: proposals.length,
         devilsAdvocate: devilsAdvocate.id,
@@ -296,32 +391,41 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
   }
 
   /**
-   * PR3b scope note: this generator yields raw `ChatResponse` chunks directly —
-   * there is no `OrchestrationResult`/`metadata` object here to attach
-   * `mergeArtifacts()` output to (unlike `executeCore()` above). That final
-   * SSE-chunk `ailin_metadata` assembly lives in orchestration-engine.ts,
-   * out of scope for this change. The safeResponseContent() text-extraction
-   * fix below still applies (pure behavior-preserving substitution), but
-   * tool-call artifacts produced during a streamed run are not surfaced by
-   * this strategy today.
+   * Streaming variant of executeCore(). Parity contract with the non-streaming
+   * path: same role selection, same prompt slots/variant tagging, same critique
+   * retry + typed-failure semantics. Tool-call artifacts produced by proposers
+   * or the critic are surfaced on the wire as a completion-shaped metadata
+   * chunk (no `type` discriminator — see the yield site below) emitted BEFORE
+   * the first synthesis token.
    */
   async *executeStream(
     request: ChatRequest,
     context: OrchestrationContext
   ): AsyncGenerator<ChatResponse, void, unknown> {
+    const startTime = Date.now();
     const models = this.getEligibleModels(context);
     if (models.length < 3) throw new Error('Devil advocate requires at least 3 models');
     const preference = resolvePreferredExecutor(models, context, []);
     const sorted = assembleExecutors(
       preference,
       Math.min(5, models.length),
-      (a, b) => (b.performance?.quality ?? 0.5) - (a.performance?.quality ?? 0.5)
+      // SOTA wave 4.2 decider-first (flag-gated; legacy parity when OFF).
+      // Synthesizer reads proposer outputs + the devil's critique.
+      (a, b) => compareDeciders(a, b, { legacyDefaultQuality: 0.5, fanInOutputs: 4 })
     );
     const synthesizer = sorted[0];
     const devilsAdvocate = sorted[1];
     const proposers = sorted.slice(2);
     const reasoningEnabled = this.isReasoningEnabled(request);
-    const proposerSystemPrompt = this.withReasoningPrompt(PROMPTS.consensusVoter(), request);
+
+    // F3-EXPAND parity: resolve slots + variant exactly like executeCore() —
+    // streamed runs otherwise bypass the variant bandit's feedback loop.
+    const promptSlots =
+      process.env.ENABLE_PROMPT_SLOTS === 'true'
+        ? (context.executionPlan ?? context.triage?.executionPlan)?.stages?.[0]?.promptSlots
+        : undefined;
+    const selectedVariant = this.selectPromptVariant('consensusVoter', context);
+    const activeVariantId = selectedVariant?.id;
 
     // Phase 1: proposers
     this.emitObserverEvent(context, {
@@ -329,7 +433,10 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
       models: proposers.map((p) => p.name || p.id),
       summary: `Devil's advocate: ${proposers.length} proposers + 1 critic + 1 synthesizer.`,
     });
-    yield this.progressChunk(`${proposers.length} proposers responding...`, 0, 3);
+    yield this.progressChunk(`${proposers.length} proposers responding...`, 0, 3, {
+      key: '{{count}} proposers responding...',
+      params: { count: proposers.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const executions: ModelExecution[] = [];
@@ -339,13 +446,27 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
         if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
         const adapter = await this.getAdapterForModel(model, context);
         if (!adapter) throw new Error(`No adapter for ${model.id}`);
+        const basePrompt = selectedVariant
+          ? selectedVariant.content
+          : PROMPTS.consensusVoter(promptSlots);
         const proposalReq: ChatRequest = {
           ...request,
-          messages: [{ role: 'system', content: proposerSystemPrompt }, ...request.messages],
+          messages: [
+            { role: 'system', content: this.withReasoningPrompt(basePrompt, request, model) },
+            ...request.messages,
+          ],
         };
         const exec = reasoningEnabled
           ? await this.executeModelWithReasoning(adapter, model, proposalReq, 'proposer')
           : await this.executeModel(adapter, model, proposalReq, 'proposer');
+        if (activeVariantId) {
+          exec.promptVariantId = activeVariantId;
+          exec.promptKey = 'consensusVoter';
+        }
+        if (promptSlots) {
+          const { hashSlotValues } = await import('../prompts/prompt-slots');
+          exec.promptSlotHash = hashSlotValues(promptSlots);
+        }
         return { model, content: safeResponseContent(exec.response), exec };
       })
     );
@@ -365,41 +486,54 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
       totalRounds: 3,
       summary: `${proposals.length} proposals received. Devil's advocate critiquing.`,
     });
-    yield this.progressChunk(`Critique in progress...`, 1, 3);
+    yield this.progressChunk(`Critique in progress...`, 1, 3, { key: 'Critique in progress...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
+    // `proposalsText` stays plain: the stream path's degraded fallback returns it
+    // to the caller verbatim. Only the prompts get the <voter_output> framing.
     const proposalsText = proposals
-      .map((p, i) => `### Proposal ${i + 1} (${p.name}):\n${p.content}`)
+      .map((p, i) => `### Proposal ${i + 1}:\n${p.content}`)
       .join('\n\n---\n\n');
+    const proposalsPrompt = renderPeerOutputs(
+      proposals.map((p) => ({ label: 'proposer', content: p.content })),
+      () => proposalsText
+    );
     const critiqueReq: ChatRequest = {
       ...request,
       messages: [
         { role: 'system', content: PROMPTS.devilsAdvocate },
         {
           role: 'user',
-          content: `ORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS TO CRITIQUE:\n${proposalsText}`,
+          content: `ORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS TO CRITIQUE:\n${proposalsPrompt}`,
         },
       ],
     };
-    let critique = '';
-    try {
-      if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
-      const devilAdapter = await this.getAdapterForModel(devilsAdvocate, context);
-      if (!devilAdapter) throw new Error(`No adapter for devil`);
-      const critiqueExec = await this.executeModel(
-        devilAdapter,
-        devilsAdvocate,
-        critiqueReq,
-        'critic'
+    // Critique is the strategy: same semantics as executeCore() — retry via
+    // cross-provider fallbacks, then a typed failure. The old `catch {}` here
+    // silently streamed a consensus answer without dissent.
+    if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
+    const devilAdapter = await this.getAdapterForModel(devilsAdvocate, context);
+    if (!devilAdapter) {
+      throw new DevilAdvocateError(
+        `No adapter for devil's advocate model ${devilsAdvocate.id}`,
+        'no-critique-adapter'
       );
-      executions.push(critiqueExec);
-      critique = safeResponseContent(critiqueExec.response);
-    } catch {
-      /* critique failure is non-fatal */
+    }
+    const critiqueExec = await this.executeModelWithRetry(
+      devilAdapter,
+      devilsAdvocate,
+      critiqueReq,
+      'critic',
+      context
+    );
+    executions.push(critiqueExec);
+    const critique = safeResponseContent(critiqueExec.response);
+    if (!critiqueExec.success || !critique.trim()) {
+      throw new DevilAdvocateError(
+        `Devil's advocate critique failed (${critiqueExec.error ?? 'empty response'}) after retry/fallback`,
+        'critique-failed'
+      );
     }
 
     // Phase 3: stream synthesis
@@ -413,18 +547,62 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
       type: 'synthesis_start',
       summary: 'Synthesizer merging proposals with critique.',
     });
-    yield this.progressChunk(`Synthesizing final answer...`, 2, 3);
+    yield this.progressChunk(`Synthesizing final answer...`, 2, 3, { key: 'Synthesizing final answer...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
-    const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
+    // Stream-path artifact surfacing: a proposer or the critic may have made a
+    // tool call that produced an artifact (e.g. generate_media). Emitted BEFORE
+    // the first synthesis token, in the COMPLETION metadata shape (no `type`
+    // discriminator): a `type`-carrying variant would be dropped as
+    // metadata-only by responses-routes.ts and would skip branding redaction
+    // (see withStreamRecoveryMetadata's doc comment in orchestration-engine.ts
+    // for the consumer analysis). Empty delta.content — no answer text spliced.
+    const streamArtifacts = mergeArtifacts(executions);
+    if (streamArtifacts.length > 0) {
+      yield {
+        id: `da-artifacts-${Date.now()}`,
+        object: 'chat.completion.chunk' as const,
+        created: Math.floor(Date.now() / 1000),
+        model: this.getMetadata().name,
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant' as const, content: '' },
+            finish_reason: null,
+            logprobs: null,
+          },
+        ],
+        ailin_metadata: { tool_artifacts: streamArtifacts },
+      } as ChatResponse;
+    }
+
+    const reasoningTraces = reasoningEnabled
+      ? this.formatReasoningForSynthesizer(executions, { anonymize: true })
+      : '';
+    // The critic is another model too: its review reaches the synthesizer as
+    // quoted data (no second notice, the proposals block already carries it).
+    const criticReview = critique
+      ? renderPeerOutputs([{ label: 'critic', content: critique }], () => critique, {
+          notice: false,
+        })
+      : '(none)';
     const synthReq: ChatRequest = {
       ...request,
-      messages: [
+      // The synthesizer writes the answer the client receives: it gets the
+      // client's system prompt, history and media (task-context.ts).
+      messages: buildFinalWriterMessages(
         {
-          role: 'user',
-          content: `Synthesize the BEST answer.\n\nORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS:\n${proposalsText}\n\nCRITIC'S REVIEW:\n${critique || '(none)'}${reasoningTraces}\n\nProduce the definitive answer.\n${ADAPTIVE_DEPTH_DIRECTIVE}`,
+          request,
+          roleSystemPrompt: PROMPTS.devilAdvocateSynthesis,
+          instruction: `PROPOSALS:\n${proposalsPrompt}\n\nCRITIC'S REVIEW:\n${criticReview}${reasoningTraces}`,
         },
-      ],
+        () => [
+          {
+            role: 'user',
+            content: `${PROMPTS.devilAdvocateSynthesis}\n\nORIGINAL QUESTION:\n${originalQ}\n\nPROPOSALS:\n${proposalsPrompt}\n\nCRITIC'S REVIEW:\n${criticReview}${reasoningTraces}`,
+          },
+        ]
+      ).messages,
     };
 
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
@@ -446,6 +624,35 @@ export class DevilAdvocateConsensusStrategy extends BaseStrategy {
       summary: 'Devil advocate synthesis complete.',
     });
     for (const c of await this.drainObserverChunks(context)) yield c;
+
+    // CI-CHAT-0018 — durable audit trail. Stream path: the synthesizer's
+    // output was streamed (no ModelExecution record) — proposers + critic
+    // signals persist.
+    void persistFamilyRunIfEnabled(context, {
+      strategy: 'devil-advocate-consensus',
+      rounds: 3,
+      stopReason: 'completed',
+      totalLatencyMs: Date.now() - startTime,
+      ...familyRunTotals(executions),
+      metadata: { streamPath: true },
+      signals: [
+        ...executions
+          .filter((e) => e.role === 'proposer')
+          .map((e, i) =>
+            executionToFamilySignal(e, {
+              round: 1,
+              role: 'proposer',
+              decisionType: 'proposal',
+              participantIndex: i,
+            })
+          ),
+        executionToFamilySignal(critiqueExec, {
+          round: 2,
+          role: 'critic',
+          decisionType: 'critique',
+        }),
+      ],
+    });
   }
 
   private errorResponse(model: Model): ChatResponse {

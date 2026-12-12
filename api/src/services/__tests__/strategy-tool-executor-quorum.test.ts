@@ -29,7 +29,7 @@
  * anything the registry doesn't itself mark `strategyExecutionMode:
  * 'quorumOnly'` — it grants no general bypass.
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { logger } from '@/utils/logger';
 import { toolRegistry } from '@/core/tools/tool-registry';
 import {
@@ -37,6 +37,12 @@ import {
   executeQuorumApprovedToolForStrategy,
 } from '../strategy-tool-executor';
 import type { ToolCall } from '@/types';
+
+// Tool-argument moderation reads the tenant policy from the database; these cases are not about
+// moderation (strategy-tool-executor-moderation.test.ts is), so it admits everything here.
+vi.mock('@/services/inline-moderation-service', () => ({
+  inlineModerationService: { screen: async () => ({ allowed: true }) },
+}));
 
 const log = logger.child({ component: 'strategy-tool-executor-quorum.test' });
 
@@ -47,6 +53,9 @@ const UNSAFE_NON_QUORUM_TOOL = 'test_unsafe_non_quorum_tool';
 function call(name: string, args: string = '{}', id = 'call_1'): ToolCall {
   return { id, type: 'function', function: { name, arguments: args } };
 }
+
+// Strategy tool calls run only for a tenant (R1-31); these cases are about the quorum gate.
+const TENANT = { organizationId: 'org-1', userId: 'user-1' };
 
 describe('executeQuorumApprovedToolForStrategy()', () => {
   let quorumCalls = 0;
@@ -92,28 +101,35 @@ describe('executeQuorumApprovedToolForStrategy()', () => {
     toolRegistry.markInitialized();
   });
 
-  it('executes a strategyExecutionMode:"quorumOnly" tool despite safeForStrategies:false', async () => {
+  it('refuses without a tenant, before reaching the handler (R1-31)', async () => {
     const result = await executeQuorumApprovedToolForStrategy(call(QUORUM_TOOL), log);
+    expect(quorumCalls).toBe(0);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/tenant_context_required/);
+  });
+
+  it('executes a strategyExecutionMode:"quorumOnly" tool despite safeForStrategies:false', async () => {
+    const result = await executeQuorumApprovedToolForStrategy(call(QUORUM_TOOL), log, TENANT);
     expect(quorumCalls).toBe(1);
     expect(result.success).toBe(true);
     expect(result.output).toBe('quorum-ok');
   });
 
   it('refuses a safeForStrategies:true tool that is not registered quorumOnly (defense-in-depth: no general bypass)', async () => {
-    const result = await executeQuorumApprovedToolForStrategy(call(SAFE_TOOL), log);
+    const result = await executeQuorumApprovedToolForStrategy(call(SAFE_TOOL), log, TENANT);
     expect(safeCalls).toBe(0);
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/quorumOnly/);
   });
 
   it('refuses a tool that is neither safeForStrategies:true nor quorumOnly', async () => {
-    const result = await executeQuorumApprovedToolForStrategy(call(UNSAFE_NON_QUORUM_TOOL), log);
+    const result = await executeQuorumApprovedToolForStrategy(call(UNSAFE_NON_QUORUM_TOOL), log, TENANT);
     expect(unsafeCalls).toBe(0);
     expect(result.success).toBe(false);
   });
 
   it('refuses an unregistered tool name', async () => {
-    const result = await executeQuorumApprovedToolForStrategy(call('does_not_exist'), log);
+    const result = await executeQuorumApprovedToolForStrategy(call('does_not_exist'), log, TENANT);
     expect(result.success).toBe(false);
   });
 
@@ -146,7 +162,7 @@ describe('executeToolForStrategy() still refuses a quorumOnly tool (the standard
   });
 
   it('refuses to run it — the OTHER callers of executeToolForStrategy (agentic-strategy.ts, chat-request-processor.ts) have no quorum context and must keep failing closed', async () => {
-    const result = await executeToolForStrategy(call(QUORUM_TOOL), log);
+    const result = await executeToolForStrategy(call(QUORUM_TOOL), log, TENANT);
     expect(result.success).toBe(false);
     expect(result.error).toMatch(/not permitted/);
   });

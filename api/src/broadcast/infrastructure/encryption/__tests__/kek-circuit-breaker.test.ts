@@ -10,8 +10,8 @@
 /**
  * KEK circuit breaker — state-machine tests.
  *
- * The breaker has three transitions we care about:
- *   closed → open           (after N consecutive failures)
+ * The breaker has these transitions we care about:
+ *   closed → open           (>= N failures in the rolling window AND failure rate >= threshold)
  *   open   → half_open      (after cooldown elapses, on next call)
  *   half_open → closed      (after probeSuccessThreshold probes succeed)
  *   half_open → open        (probe fails → re-open with exponential backoff)
@@ -149,7 +149,9 @@ describe('CircuitBreakerKekProvider', () => {
       expect(breaker.getState()).toBe('closed');
     });
 
-    it('a success in closed state clears pending failures', async () => {
+    it('a success does not erase failures that are still inside the window', async () => {
+      // The previous behavior reset the failure window on every success, so a KMS
+      // that failed every other call never tripped the breaker.
       const inner = new FlakyKek();
       const clock = makeClock();
       const breaker = new CircuitBreakerKekProvider(inner, {
@@ -161,10 +163,51 @@ describe('CircuitBreakerKekProvider', () => {
       await expect(breaker.unwrap(DEK)).rejects.toThrow();
       inner.shouldFail = false;
       await expect(breaker.unwrap(DEK)).resolves.toBeInstanceOf(Buffer);
-      // Failure window is cleared; 2 new failures shouldn't trip.
+      // 2 failures + 1 success + 1 failure = 3 failures out of 4 calls (75%).
       inner.shouldFail = true;
       await expect(breaker.unwrap(DEK)).rejects.toThrow();
-      await expect(breaker.unwrap(DEK)).rejects.toThrow();
+      expect(breaker.getState()).toBe('open');
+    });
+
+    it('opens on interleaved failures once the failure rate reaches the threshold', async () => {
+      const inner = new FlakyKek();
+      const clock = makeClock();
+      const breaker = new CircuitBreakerKekProvider(inner, {
+        failureThreshold: 5,
+        failureRateThreshold: 0.5,
+        now: clock.now,
+      });
+      // fail, ok, fail, ok, ... : 50% failure rate, never two failures in a row.
+      for (let i = 0; i < 5; i++) {
+        inner.shouldFail = true;
+        await expect(breaker.unwrap(DEK)).rejects.toThrow(/simulated/);
+        inner.shouldFail = false;
+        if (breaker.getState() === 'open') break;
+        clock.tick(100);
+        await expect(breaker.unwrap(DEK)).resolves.toBeInstanceOf(Buffer);
+        clock.tick(100);
+      }
+      expect(breaker.getState()).toBe('open');
+    });
+
+    it('stays closed when failures are rare among many successes', async () => {
+      const inner = new FlakyKek();
+      const clock = makeClock();
+      const breaker = new CircuitBreakerKekProvider(inner, {
+        failureThreshold: 3,
+        failureRateThreshold: 0.5,
+        now: clock.now,
+      });
+      // 6 failures spread over 60 calls inside one window: 10% failure rate.
+      for (let i = 0; i < 60; i++) {
+        inner.shouldFail = i % 10 === 9;
+        if (inner.shouldFail) {
+          await expect(breaker.unwrap(DEK)).rejects.toThrow(/simulated/);
+        } else {
+          await expect(breaker.unwrap(DEK)).resolves.toBeInstanceOf(Buffer);
+        }
+        clock.tick(100);
+      }
       expect(breaker.getState()).toBe('closed');
     });
   });

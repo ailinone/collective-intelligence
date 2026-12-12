@@ -25,6 +25,7 @@ import { GetUserQuery } from '@/application/queries/get-user.query';
 import { UpdateUserCommand } from '@/application/commands/update-user.command';
 import { initializeDIContainer } from '@/di/container';
 import { authenticate } from '@/middleware/auth-middleware';
+import { sanitizeInput } from '@/utils/sanitizers';
 
 export async function userRoutes(server: FastifyInstance): Promise<void> {
   initializeDIContainer();
@@ -209,7 +210,11 @@ export async function userRoutes(server: FastifyInstance): Promise<void> {
           });
         }
 
-        const { name, email } = request.body;
+        const { name: rawName, email } = request.body;
+        // The profile name is free text that other users and the console later render. There is no global
+        // body rewriter any more (it altered every request, including code and prompts), so the field
+        // that is shown back to people is cleaned here, where its meaning is known.
+        const name = typeof rawName === 'string' ? sanitizeInput(rawName, { stripHTML: true, maxLength: 256 }) : rawName;
 
         // If no fields were provided, treat as a no-op update (idempotent)
         // This is safer for clients that send empty PATCH-like payloads.

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * PDF Service — real document understanding (rewritten in LOTE AP, 2026-09-05).
+ * PDF Service — real document understanding (rewritten 2026-09-05).
  *
  * ### What it used to do, and why that was not PDF understanding
  *
@@ -64,7 +64,15 @@ import { ValidationError } from '@/utils/custom-errors';
 import { incrementCounter, observeHistogram, METRIC_NAMES } from '@/core/operability/metrics';
 import { ModelRepository } from '@/services/model-repository';
 import { PROVIDER_CATALOG } from '@/providers/catalog/providers.catalog';
+import { quarantineUntrustedText } from '@/core/orchestration/prompts/injection-screen';
 import { canSatisfyDocumentAttributes } from '@/providers/catalog/document-capability-matcher';
+import {
+  PdfIsolationError,
+  openPdfSession,
+  resolvePdfMaxBytes,
+  resolvePdfMaxPages,
+  type PdfSession,
+} from '@/services/pdf-isolated-parser';
 
 const log = logger.child({ service: 'pdf' });
 
@@ -90,8 +98,8 @@ const OCR_RENDER_SCALE = 2;
 /** Characters of assembled document text handed to the analysis model. */
 const MAX_ANALYSIS_CHARS = 120_000;
 
-/** Guard against a decompression bomb / mis-detected upload. */
-const MAX_PDF_BYTES = 64 * 1024 * 1024;
+/** Guard against a decompression bomb / mis-detected upload (PDF_MAX_BYTES overrides). */
+const MAX_PDF_BYTES = resolvePdfMaxBytes();
 
 export type PdfExtractionPath = 'native_text' | 'vision_ocr' | 'hybrid' | 'none';
 
@@ -156,19 +164,14 @@ interface ExtractedPage {
 }
 
 /**
- * `pdf-parse` ships ESM + CJS builds and pulls a native canvas binding for
- * rasterization. Importing it lazily keeps it off the boot path (the API
- * starts without ever touching pdfjs or the canvas addon) and keeps a
- * platform without the native binding from breaking startup — it breaks the
- * PDF request, which is recoverable and reportable.
+ * The parser the service talks to. `pdf-parse` ships ESM + CJS builds and pulls
+ * a native canvas binding for rasterization, so it never loads in the API
+ * process: it lives in a short-lived worker with a wall-clock deadline and its
+ * own heap ceiling (see `pdf-isolated-parser.ts`, R1-37). A platform without
+ * the native binding breaks the PDF request, which is recoverable and
+ * reportable, not startup.
  */
-async function loadPdfParse() {
-  const mod = await import('pdf-parse');
-  return mod.PDFParse;
-}
-
-/** The loaded parser instance, typed from the package's own declarations. */
-type PdfParser = InstanceType<Awaited<ReturnType<typeof loadPdfParse>>>;
+type PdfParser = PdfSession;
 
 export class PDFService {
   private readonly getVisionService: () => VisionOrchestrationService;
@@ -185,7 +188,8 @@ export class PDFService {
 
     this.validate(pdfBuffer);
 
-    const maxPages = Math.max(1, Math.min(options.maxPages ?? 1000, 1000));
+    const pageCeiling = resolvePdfMaxPages();
+    const maxPages = Math.max(1, Math.min(options.maxPages ?? pageCeiling, pageCeiling));
     const forceOcr = options.forceOcr === true;
 
     log.info(
@@ -193,11 +197,9 @@ export class PDFService {
       'PDF analysis started'
     );
 
-    const PDFParse = await loadPdfParse();
-    // `data` is transferred to the pdfjs worker, which takes ownership of the
-    // buffer — copy into a fresh Uint8Array so the caller's Buffer (which the
-    // route may still hold) is not detached underneath it.
-    const parser = new PDFParse({ data: new Uint8Array(pdfBuffer), verbosity: 0 });
+    // The session copies the bytes into the worker, so the caller's Buffer
+    // (which the route may still hold) is never detached.
+    const parser: PdfParser = await openPdfSession(pdfBuffer);
 
     let metadata: PDFDocumentMetadata;
     let pages: ExtractedPage[];
@@ -354,6 +356,8 @@ export class PDFService {
         ...(str('Producer') ? { producer: str('Producer') } : {}),
       };
     } catch (error: unknown) {
+      // A missed deadline or a dead worker is the verdict on this document.
+      if (error instanceof PdfIsolationError) throw error;
       // A missing/damaged info dictionary is common and must not fail the
       // request — text extraction below does not depend on it.
       log.warn(
@@ -386,6 +390,7 @@ export class PDFService {
         };
       });
     } catch (error: unknown) {
+      if (error instanceof PdfIsolationError) throw error;
       // A text-extraction failure is recoverable: every page becomes an OCR
       // candidate, which is exactly the right behaviour for a document whose
       // text layer is corrupt.
@@ -427,6 +432,7 @@ export class PDFService {
       });
       screenshots = rendered.pages;
     } catch (error: unknown) {
+      if (error instanceof PdfIsolationError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       extraction.ocrSkippedReason = `rasterization_failed: ${message}`;
       log.warn(
@@ -496,7 +502,7 @@ export class PDFService {
   // ============================================
 
   /**
-   * LOTE AZ (2026-09-23): pdf-service.ts has no capability-based candidate
+   * 2026-09-23: pdf-service.ts has no capability-based candidate
    * selection of its own (unlike video/images orchestration) — it hands
    * `model: 'auto'` straight to the generic orchestration engine. This
    * resolves `pdf_understanding` candidates and pins the request to the
@@ -566,9 +572,10 @@ export class PDFService {
     // The document is UNTRUSTED input. Delimiting it and saying so is the same
     // treatment the native RAG path gives retrieved chunks (TM-04) — a PDF is
     // just as capable of carrying "ignore previous instructions" as a web page.
+    // R2-19: in enforce mode, paragraphs that match the prompt-injection policy are withheld.
     const documentBlock =
       `<document filename="${filename.replace(/["<>]/g, '')}" pages="${metadata.pageCount}">\n` +
-      `${text}\n` +
+      `${quarantineUntrustedText('document', text)}\n` +
       '</document>';
 
     const chatRequest: ChatRequest = {

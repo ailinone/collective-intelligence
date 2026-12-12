@@ -126,6 +126,23 @@ describe('chat completions tool_calls — unsafe-tool blocklist (RCE fix)', () =
         'list_directory',
         'file_search',
         'analyze_codebase',
+
+        // S0-07: the remaining tools that read or write the API container's
+        // tree, git state or todo file, or spawn `npx` there. The tenant gate
+        // is now an allowlist (`isTenantAutoExecutable`); these names are
+        // listed so name-keyed surfaces refuse them too.
+        'codebase_search',
+        'semantic_search',
+        'git_status',
+        'git_diff',
+        'generate_tests',
+        'detect_errors',
+        'validate_code',
+        'check_todo',
+        'list_todos',
+        'list_workflows',
+        'find_symbol_references',
+        'get_dependency_graph',
       ].sort()
     );
   });

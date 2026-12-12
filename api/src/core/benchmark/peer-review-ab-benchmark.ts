@@ -10,10 +10,10 @@
 /**
  * Peer-review (social-facilitation) A/B benchmark harness.
  *
- * The Lote 1 audit flagged the peer-review prepend as "plausibly redundant
- * with the catalog prompts, but removing it is a high-risk change". Lote 2
+ * The phase 1 audit flagged the peer-review prepend as "plausibly redundant
+ * with the catalog prompts, but removing it is a high-risk change". phase 2
  * built the `peer-review-prompt` harness so the injection can be toggled
- * via `AILIN_PEER_REVIEW_MODE=on|off` with no code change. Lote 3 — this
+ * via `AILIN_PEER_REVIEW_MODE=on|off` with no code change. phase 3 — this
  * module — provides the structured benchmark that USES that harness to
  * decide empirically whether to keep, retire, or gate per-strategy.
  *

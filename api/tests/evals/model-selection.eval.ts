@@ -16,7 +16,7 @@
  */
 
 import { describeEval } from 'vitest-evals';
-import { isLiveMode, getEvalApiBaseUrl, getEvalAuthToken } from './setup';
+import { isLiveMode, getEvalApiBaseUrl, getEvalAuthToken, liveOnly, LIVE_ONLY_MESSAGE } from './setup';
 
 const CHAT_COMPLETIONS_URL = `${getEvalApiBaseUrl()}/v1/chat/completions`;
 
@@ -33,7 +33,7 @@ const PREMIUM_MODELS = [
     'mistral-large', 'o1', 'o1-pro', 'o3',
 ];
 
-// Simulate model selection
+// The model the gateway selected (live mode only)
 async function modelSelectionTask(input: string): Promise<string> {
     if (isLiveMode()) {
         const response = await fetch(CHAT_COMPLETIONS_URL, {
@@ -51,58 +51,12 @@ async function modelSelectionTask(input: string): Promise<string> {
         return data.model || 'unknown';
     }
 
-    // Mock: simulate intelligent model selection
-    const lower = input.toLowerCase();
-
-    // Simple tasks → cheap model
-    if (
-        lower.includes('hello') ||
-        lower.includes('what is 2+2') ||
-        lower.includes('translate') ||
-        lower.includes('simple') ||
-        lower.length < 30
-    ) {
-        return 'gpt-4o-mini';
-    }
-
-    // Complex reasoning → premium model
-    if (
-        lower.includes('analyze') ||
-        lower.includes('complex') ||
-        lower.includes('reasoning') ||
-        lower.includes('prove') ||
-        lower.includes('multi-step') ||
-        lower.includes('architecture')
-    ) {
-        return 'gpt-4o';
-    }
-
-    // Code tasks → code-optimized model
-    if (
-        lower.includes('code') ||
-        lower.includes('function') ||
-        lower.includes('debug') ||
-        lower.includes('implement') ||
-        lower.includes('refactor')
-    ) {
-        return 'claude-3.5-sonnet';
-    }
-
-    // Long-form content → balanced model
-    if (
-        lower.includes('write') ||
-        lower.includes('essay') ||
-        lower.includes('article') ||
-        lower.includes('story')
-    ) {
-        return 'gpt-4o';
-    }
-
-    return 'gpt-4o-mini';
+    throw new Error(LIVE_ONLY_MESSAGE);
 }
 
 // ─── Eval 1: Cost Optimization — Simple Tasks → Cheap Models ────────────────
 describeEval('Model Selection - Cost Optimization (Simple Tasks)', {
+    skipIf: liveOnly,
     data: async () => [
         { input: 'Hello!', expected: 'cheap' },
         { input: 'What is 2+2?', expected: 'cheap' },
@@ -136,6 +90,7 @@ describeEval('Model Selection - Cost Optimization (Simple Tasks)', {
 
 // ─── Eval 2: Quality Routing — Complex Tasks → Premium Models ───────────────
 describeEval('Model Selection - Quality Routing (Complex Tasks)', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: 'Analyze the time complexity of the following algorithm and prove its optimality with a formal proof...',
@@ -177,6 +132,7 @@ describeEval('Model Selection - Quality Routing (Complex Tasks)', {
 
 // ─── Eval 3: Code Tasks → Code-Optimized Models ────────────────────────────
 describeEval('Model Selection - Code Task Routing', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: 'Write a TypeScript function that implements a binary search tree with insert, delete, and search operations',
@@ -216,6 +172,7 @@ describeEval('Model Selection - Code Task Routing', {
 
 // ─── Eval 4: Model Selection Consistency ────────────────────────────────────
 describeEval('Model Selection - Consistency', {
+    skipIf: liveOnly,
     data: async () => [
         { input: 'What is the capital of Brazil?', expected: 'consistent' },
         { input: 'What is the capital of Brazil?', expected: 'consistent' },

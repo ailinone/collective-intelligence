@@ -193,7 +193,7 @@ function toTaskScores(rows: ExperimentExecutionResult[]): TaskScore[] {
     .map((r) => ({ taskIndex: r.taskIndex, value: r.qualityScore! }));
 }
 
-interface SingleModelTaskBaseline {
+export interface SingleModelTaskBaseline {
   readonly taskIndex: number;
   readonly value: number;
   readonly costUsd: number;
@@ -216,7 +216,9 @@ interface SingleModelTaskBaseline {
  * baseline represents "the best model's expected performance", the fair
  * comparator for a WIN or a LOSS claim alike.
  */
-function bestSingleModelMeanPerTask(rows: ExperimentExecutionResult[]): SingleModelTaskBaseline[] {
+export function bestSingleModelMeanPerTask(
+  rows: ExperimentExecutionResult[]
+): SingleModelTaskBaseline[] {
   interface Group {
     taskIndex: number;
     qualities: number[];

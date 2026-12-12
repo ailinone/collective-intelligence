@@ -16,7 +16,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { composeParetoRoutingPipeline } from '../pareto-routing-pipeline-composer';
+import {
+  composeParetoRoutingPipeline,
+  buildEligiblePairProfiles,
+} from '../pareto-routing-pipeline-composer';
+import type { PairContributionProfile } from '../../contribution/pair-contribution-profile';
 import { buildFixtureRegistry } from '../../routing/__tests__/fixtures/dry-run.fixture';
 import { scoreHistoricalContribution } from '../../contribution/historical-contribution-scorer';
 import { HISTORICAL_EXECUTIONS_FIXTURE } from '../../contribution/__tests__/fixtures/historical-executions.fixture';
@@ -244,5 +248,64 @@ describe('composeParetoRoutingPipeline — local_required', () => {
       })
     );
     expect(r.taskProfile.privacyMode).toBe('local_required');
+  });
+});
+
+describe('CFM pairwise routing — historical evidence guards', () => {
+  const base: PairContributionProfile = {
+    modelA: 'a',
+    modelB: 'b',
+    taskType: 'analysis',
+    sampleCount: 6,
+    judgeMean: 0.85,
+    costMean: 0.02,
+    qualityPerDollar: 42.5,
+    beatsSingleBaselineRate: 0.8,
+    cheaperThanSingleBaselineRate: 0.8,
+    paretoWinRate: 0.6,
+    complementarityScore: 0.6,
+    redundancyPenalty: 0.1,
+    riskScore: 0,
+  };
+
+  it('retains sufficiently sampled pair evidence only for the current task', () => {
+    const allowed = buildEligiblePairProfiles(
+      [base, { ...base, modelA: 'c', modelB: 'd', taskType: 'code-generation' }],
+      'analysis'
+    );
+    expect(allowed.size).toBe(1);
+    expect(allowed.get('a||b')).toEqual(base);
+  });
+
+  it('rejects low-sample, malformed and self-paired profiles (fail-closed)', () => {
+    const filtered = buildEligiblePairProfiles(
+      [
+        { ...base, sampleCount: 3 },
+        { ...base, sampleCount: 6, complementarityScore: Number.NaN },
+        { ...base, sampleCount: 6, redundancyPenalty: 3 },
+        { ...base, modelA: 'self', modelB: 'self' },
+      ],
+      'analysis'
+    );
+    expect(filtered.size).toBe(0);
+  });
+
+  it('drops conflicted pair snapshots regardless of their order or count', () => {
+    const conflict = { ...base, complementarityScore: 0.2 };
+    const three = [base, conflict, base];
+    expect(buildEligiblePairProfiles(three, 'analysis').size).toBe(0);
+    expect(buildEligiblePairProfiles([...three].reverse(), 'analysis').size).toBe(0);
+  });
+
+  it('does not leak task-specific profiles across planning contexts', () => {
+    const history = scoreHistoricalContribution({
+      executions: HISTORICAL_EXECUTIONS_FIXTURE,
+    });
+    const codePairs = buildEligiblePairProfiles(history.pairProfiles, 'code-generation');
+    for (const pair of codePairs.values()) {
+      expect(pair.taskType).toBe('code-generation');
+      expect(pair.sampleCount).toBeGreaterThanOrEqual(4);
+    }
+    expect(buildEligiblePairProfiles(history.pairProfiles, 'never-seen-task').size).toBe(0);
   });
 });

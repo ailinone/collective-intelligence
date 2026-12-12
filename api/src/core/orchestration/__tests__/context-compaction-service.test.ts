@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Long-context compaction (LOTE AW, 2026-09).
+ * Long-context compaction (2026-09).
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -80,7 +80,7 @@ describe('ContextCompactionService.compact', () => {
     // synthetic summary message second
     expect(outcome.messages[1].role).toBe('system');
     expect(String(outcome.messages[1].content)).toContain('SUMMARY(6 lines)');
-    // LOTE AZ, 2026-09: the synthetic summary is tagged so provider adapters
+    // Added 2026-09: the synthetic summary is tagged so provider adapters
     // can keep it out of the stable cache_control prefix (see
     // anthropic-adapter.convert-messages.test.ts); the original system
     // message must NOT carry the tag.

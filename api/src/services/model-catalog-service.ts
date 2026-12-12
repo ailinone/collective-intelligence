@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { getRedisClient } from '@/cache/redis-client';
 import { waitWithTimeout } from '@/utils/wait-with-timeout';
 import { CatalogUnavailableError } from '@/services/catalog-errors';
+import { eligiblePoolOf } from '@/services/catalog-eligible-pool';
 import { publishCatalogSnapshotCas } from '@/services/catalog-snapshot-publisher';
 import {
   createEquivalenceKeyContext,
@@ -296,8 +297,8 @@ let catalogInFlight: Promise<Model[]> | null = null;
 let catalogRefreshInFlight: Promise<Model[]> | null = null;
 const byProviderInFlight = new Map<string, Promise<Model[]>>();
 
-// ── Fleet-wide catalog snapshot (capacity-scaling plan, Track 1 §2.3) ──────
-// Capacity investigation (docs/CAPACITY-SCALING-PLAN-10K-USERS.md) found this
+// ── Fleet-wide catalog snapshot ────────────────────────────────────────────
+// Capacity investigation found this
 // full-catalog query (all non-disabled models — 111k+ rows and growing, no
 // static cap) firing independently, undeduplicated, from a 4-minute timer
 // in EVERY `ci_api` replica AND `ci_worker` (services/cache-refresh-ahead.ts,
@@ -1110,10 +1111,9 @@ export async function getChatEligibleModels(options?: {
 }): Promise<Model[]> {
   const all = await getAllCatalogModels();
   const allowSelfHostedIds = new Set(options?.allowSelfHostedModelIds ?? []);
-
-  return all.filter((model) =>
-    isChatEligibleModel(model, allowSelfHostedIds, options?.includeSelfHosted)
-  );
+  // R2-13: without a pin, one pool per catalog build and self-hosted switch (catalog-eligible-pool.ts).
+  const memoKey = allowSelfHostedIds.size > 0 ? null : options?.includeSelfHosted ? 'with-self-hosted' : 'hosted';
+  return eligiblePoolOf(all, memoKey, () => all.filter((model) => isChatEligibleModel(model, allowSelfHostedIds, options?.includeSelfHosted)));
 }
 
 /**

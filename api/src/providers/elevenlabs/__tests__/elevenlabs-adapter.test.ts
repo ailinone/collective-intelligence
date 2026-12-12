@@ -8,8 +8,8 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * ElevenLabsAdapter — Music generation wire contract tests (LOTE AX,
- * 2026-09-06), mirroring the existing TTS coverage pattern used across this
+ * ElevenLabsAdapter — Music generation wire contract tests (2026-09-06),
+ * mirroring the existing TTS coverage pattern used across this
  * catalog (mocked `fetch`, request-shape + response-parsing assertions).
  *
  * Covers:

@@ -38,6 +38,12 @@ import { logger } from '@/utils/logger';
 import { type CapabilityEmbedder, EMBEDDING_DIM } from '@/capability/embedder/embedder';
 import { getCapabilityEmbedder } from '@/capability/embedder/embedder-factory';
 import { getCapabilityPool } from '@/capability/db/capability-pool';
+import {
+  resolveEfSearch,
+  resolveSearchMode,
+  runHybridSearch,
+  type VectorSearchMode,
+} from '@/services/documents/hybrid-search';
 
 const log = logger.child({ service: 'vector-store-ingest' });
 
@@ -140,16 +146,36 @@ export interface SearchChunkHit {
   /** Cosine similarity in [0,1] (1 = identical). */
   score: number;
   metadata: Record<string, unknown>;
+  /** Reciprocal-rank-fusion score the order came from (hybrid search). */
+  fusedScore?: number;
+  /** 1-based rank in the dense leg, null when the chunk came only from the lexical leg. */
+  vectorRank?: number | null;
+  /** 1-based rank in the lexical leg, null when the chunk came only from the dense leg. */
+  lexicalRank?: number | null;
 }
 
-interface ChunkRow {
-  id: string;
-  file_id: string;
-  vector_store_file_id: string;
-  chunk_index: number;
-  content: string;
-  score: number;
-  metadata: Record<string, unknown> | null;
+/** One chunk to persist, with the metadata of its origin (page, box, headings...). */
+export interface IngestChunk {
+  text: string;
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * The embedder the operator pinned for vector stores (`VECTOR_STORE_EMBEDDING_MODEL`).
+ * When set, ingest and search refuse to run with any other embedder: vectors of
+ * two embedders live in different spaces and must never be compared.
+ */
+export function assertPinnedEmbedder(
+  embedderId: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const pinned = (env.VECTOR_STORE_EMBEDDING_MODEL ?? '').trim();
+  if (pinned && pinned !== embedderId) {
+    throw new Error(
+      `Vector stores are pinned to embedder ${pinned} but the active embedder is ${embedderId}; ` +
+        'refusing to mix embedding spaces. Re-ingest with the pinned embedder or change the pin.'
+    );
+  }
 }
 
 // ─── Service ─────────────────────────────────────────────────────────────────
@@ -195,7 +221,28 @@ export class VectorStoreIngestService {
     chunkOptions?: ChunkOptions;
     metadata?: Record<string, unknown>;
   }): Promise<IngestResult> {
-    const chunks = chunkText(input.content, input.chunkOptions);
+    const { content, chunkOptions, ...target } = input;
+    return this.ingestChunks({
+      ...target,
+      chunks: chunkText(content, chunkOptions).map((text) => ({ text })),
+    });
+  }
+
+  /**
+   * Embed and persist chunks the caller already cut (the layout-aware PDF
+   * path gives each chunk its page and box). Same replace-on-reingest
+   * contract as `ingestFile`; per-chunk metadata is merged over the file's.
+   */
+  async ingestChunks(input: {
+    vectorStoreId: string;
+    vectorStoreFileId: string;
+    fileId: string;
+    organizationId: string;
+    chunks: readonly IngestChunk[];
+    metadata?: Record<string, unknown>;
+  }): Promise<IngestResult> {
+    const chunks = input.chunks.filter((chunk) => chunk.text.trim().length > 0);
+    assertPinnedEmbedder(this.embedder.id);
 
     // Replace any prior chunks for this association (idempotent re-ingest).
     await this.pool.query(`DELETE FROM vector_store_chunks WHERE vector_store_file_id = $1;`, [
@@ -210,12 +257,10 @@ export class VectorStoreIngestService {
       return { chunksCreated: 0, embeddingModel: this.embedder.id };
     }
 
-    const embeddings = await this.embedder.embedBatch(chunks);
+    const embeddings = await this.embedder.embedBatch(chunks.map((chunk) => chunk.text));
     if (embeddings.length !== chunks.length) {
       throw new Error(`Embedder returned ${embeddings.length} vectors for ${chunks.length} chunks`);
     }
-
-    const metadataJson = JSON.stringify(input.metadata ?? {});
 
     for (let i = 0; i < chunks.length; i += 1) {
       const vector = embeddings[i]?.vector;
@@ -234,10 +279,10 @@ export class VectorStoreIngestService {
           input.vectorStoreFileId,
           input.organizationId,
           i,
-          chunks[i],
+          chunks[i]!.text,
           vectorToPgLiteral(vector),
           this.embedder.id,
-          metadataJson,
+          JSON.stringify({ ...(input.metadata ?? {}), ...(chunks[i]!.metadata ?? {}) }),
         ]
       );
     }
@@ -272,10 +317,15 @@ export class VectorStoreIngestService {
     query: string;
     topK?: number;
     fileIds?: readonly string[];
+    /** `hybrid` (default, `VECTOR_STORE_SEARCH_MODE`), `vector` or `lexical`. */
+    mode?: VectorSearchMode;
+    /** HNSW `ef_search` for this query (default `VECTOR_STORE_HNSW_EF_SEARCH`, 100). */
+    efSearch?: number;
   }): Promise<SearchChunkHit[]> {
     const topK = clampTopK(input.topK);
     const q = input.query.trim();
     if (q.length === 0) return [];
+    assertPinnedEmbedder(this.embedder.id);
 
     const queryEmbedding = await this.embedder.embed(q);
     if (queryEmbedding.vector.length !== EMBEDDING_DIM) {
@@ -284,45 +334,29 @@ export class VectorStoreIngestService {
       );
     }
 
-    const params: unknown[] = [
-      vectorToPgLiteral(queryEmbedding.vector),
-      input.vectorStoreId,
-      input.organizationId,
+    const hits = await runHybridSearch(this.pool, {
+      vectorStoreId: input.vectorStoreId,
+      organizationId: input.organizationId,
+      embeddingModel: this.embedder.id,
+      queryVector: vectorToPgLiteral(queryEmbedding.vector),
+      queryText: q,
       topK,
-    ];
-    let fileClause = '';
-    if (input.fileIds && input.fileIds.length > 0) {
-      params.push(input.fileIds);
-      fileClause = `AND file_id = ANY($${params.length}::text[])`;
-    }
+      mode: resolveSearchMode(input.mode),
+      efSearch: resolveEfSearch(input.efSearch, topK),
+      fileIds: input.fileIds,
+    });
 
-    const { rows } = await this.pool.query<ChunkRow>(
-      `SELECT
-         id,
-         file_id,
-         vector_store_file_id,
-         chunk_index,
-         content,
-         (1 - (embedding <=> $1::vector)) AS score,
-         metadata
-       FROM vector_store_chunks
-       WHERE vector_store_id = $2
-         AND organization_id = $3
-         AND embedding IS NOT NULL
-         ${fileClause}
-       ORDER BY embedding <=> $1::vector
-       LIMIT $4;`,
-      params
-    );
-
-    return rows.map((r) => ({
+    return hits.map((r) => ({
       id: r.id,
       fileId: r.file_id,
       vectorStoreFileId: r.vector_store_file_id,
       chunkIndex: r.chunk_index,
       content: r.content,
-      score: typeof r.score === 'number' ? r.score : Number(r.score),
+      score: r.score,
       metadata: (r.metadata ?? {}) as Record<string, unknown>,
+      fusedScore: r.fusedScore,
+      vectorRank: r.vectorRank,
+      lexicalRank: r.lexicalRank,
     }));
   }
 }

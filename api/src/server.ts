@@ -11,8 +11,7 @@
  * Fastify server setup for Ailin Dev API
  */
 
-import Fastify, { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
-import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
+import Fastify, { FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import compress from '@fastify/compress';
@@ -33,9 +32,11 @@ import {
   getErrorCode,
   isObject,
   extractFastifyErrorProperties,
-  getHeaderString,
 } from '@/utils/type-guards';
-import { looksLikeApiKey } from '@/utils/api-key-format';
+import { getClientIp, isLoopbackSocketRequest, resolveTrustProxyOption } from '@/utils/client-ip';
+import { registerJsonBodyParser } from '@/api/middleware/json-body-parser';
+import { createAuthenticateDecorator } from '@/api/middleware/authenticate-decorator';
+import { drainHttpServer, trackInflightRequests } from '@/core/resilience/shutdown-coordinator';
 // Types imported for future use
 // import type { ChatRequest, ChatResponse } from '@/types';
 
@@ -106,7 +107,11 @@ export async function createServer(): Promise<FastifyInstance> {
     // WHY: Request logging is handled by request-context middleware with
     // route-level filtering to avoid duplicate noisy access logs.
     disableRequestLogging: true,
-    trustProxy: true,
+    // Trust only the configured edge proxies (TRUSTED_PROXY_CIDRS, default:
+    // private/loopback ranges), never `true`: with `true` request.ip became
+    // whatever the caller wrote at the left of X-Forwarded-For. Client IP
+    // decisions go through utils/client-ip.ts, which uses the same list.
+    trustProxy: resolveTrustProxyOption(),
     bodyLimit: maxSizeBytes, // Prevent DoS via large payloads
     // Request timeouts (prevent hung requests)
     connectionTimeout: 300000, // 5 minutes for connection (collective strategies need 2-5 min)
@@ -119,32 +124,12 @@ export async function createServer(): Promise<FastifyInstance> {
     forceCloseConnections: 'idle',
   });
 
-  // Ensure JSON content type is properly handled (fixes 415 errors)
-  // Fastify has built-in JSON parser, but we ensure it handles edge cases
-  // Handle empty body cases (e.g., DELETE requests)
-  server.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
-    try {
-      // Handle empty body (common in DELETE requests)
-      if (!body || (typeof body === 'string' && body.trim().length === 0)) {
-        done(null, undefined);
-        return;
-      }
-      // body is typed as string when parseAs: 'string' is set
-      if (typeof body !== 'string') {
-        done(new Error('Expected string body for JSON parser'), undefined);
-        return;
-      }
-      // JSON.parse returns `unknown`; pass through to the Fastify done
-      // callback which itself accepts `any` (no narrowing needed at the
-      // boundary, but typing the variable keeps the file lint-clean).
-      const json: unknown = JSON.parse(body);
-      done(null, json);
-    } catch (err) {
-      // err is unknown from catch, use type guard to safely handle
-      const error = isError(err) ? err : new Error(getErrorMessage(err));
-      done(error, undefined);
-    }
-  });
+  // JSON bodies: parsed as sent (never rewritten); empty bodies (DELETE) are
+  // accepted and prototype-poisoning keys are rejected with a 400.
+  registerJsonBodyParser(server);
+
+  // Track in-flight requests so a shutdown can tell what it is cutting.
+  trackInflightRequests(server);
 
   const rawBodyPlugin = (await import('fastify-raw-body')).default;
   await server.register(rawBodyPlugin, {
@@ -260,8 +245,13 @@ export async function createServer(): Promise<FastifyInstance> {
     max: process.env.NODE_ENV === 'test' ? 10000 : 5000, // 10000 requests per timeWindow in tests to avoid interference, 5000 in production
     timeWindow: process.env.NODE_ENV === 'test' ? '1 minute' : '1 hour', // 1 minute window in tests for faster testing
     cache: 10000,
-    // In test environment, don't allowList localhost to test rate limiting
-    allowList: process.env.NODE_ENV === 'test' ? [] : ['127.0.0.1', '::1'], // Localhost unlimited (except in tests)
+    // Keyed on the trusted client IP (not the raw X-Forwarded-For / request.ip).
+    keyGenerator: (request) => getClientIp(request),
+    // Local callers are unlimited, decided on the TCP peer only (and only when
+    // no forwarding headers are present) so a remote caller cannot claim it
+    // with `X-Forwarded-For: 127.0.0.1`. In test environment nobody is
+    // allow-listed, so the limit itself can be tested.
+    allowList: process.env.NODE_ENV === 'test' ? [] : (request) => isLoopbackSocketRequest(request),
     redis: redisClient || undefined, // Use Redis if available for distributed rate limiting
     skipOnError: true, // Don't fail requests if rate limit check fails
     errorResponseBuilder: (request, context) => {
@@ -390,98 +380,20 @@ export async function createServer(): Promise<FastifyInstance> {
   // Custom Decorators
   // ==========================================
 
-  // Decorator for authenticated routes
-  server.decorate('authenticate', async function (request: FastifyRequest, reply: FastifyReply) {
-    let jwtError: unknown;
-    const extendedRequest = request as ExtendedFastifyRequest;
-
-    // Respect upstream authentication context (api-key-auth middleware).
-    // Re-authenticating here can override tenant identity and cause cross-tenant cache pollution.
-    if (
-      typeof extendedRequest.userId === 'string' &&
-      extendedRequest.userId.length > 0 &&
-      typeof extendedRequest.organizationId === 'string' &&
-      extendedRequest.organizationId.length > 0
-    ) {
-      return;
-    }
-    if (
-      request.user &&
-      typeof request.user === 'object' &&
-      'userId' in request.user &&
-      'organizationId' in request.user
-    ) {
-      const existingUser = request.user as { userId?: unknown; organizationId?: unknown };
-      if (
-        typeof existingUser.userId === 'string' &&
-        existingUser.userId.length > 0 &&
-        typeof existingUser.organizationId === 'string' &&
-        existingUser.organizationId.length > 0
-      ) {
-        extendedRequest.userId = existingUser.userId;
-        extendedRequest.organizationId = existingUser.organizationId;
-        return;
-      }
-    }
-
-    try {
-      await request.jwtVerify();
-      if (request.user && typeof request.user === 'object' && 'organizationId' in request.user) {
-        extendedRequest.organizationId = (
-          request.user as { organizationId: string }
-        ).organizationId;
-      }
-      return;
-    } catch (error: unknown) {
-      jwtError = error instanceof Error ? error : new Error(String(error));
-    }
-
-    const rawAuthorization = getHeaderString(request.headers, 'authorization');
-    const apiKeyHeader = getHeaderString(request.headers, 'x-api-key');
-    const apiKey =
-      rawAuthorization && looksLikeApiKey(rawAuthorization) ? rawAuthorization : apiKeyHeader;
-
-    if (!apiKey) {
-      request.log.warn({ jwtError }, 'Authentication failed: credentials missing');
-      reply.code(401).send({
-        error: 'Unauthorized',
-        message: 'Invalid or missing authentication credentials',
-      });
-      return reply;
-    }
-
-    try {
+  // Decorator for authenticated routes. Bearer JWTs go through the same verifier as the global
+  // gate (issuer, audience, algorithm and token_use pinned), never the signature-only
+  // `request.jwtVerify()` of @fastify/jwt.
+  server.decorate(
+    'authenticate',
+    createAuthenticateDecorator(async () => {
       const { getAuthService } = await import('./services/auth-service.js');
       const authService = getAuthService();
-      const payload = await authService.verifyApiKey(apiKey);
-
-      if (!payload) {
-        request.log.warn({ jwtError }, 'Authentication failed: invalid API key');
-        reply.code(401).send({
-          error: 'Unauthorized',
-          message: 'Invalid API key',
-        });
-        return reply;
-      }
-
-      request.user = {
-        ...payload,
-        organizationId: payload.organizationId,
+      return {
+        verifyToken: (token: string) => authService.verifyToken(token),
+        verifyApiKey: (apiKey: string) => authService.verifyApiKey(apiKey),
       };
-      extendedRequest.organizationId = payload.organizationId;
-      return;
-    } catch (apiKeyError) {
-      request.log.error(
-        { jwtError, apiKeyError },
-        'Authentication failed while processing API key'
-      );
-      reply.code(401).send({
-        error: 'Unauthorized',
-        message: 'Authentication failed',
-      });
-      return reply;
-    }
-  });
+    })
+  );
 
   // ==========================================
   // Gateway Middleware (Quota + Signature Validation)
@@ -552,10 +464,13 @@ export async function createServer(): Promise<FastifyInstance> {
   // Security Middleware (v5.0)
   // ==========================================
 
-  // Input Sanitization (OWASP Top 10 protection)
-  const { sanitizationMiddleware } = await import('./api/middleware/sanitization-middleware.js');
-  server.addHook('preHandler', sanitizationMiddleware);
-  logger.info('âœ… Input sanitization middleware enabled (OWASP protection)');
+  // NOTE: there is intentionally NO global body/query/header rewriting hook.
+  // A former "sanitization" preHandler stripped everything between '<' and
+  // '>', collapsed runs of spaces, truncated strings at 1M characters, emptied
+  // objects deeper than 10 levels and dropped `constructor`/`prototype` keys on
+  // EVERY route, silently corrupting code prompts, base64 images and tool
+  // schemas. Input is validated by route schemas and the JSON parser
+  // (registerJsonBodyParser); escaping happens at the point of output/storage.
 
   // API Deprecation Policy (RFC 8594)
   const { deprecationMiddleware } = await import('./api/middleware/deprecation-middleware.js');
@@ -925,65 +840,34 @@ export async function startServer(server: FastifyInstance): Promise<void> {
 }
 
 /**
- * Graceful shutdown — close the HTTP server first (REL-04).
+ * Graceful shutdown: close the HTTP server first (REL-04).
  *
- * Stops accepting new connections and drains in-flight requests before the
- * caller tears down downstream resources (workers, Redis, DB). Idle keep-alive
- * connections are closed via the server's `forceCloseConnections: 'idle'`
- * setting so `close()` can resolve promptly.
+ * Marks the process as draining (readiness turns 503, responses carry
+ * `Connection: close`), stops accepting new connections and lets in-flight
+ * requests finish before the caller tears down downstream resources (workers,
+ * Redis, DB). Connections that become idle during the drain are closed as they
+ * do, so the drain ends as soon as the last request is done instead of waiting
+ * for keep-alive sockets to expire.
  *
- * This function no longer calls `process.exit()` — the full shutdown sequence
- * (workers → Redis → DB) runs in the caller (index.ts), which performs a single
+ * When `drainTimeoutMs` elapses with requests still running, those requests are
+ * not dropped silently: SSE streams receive a terminal retryable error event
+ * and `[DONE]`, requests that have not started responding receive a 503 with
+ * `Retry-After` (see core/resilience/shutdown-coordinator.ts), and each one is
+ * counted in `ci_shutdown_aborted_requests_total`.
+ *
+ * This function does not exit the process: the full shutdown sequence
+ * (workers, Redis, DB) runs in the caller (index.ts), which performs a single
  * explicit exit at the very end and owns the overall shutdown timeout guard.
  *
  * @param drainTimeoutMs Optional bound on the drain. If the server has not
- *   closed within this window (e.g. a stuck long-lived request), this resolves
- *   anyway so the rest of the shutdown sequence can run; the overall
- *   SHUTDOWN_TIMEOUT_MS guard in index.ts is the hard force-exit backstop.
+ *   closed within this window (e.g. a long collective request), the remaining
+ *   requests are terminated as described above and this resolves so the rest of
+ *   the shutdown sequence can run; the overall SHUTDOWN_TIMEOUT_MS guard in
+ *   index.ts is the hard force-exit backstop.
  */
 export async function shutdownServer(
   server: FastifyInstance,
   drainTimeoutMs?: number
 ): Promise<void> {
-  server.log.info(
-    'Closing HTTP server — no longer accepting new connections, draining in-flight requests...'
-  );
-
-  const closePromise = server
-    .close()
-    .then(() => true)
-    .catch((error: unknown) => {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      server.log.error(
-        { error: errorMessage },
-        'Error while closing HTTP server (continuing shutdown)'
-      );
-      return true;
-    });
-
-  if (!drainTimeoutMs || drainTimeoutMs <= 0) {
-    await closePromise;
-    server.log.info('HTTP server closed — in-flight requests drained');
-    return;
-  }
-
-  let drainTimer: ReturnType<typeof setTimeout> | undefined;
-  const drained = await Promise.race([
-    closePromise,
-    new Promise<false>((resolve) => {
-      drainTimer = setTimeout(() => resolve(false), drainTimeoutMs);
-    }),
-  ]);
-  if (drainTimer) {
-    clearTimeout(drainTimer);
-  }
-
-  if (drained) {
-    server.log.info('HTTP server closed — in-flight requests drained');
-  } else {
-    server.log.warn(
-      { drainTimeoutMs },
-      'HTTP server drain exceeded timeout — proceeding with shutdown; remaining connections will be dropped'
-    );
-  }
+  await drainHttpServer(server, drainTimeoutMs);
 }

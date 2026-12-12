@@ -22,7 +22,7 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { logger } from '@/utils/logger';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
@@ -32,6 +32,9 @@ import { createOrchestrationContext } from '@/utils/orchestration-context';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { executeRouteWithRetry } from '@/utils/route-retry';
 import type { CandidateAttempt } from '@/core/orchestration/execute-with-fallback';
+import { paidRouteGuard, settlePaidRequest } from '@/services/paid-route-admission';
+import { parseMaxCostUsd, readBodyString, unpricedWork } from '@/services/paid-route-estimates';
+import { moderationGuard } from '@/services/inference-moderation-gate';
 
 const log = logger.child({ module: 'audio-routes' });
 
@@ -151,6 +154,23 @@ interface TTSRequest {
 
 export async function registerAudioRoutes(server: FastifyInstance): Promise<void> {
   const audioService = new AudioOrchestrationService();
+  // The catalog has no per-character or per-second price for speech, so these
+  // routes are bounded by the client's `max_cost` (see paid-route-admission).
+  const paidSpeech = paidRouteGuard({
+    endpoint: '/v1/audio/speech',
+    family: 'audio',
+    model: (request) => readBodyString(request.body, 'model'),
+    strategy: (request) => readBodyString(request.body, 'strategy'),
+  });
+  // Multipart routes admit from the handler once the upload has been read.
+  const paidTranscriptions = paidRouteGuard({
+    endpoint: '/v1/audio/transcriptions',
+    family: 'audio',
+  });
+  const paidTranslations = paidRouteGuard({
+    endpoint: '/v1/audio/translations',
+    family: 'audio',
+  });
 
   // ==========================================
   // POST /v1/audio/speech (TTS)
@@ -311,7 +331,10 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+      moderationGuard({ route: 'audio' }),
+      paidSpeech.preHandler,
     ],
+    onResponse: paidSpeech.onResponse,
     handler: async (request: FastifyRequest<{ Body: TTSRequest }>, reply: FastifyReply) => {
       const requestId = request.id;
       // `speed` is destructured for documentation completeness; actual TTS
@@ -381,6 +404,10 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
           }
         );
 
+        await settlePaidRequest(request, {
+          model: result.modelUsed,
+        });
+
         // Set response headers
         const contentType = getContentType(validated.response_format);
         reply.header('Content-Type', contentType);
@@ -427,6 +454,8 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
   // POST /v1/audio/transcriptions (STT)
   // ==========================================
   server.post('/v1/audio/transcriptions', {
+    // Paid gate (boot invariant, paid-route-gate-invariant.ts): multipart: paidTranscriptions.admit once the upload is read.
+    config: { paidGate: 'paid-route-guard:handler' },
     // Skip body schema validation for multipart/form-data endpoints.
     // Fastify's JSON schema validator runs BEFORE the multipart parser and rejects
     // raw form-data bytes as invalid JSON objects. Validation is done in the handler.
@@ -648,6 +677,7 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
     ],
+    onResponse: paidTranscriptions.onResponse,
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const requestId = request.id;
       const extendedRequest = request as ExtendedFastifyRequest;
@@ -737,6 +767,10 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
           'STT processing started'
         );
 
+        if (!(await paidTranscriptions.admit(request, reply, unpricedWork(parseMaxCostUsd(maxCostRaw))))) {
+          return reply;
+        }
+
         // Execute STT via orchestration service
         const enrichedUserContext = {
           ...userContext,
@@ -769,6 +803,10 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
             maxDelayMs: 1500,
           }
         );
+
+        await settlePaidRequest(request, {
+          model: result.modelUsed,
+        });
 
         // Return transcription based on format
         if (response_format === 'text') {
@@ -830,6 +868,8 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
   // POST /v1/audio/translations
   // ==========================================
   server.post('/v1/audio/translations', {
+    // Paid gate (boot invariant, paid-route-gate-invariant.ts): multipart: paidTranslations.admit once the upload is read.
+    config: { paidGate: 'paid-route-guard:handler' },
     validatorCompiler: () => () => true, // Skip body validation for multipart
     schema: {
       tags: ['Audio'],
@@ -1025,6 +1065,7 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
     ],
+    onResponse: paidTranslations.onResponse,
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const requestId = request.id;
       const extendedRequest = request as ExtendedFastifyRequest;
@@ -1135,6 +1176,10 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
           'Translation processing started'
         );
 
+        if (!(await paidTranslations.admit(request, reply, unpricedWork(parseMaxCostUsd(maxCostRaw))))) {
+          return reply;
+        }
+
         // Execute translation via orchestration service
         const enrichedUserContext = {
           ...userContext,
@@ -1165,6 +1210,10 @@ export async function registerAudioRoutes(server: FastifyInstance): Promise<void
             maxDelayMs: 1500,
           }
         );
+
+        await settlePaidRequest(request, {
+          model: result.modelUsed,
+        });
 
         // Return translation based on format
         if (response_format === 'text') {

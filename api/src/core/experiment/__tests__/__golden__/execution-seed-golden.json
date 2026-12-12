@@ -1,0 +1,13 @@
+{
+  "schema": "execution-seed-golden/v1",
+  "algorithm": "splitmix64(fnv1a64(experimentId \\u0000 taskId \\u0000 repetition \\u0000 attempt))",
+  "note": "Any drift in deriveExecutionSeed64 invalidates replay guarantees for resumed experiments. To re-pin deliberately (algorithm change), regenerate this file and say so in the PR — never edit values in place.",
+  "vectors": [
+    { "experimentId": "a07-smoke-2026-10-23", "taskId": "0", "repetition": 0, "attempt": 0, "seed64": "16573066459323180084", "seed": 182854708 },
+    { "experimentId": "a07-smoke-2026-10-23", "taskId": "0", "repetition": 0, "attempt": 1, "seed64": "3635087261357493275", "seed": 3435318299 },
+    { "experimentId": "a07-smoke-2026-10-23", "taskId": "1", "repetition": 0, "attempt": 0, "seed64": "848623255114470166", "seed": 3040596758 },
+    { "experimentId": "a07-smoke-2026-10-23", "taskId": "0", "repetition": 1, "attempt": 0, "seed64": "6877401475147538508", "seed": 535470156 },
+    { "experimentId": "exp-9f31c2", "taskId": "task-17", "repetition": 2, "attempt": 3, "seed64": "734362799895353084", "seed": 1611011836 },
+    { "experimentId": "exp-9f31c2", "taskId": "task-18", "repetition": 2, "attempt": 3, "seed64": "5056520540741912702", "seed": 644040830 }
+  ]
+}

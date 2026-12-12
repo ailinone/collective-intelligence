@@ -24,6 +24,7 @@
 import { EventEmitter } from 'events';
 import WebSocket from 'ws';
 import { narrowAs } from '@/utils/type-guards';
+import { functionCallEvent } from '@/providers/realtime-voice/realtime-tools';
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'google-live-client' });
@@ -283,6 +284,11 @@ export class GoogleLiveClient extends EventEmitter {
                 name: part.functionCall.name,
                 arguments: JSON.stringify(part.functionCall.args),
               });
+              this.emitFunctionCall(
+                part.functionCall.id,
+                part.functionCall.name,
+                part.functionCall.args
+              );
             }
           }
         }
@@ -301,6 +307,7 @@ export class GoogleLiveClient extends EventEmitter {
             name: call.name,
             arguments: JSON.stringify(call.args),
           });
+          this.emitFunctionCall(call.id, call.name, call.args);
         }
       }
     } catch (error) {
@@ -356,6 +363,40 @@ export class GoogleLiveClient extends EventEmitter {
     };
 
     this.send(message);
+  }
+
+  /** Name of each function call in flight, by id: Gemini wants it back with the result. */
+  private readonly pendingCalls = new Map<string, string>();
+
+  /** The normalized tool-call event every realtime transport emits (R3-17). */
+  private emitFunctionCall(id: string | undefined, name: string | undefined, args: unknown): void {
+    if (!id || !name) return;
+    this.pendingCalls.set(id, name);
+    this.emit(
+      'response.function_call_arguments.done',
+      functionCallEvent({ callId: id, name, arguments: JSON.stringify(args ?? {}) })
+    );
+  }
+
+  /** The client's result for a function the model called (normalized protocol, R3-17). */
+  sendToolResult(callId: string, output: string): void {
+    const name = this.pendingCalls.get(callId);
+    if (!name) {
+      log.warn({ callId }, 'Tool result for an unknown function call ignored');
+      return;
+    }
+    this.pendingCalls.delete(callId);
+    let response: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(output);
+      response =
+        parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : { output: parsed };
+    } catch {
+      response = { output };
+    }
+    this.sendToolResponse(callId, name, response);
   }
 
   /**

@@ -324,7 +324,7 @@ function capabilityRequiredMethod(capability: ModelCapability): AdapterMethodNam
     case 'deep_search':
     case 'deep_research':
       return 'webSearch';
-    // `reranking` is a real adapter method (LOTE AP). `retrieval` is NOT
+    // `reranking` is a real adapter method. `retrieval` is NOT
     // mapped here on purpose: the catalog tags reranker models with both, but
     // retrieval at the API surface is served by the pgvector vector-store
     // path, which is not an adapter method at all — mapping it to `rerank`

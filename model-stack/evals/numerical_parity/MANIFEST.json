@@ -1,0 +1,49 @@
+{
+  "manifestVersion": "1.0.0",
+  "description": "Numerical parity tolerances for the model-stack oracle harness (K3-TR-01/TR-02). Tiers are keyed by dtype; the gate for each comparison is the tier of the tensor's dtype. Tolerance lives here, never in test code — in-test constants are fallbacks only and can never be confused with a pass at real tolerance.",
+  "units": {
+    "abs": "absolute difference in the tensor's native unit; for lm_head output this is unnormalized logit space",
+    "rel": "max|a-b| / max(|a|, |b|, relFloor); relFloor guards the denominator against near-zero magnitudes",
+    "relFloor": 1e-06,
+    "logitsBudget": "per-element absolute budget = C * sqrt(d) * eps(dtype), where d is the accumulation width (hidden_size) and eps is the dtype's unit roundoff; applied in addition to the atol+rtol envelope, elementwise"
+  },
+  "tiers": {
+    "tier1-bitwise": {
+      "rank": 1,
+      "description": "Exact identity. Always required for integer dtypes. For float dtypes it is required only on identical-backend, identical-platform reruns (determinism gate) and byte-identical checkpoint comparison — where exactness is possible, tolerance is zero.",
+      "dtypes": ["int8", "int16", "int32", "int64", "uint8", "bool"],
+      "atol": 0.0,
+      "rtol": 0.0
+    },
+    "tier2-fp32": {
+      "rank": 2,
+      "description": "float32 structural parity across backends, builds and machines. Catches systematic divergence, not the last bit.",
+      "dtypes": ["float32"],
+      "atol": 1e-05,
+      "rtol": 0.0001,
+      "logits": {
+        "C": 50.0,
+        "eps": 1.1920928955078125e-07
+      }
+    },
+    "tier3-fp16bf16": {
+      "rank": 3,
+      "description": "float16/bfloat16 structural parity, magnitude-scaled by the dtype's unit roundoff.",
+      "dtypes": ["float16", "bfloat16"],
+      "atol": 0.001,
+      "rtol": 0.01,
+      "logits": {
+        "C": 50.0,
+        "eps": {
+          "float16": 0.0009765625,
+          "bfloat16": 0.0078125
+        }
+      }
+    }
+  },
+  "provenance": {
+    "portedFrom": "kimi-k3-in-c@81bb6c2: per-op fixture manifest (atol=1e-5, rtol=1e-4, fp32) and the derived logits budget 1.2e-7*sqrt(hidden)*50 from tools/cmp_logits.py (1.2e-7 ~= fp32 unit roundoff 2^-23)",
+    "referenceAudit": "ci/audit-output/cfm-v3-crossrepo-20261022-b5ecc3e/08_KIMI_K3_IN_C_CODE_AUDIT.md (section 2a)",
+    "mission": "AILIN-1 CFM v3, iteration K3-TR-01 + K3-TR-02"
+  }
+}

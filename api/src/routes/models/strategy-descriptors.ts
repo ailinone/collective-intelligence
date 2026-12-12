@@ -43,10 +43,12 @@
  *     the catalog builder drops it loudly. Unknown enums must never leak.
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import type { OfferedCell } from '@/services/pricing-tiers';
 import { STRATEGY_POLICY, listOfferedPricingCells } from '@/services/pricing-tiers';
 import {
+  collectiveStrategyEnabledFromEnv,
+  isGatedCollectiveFamily,
   isStrategyFamily,
   type StrategyFamily,
 } from '@/services/strategy-family';
@@ -54,8 +56,12 @@ import {
   buildStrategyTierCompositeEntry,
 } from './models-list-serialization';
 
-/** Semantic version of the descriptor contract emitted by this module. */
-export const STRATEGY_CATALOG_VERSION = 'v1';
+/** Semantic version of the descriptor contract emitted by this module.
+ * v2 (2026-10-22, SOTA wave 3): the family vocabulary grew 9 → 17 (the 6
+ * former shadow-wired collectives + hierarchical + compositor joined).
+ * Consumers fail closed on unknown versions — chat's strategy_catalog
+ * ships v2 support in the SAME deploy cycle. */
+export const STRATEGY_CATALOG_VERSION = 'v2';
 
 /**
  * Per-family streaming truth, audited against each execution's
@@ -67,7 +73,9 @@ export const STRATEGY_CATALOG_VERSION = 'v1';
  *     consensus-strategy.streaming-parity.test.ts).
  *   - everything else → TRUE: single-model, cost-cascade (economy),
  *     quality-multipass (best), parallel, expert-panel all return true;
- *     `auto` resolves through the engine's triage/bespoke chat streaming path.
+ *     `auto` resolves through the engine's triage/bespoke chat streaming path;
+ *     the 8 wave-3 collectives all implement executeStream (pinned by their
+ *     behavioral suites).
  * A source-scan test in strategy-descriptors.test.ts re-reads the strategy
  * implementations and fails if one of these flips without this map changing.
  */
@@ -85,6 +93,19 @@ export const STRATEGY_STREAMING_SUPPORT: Record<StrategyFamily, boolean> = {
   // /v1/capabilities/media-plan/execute route returns); there is no
   // executeStream path for it today.
   'media-planner': false,
+  // SOTA wave 3 collectives — all stream (supportsStreaming() === true in
+  // each strategy implementation).
+  debate: true,
+  'blind-debate': true,
+  'devil-advocate-consensus': true,
+  'safety-quorum': true,
+  'war-room': true,
+  'persona-exploration': true,
+  hierarchical: true,
+  compositor: true,
+  // verified-code → FALSE: selection needs every candidate executed first;
+  // VerifiedCodeStrategy does not implement executeStream.
+  'verified-code': false,
 };
 
 /** Human label per family (presentation only — never a policy input). */
@@ -98,6 +119,15 @@ const FAMILY_LABEL: Record<StrategyFamily, string> = {
   consensus: 'Consensus',
   'expert-panel': 'Expert Panel',
   'media-planner': 'Media Planner',
+  debate: 'Debate',
+  'blind-debate': 'Blind Debate',
+  'devil-advocate-consensus': "Devil's Advocate Consensus",
+  'safety-quorum': 'Safety Quorum',
+  'war-room': 'War Room',
+  'persona-exploration': 'Persona Exploration',
+  hierarchical: 'Hierarchical Delegation',
+  compositor: 'Strategy Compositor',
+  'verified-code': 'Verified Code',
 };
 
 /** The outbound descriptor schema — the contract chat fails closed on. Also
@@ -120,6 +150,15 @@ export const strategyTargetDescriptorSchema = z.object({
       'consensus',
       'expert-panel',
       'media-planner',
+      'debate',
+      'blind-debate',
+      'devil-advocate-consensus',
+      'safety-quorum',
+      'war-room',
+      'persona-exploration',
+      'hierarchical',
+      'compositor',
+      'verified-code',
     ]),
     tier: z.enum(['tiny', 'small', 'base', 'medium', 'large', 'extra']),
   }),
@@ -191,15 +230,29 @@ export function buildStrategyDescriptor(cell: OfferedCell): StrategyTargetDescri
 /**
  * The full strategy catalog: every offered cell (listOfferedPricingCells ∩
  * executionReady, which is that function's own filter) through the descriptor
- * builder. Cells whose family fails the enum check are DROPPED with a warn —
- * they can never appear in the response, not even with degraded fields.
+ * builder. Cells are DROPPED (fail-closed, never degraded fields) when:
+ *   - the family is not in the canonical enum (unknown/shadow-wired), or
+ *   - the family is a wave-3 collective whose per-family RUNTIME flag is off
+ *     (default) — the listing mirrors the execution gate, so a gated family
+ *     is absent from /v1/models/strategies (and from chat's BFF mirror)
+ *     until the owner flips its flag. Pure env read — per-org canaries gate
+ *     EXECUTION, not the public listing.
  */
-export function buildStrategyCatalog(cells: OfferedCell[] = listOfferedPricingCells()): {
+export function buildStrategyCatalog(
+  cells: OfferedCell[] = listOfferedPricingCells(),
+  env: Record<string, string | undefined> = process.env
+): {
   catalogVersion: typeof STRATEGY_CATALOG_VERSION;
   strategies: StrategyTargetDescriptor[];
 } {
   const strategies: StrategyTargetDescriptor[] = [];
   for (const cell of cells) {
+    if (
+      isGatedCollectiveFamily(cell.strategy) &&
+      !collectiveStrategyEnabledFromEnv(cell.strategy as StrategyFamily, env)
+    ) {
+      continue;
+    }
     const descriptor = buildStrategyDescriptor(cell);
     if (descriptor === null) {
       // No logger import here (keeps the module dependency-light); the
@@ -213,13 +266,21 @@ export function buildStrategyCatalog(cells: OfferedCell[] = listOfferedPricingCe
 }
 
 /** Descriptor for a composite id (`best:medium`), or null when the id is not
- * an offered cell — used by the additive GET /v1/models/:id extension (A4). */
+ * an offered cell (or its family's runtime gate is off) — used by the additive
+ * GET /v1/models/:id extension (A4). Mirrors buildStrategyCatalog's filters. */
 export function buildStrategyDescriptorById(
   id: string,
-  cells: OfferedCell[] = listOfferedPricingCells()
+  cells: OfferedCell[] = listOfferedPricingCells(),
+  env: Record<string, string | undefined> = process.env
 ): StrategyTargetDescriptor | null {
   const lookup = id.trim().toLowerCase();
   const cell = cells.find((candidate) => candidate.id === lookup);
   if (!cell) return null;
+  if (
+    isGatedCollectiveFamily(cell.strategy) &&
+    !collectiveStrategyEnabledFromEnv(cell.strategy as StrategyFamily, env)
+  ) {
+    return null;
+  }
   return buildStrategyDescriptor(cell);
 }

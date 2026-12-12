@@ -1796,7 +1796,7 @@ export class CentralModelDiscoveryService {
             can_do_text_to_speech?: boolean;
           }>;
           // Music models (`music_v1`/`music_v2`) are a separate capability
-          // from TTS (LOTE AX, 2026-09-06) — kept even when the vendor
+          // from TTS (2026-09-06) — kept even when the vendor
           // reports `can_do_text_to_speech: false` for them, and tagged
           // `music_generation` instead. Matched by id prefix, not a fixed
           // list, so a future `music_v3` etc. is picked up automatically IF
@@ -1822,7 +1822,7 @@ export class CentralModelDiscoveryService {
               };
             });
 
-          // Pinned fallback for `music_v1`/`music_v2` (LOTE AX, 2026-09-06):
+          // Pinned fallback for `music_v1`/`music_v2` (2026-09-06):
           // live-verified against `GET /v1/models` with a real
           // `<prefix>-elevenlabs-key` that the vendor's own listing endpoint
           // does NOT include either music model id, even though `POST
@@ -2086,7 +2086,7 @@ export class CentralModelDiscoveryService {
     }
 
     if (process.env.RELACE_DISCOVERY_DISABLED !== 'true') {
-      // GAP-AK-6 closure (LOTE AT, 2026-09-09): Relace's official OpenAPI
+      // Relace discovery gap closure (2026-09-09): Relace's official OpenAPI
       // spec (docs.relace.ai/api-reference/openapi.json) documents a real
       // `GET /models` catalog ("the catalog for open-weight models hosted
       // by Relace") — but it lives at `models.relace.ai`'s HOST ROOT, while
@@ -2360,7 +2360,7 @@ export class CentralModelDiscoveryService {
                     capabilitySource: declared.length > 0 ? 'operator-declared' : 'name-regex',
                   },
                 };
-                // Tier 1 (LOTE AZ, 2026-09-23): for runwayml specifically, attach
+                // Tier 1 (2026-09-23): for runwayml specifically, attach
                 // schema-sourced metadata.capabilityAttributes.video_generation
                 // here so it's non-empty on every discovery cycle. The existing
                 // bulk-upsert path below already persists `metadata` onto
@@ -2527,10 +2527,25 @@ export class CentralModelDiscoveryService {
   /**
    * Mark a provider as having no credits (called by strategies on HTTP 402/403 runtime failures).
    * Closes the feedback loop: runtime failures update balance status for future selections.
+   *
+   * The mark is no longer sticky forever (2026-10-21 incident): a single
+   * transient upstream billing hiccup used to remove the provider from every
+   * funded pool until process restart — accumulated runtime 402s collapsed
+   * cost-cascade to "0 available" → [DEGRADED] while the hourly probes
+   * weren't repairing the state. Marks expire after
+   * PROVIDER_NO_CREDITS_TTL_MS (default 30min) and the status degrades back
+   * to 'unknown' (admitted by the funding gate, mild scoring penalty) until
+   * the next runtime failure or probe re-marks it.
    */
+  private readonly noCreditsMarkedAt = new Map<string, number>();
+  private static readonly NO_CREDITS_MARK_TTL_MS = Number(
+    process.env.PROVIDER_NO_CREDITS_TTL_MS ?? 30 * 60 * 1000
+  );
+
   markProviderNoCredits(providerName: string): void {
     const normalized = providerName.toLowerCase();
     this.providerBalanceStatus.set(normalized, { hasCredits: false, balance: 0, currency: 'USD' });
+    this.noCreditsMarkedAt.set(normalized, Date.now());
     this.log.info({ provider: normalized }, 'Provider marked as no-credits from runtime failure');
   }
 
@@ -2562,7 +2577,21 @@ export class CentralModelDiscoveryService {
     if (!balanceResult) {
       return 'unknown';
     }
-    return balanceResult.hasCredits ? 'has-credits' : 'no-credits';
+    if (!balanceResult.hasCredits) {
+      // Expired runtime marks degrade to 'unknown' instead of gating the
+      // provider out of funded pools indefinitely (see markProviderNoCredits).
+      const markedAt = this.noCreditsMarkedAt.get(normalized);
+      if (
+        markedAt !== undefined &&
+        Date.now() - markedAt > CentralModelDiscoveryService.NO_CREDITS_MARK_TTL_MS
+      ) {
+        this.noCreditsMarkedAt.delete(normalized);
+        this.providerBalanceStatus.delete(normalized);
+        return 'unknown';
+      }
+      return 'no-credits';
+    }
+    return 'has-credits';
   }
 
   /**
@@ -2643,6 +2672,7 @@ export class CentralModelDiscoveryService {
       const { getProviderOperabilityHub } = await import('@/core/provider-operability-hub');
       const opHub = getProviderOperabilityHub();
 
+      let definitiveVerdicts = 0;
       const balanceChecks = providerNames.map(async (providerName) => {
         try {
           const adapter = registry.get(providerName);
@@ -2656,7 +2686,12 @@ export class CentralModelDiscoveryService {
           const result = await Promise.race([adapter.checkBalance(), timeoutPromise]);
 
           if (result !== null) {
-            this.providerBalanceStatus.set(providerName, result);
+            definitiveVerdicts++;
+            // A fresh probe supersedes any runtime no-credits mark. Same
+            // lowercase key as mark/read — a mixed-case registry name would
+            // otherwise split-brain the map.
+            this.noCreditsMarkedAt.delete(providerName.toLowerCase());
+            this.providerBalanceStatus.set(providerName.toLowerCase(), result);
             // Bridge the verdict into the hub. A successful checkBalance implies
             // BOTH auth-ok and (if hasCredits) funded, so 'healthy' clears both
             // auth_failed and no_credits via runtime precedence; a zero balance
@@ -2700,7 +2735,14 @@ export class CentralModelDiscoveryService {
       });
 
       await Promise.all(balanceChecks);
-      this.lastBalanceCheckAt = new Date();
+      // Honesty gate (2026-10-21 incident): a sweep where EVERY probe timed
+      // out / failed must not mark the map as fresh — that made
+      // balanceStatusCounts report has-credits:0 as if it were a current
+      // truth. lastBalanceCheckAt only advances when at least one adapter
+      // returned a definitive verdict.
+      if (definitiveVerdicts > 0) {
+        this.lastBalanceCheckAt = new Date();
+      }
 
       const checkedCount = this.providerBalanceStatus.size;
       const noCreditsCount = Array.from(this.providerBalanceStatus.values()).filter(
@@ -4141,6 +4183,22 @@ export class CentralModelDiscoveryService {
               autoReenabledAt: new Date().toISOString(),
               priorAutoDisabledReason: existingMetadataObj.autoDisabledReason ?? null,
               priorAutoDisabledAt: existingMetadataObj.autoDisabledAt ?? null,
+            }
+          : {}),
+        // A row priced > 0 no longer carries pricing uncertainty: drop the
+        // sweep's 'unknown' tag at the reprice event itself (fetchers that
+        // re-emit 'unknown' alongside a real price are covered by the second
+        // condition). The key is set to undefined (not null) so
+        // JSON.stringify drops it from the persisted payload;
+        // priorPricingSource preserves audit history, mirroring the
+        // autoDisabledReason pattern above.
+        ...(((newInputCost > 0 || newOutputCost > 0) &&
+          (existingMetadataObj.pricingSource === 'unknown' ||
+            (model.metadata as Record<string, unknown> | undefined)?.pricingSource === 'unknown'))
+          ? {
+              pricingSource: undefined,
+              priorPricingSource: 'unknown',
+              pricingKnownAt: new Date().toISOString(),
             }
           : {}),
       },

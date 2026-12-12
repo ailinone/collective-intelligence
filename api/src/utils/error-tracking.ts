@@ -16,6 +16,8 @@ import * as Sentry from '@sentry/node';
 import { nodeProfilingIntegration } from '@sentry/profiling-node';
 import { logger } from './logger';
 import { isApplicationError } from './custom-errors';
+import { getClientIp } from './client-ip';
+import { contentRedactionMode, redactSensitive } from './secret-redaction';
 
 const log = logger.child({ component: 'error-tracking' });
 
@@ -62,6 +64,11 @@ const MAX_SCRUB_DEPTH = 6;
  */
 export function scrubString(value: string): string {
   let scrubbed = value;
+  if (contentRedactionMode() === 'full') {
+    // R1-39: the shared detector (provider keys, ai1sk_/ak_ keys, JWTs, private keys, URL
+    // credentials, e-mail, card numbers, IPs ...) runs on every string, at any length.
+    scrubbed = redactSensitive(scrubbed).text;
+  }
   for (const [pattern, replacement] of SECRET_LIKE_PATTERNS) {
     scrubbed = scrubbed.replace(pattern, replacement);
   }
@@ -370,7 +377,7 @@ export function createSentryMiddleware() {
     addBreadcrumb(`${request.method} ${request.url}`, 'http', {
       method: request.method,
       url: request.url,
-      ip: request.ip,
+      ip: getClientIp(request),
     });
   };
 }

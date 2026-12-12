@@ -443,7 +443,7 @@ class ProviderDiscoveryService {
       probeLatencyMs,
     };
 
-    // Per-provider probe latency (2026-09-04, LOTE AK). The run-level
+    // Per-provider probe latency (2026-09-04). The run-level
     // PROVIDER_DISCOVERY_DURATION_MS could say the sweep was slow but never
     // which provider caused it; `probeLatencyMs` existed on the admin
     // endpoint and simply never reached Prometheus.

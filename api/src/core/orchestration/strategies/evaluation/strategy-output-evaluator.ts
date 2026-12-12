@@ -28,7 +28,7 @@
  *    artifact. The strategy must still produce a result, but its
  *    fallback-vs-synthesis decision becomes explicitly non-comparable.
  *
- * 4. LOTE AT — media widening. `EvaluatorInput.output` remains a required
+ * 4. Media widening. `EvaluatorInput.output` remains a required
  *    `string` and every existing evaluator keeps reading only that field,
  *    UNCHANGED. `EvaluatorInput.candidate` is a new, ADDITIVE, optional
  *    field: when a caller (e.g. `MediaConsensusStrategy`) is scoring a
@@ -82,11 +82,29 @@ export type ScoringMode =
  *                                    quality comparison is NOT meaningful.
  *                                    Includes `heuristic_test_only` and
  *                                    `structural` modes.
- * - `unavailable`                  — no evaluator. Consensus produced a
+ * - `gate_unevaluated`             — the evaluation gate RAN and decided,
+ *                                    by policy, not to produce a number
+ *                                    (judge disabled, budget invalid, no
+ *                                    model resolvable). Neither an error
+ *                                    nor a binary fail: the response was
+ *                                    produced without quantitative
+ *                                    backing because the gate said so.
+ *                                    Distinct from `unavailable` so
+ *                                    operators can tell "we chose not to
+ *                                    measure" from "we tried and could
+ *                                    not".
+ * - `unavailable`                  — evaluation was attempted (or no
+ *                                    evaluator exists at all) and failed:
+ *                                    judge call error, timeout, malformed
+ *                                    result. Consensus produced a
  *                                    response but its fallback path is
  *                                    not quantitatively justified.
  */
-export type ValidationStatus = 'fully_validated' | 'structurally_validated_only' | 'unavailable';
+export type ValidationStatus =
+  | 'fully_validated'
+  | 'structurally_validated_only'
+  | 'gate_unevaluated'
+  | 'unavailable';
 
 export function validationStatusForMode(mode: ScoringMode): ValidationStatus {
   switch (mode) {
@@ -243,7 +261,7 @@ export interface EvaluatorInput {
    */
   readonly judgeModelOverride?: string;
   /**
-   * LOTE AT — additive. A non-text candidate (an `AilinArtifact` — image,
+   * Additive field. A non-text candidate (an `AilinArtifact` — image,
    * video, audio, file — plus whatever the caller already sampled from it)
    * for evaluators that know how to judge media. ONLY `MediaJudgeEvaluator`
    * reads this field; every text-only evaluator (structural, task-specific,
@@ -253,7 +271,7 @@ export interface EvaluatorInput {
    */
   readonly candidate?: CandidateArtifact;
   /**
-   * LOTE AZ (2026-09) — carries the ORIGINAL user request's resolved
+   * Carries (2026-09) the ORIGINAL user request's resolved
    * reasoning-effort signal (via `resolveReasoningEffort()`, see
    * `@/utils/reasoning-effort`) down to whichever evaluator ends up making a
    * real LLM sub-call. Without this, a high-effort original request silently

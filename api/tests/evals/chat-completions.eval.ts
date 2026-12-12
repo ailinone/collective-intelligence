@@ -16,9 +16,9 @@
 
 import { describeEval } from 'vitest-evals';
 import {
-    mockLLMResponse,
-    mockChatCompletionResponse,
     isLiveMode,
+    liveOnly,
+    requireLiveMode,
     getEvalApiBaseUrl,
     getEvalAuthToken,
 } from './setup';
@@ -27,30 +27,26 @@ const CHAT_COMPLETIONS_URL = `${getEvalApiBaseUrl()}/v1/chat/completions`;
 
 // ─── Task: Answer a factual question about the LLM ──────────────────────────
 async function chatCompletionTask(input: string): Promise<string> {
-    if (isLiveMode()) {
-        // In live mode, call the actual Ailin API
-        const response = await fetch(CHAT_COMPLETIONS_URL, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${getEvalAuthToken()}`,
-            },
-            body: JSON.stringify({
-                model: 'auto',
-                messages: [{ role: 'user', content: input }],
-                temperature: 0,
-            }),
-        });
-        const data = await response.json();
-        return data.choices?.[0]?.message?.content || '';
-    }
-
-    // Mock mode: deterministic responses
-    return mockLLMResponse(input);
+    requireLiveMode();
+    const response = await fetch(CHAT_COMPLETIONS_URL, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getEvalAuthToken()}`,
+        },
+        body: JSON.stringify({
+            model: 'auto',
+            messages: [{ role: 'user', content: input }],
+            temperature: 0,
+        }),
+    });
+    const data = await response.json();
+    return data.choices?.[0]?.message?.content || '';
 }
 
 // ─── Eval 1: Factual Correctness ────────────────────────────────────────────
 describeEval('Chat Completions - Factual Correctness', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: 'What is the capital of France?',
@@ -82,6 +78,7 @@ describeEval('Chat Completions - Factual Correctness', {
 
 // ─── Eval 2: Response Format Compliance ─────────────────────────────────────
 describeEval('Chat Completions - Response Format (OpenAPI Schema)', {
+    skipIf: liveOnly,
     data: async () => [
         { input: 'Tell me a joke' },
         { input: 'Explain quantum computing in one sentence' },
@@ -102,7 +99,8 @@ describeEval('Chat Completions - Response Format (OpenAPI Schema)', {
             });
             return JSON.stringify(await response.json());
         }
-        return JSON.stringify(mockChatCompletionResponse(mockLLMResponse(input)));
+        requireLiveMode();
+        return '';
     },
     scorers: [
         // OpenAPI schema compliance scorer
@@ -146,6 +144,7 @@ describeEval('Chat Completions - Response Format (OpenAPI Schema)', {
 
 // ─── Eval 3: Instruction Following ──────────────────────────────────────────
 describeEval('Chat Completions - Instruction Following', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: 'Respond with ONLY the word "yes" and nothing else',
@@ -187,6 +186,7 @@ describeEval('Chat Completions - Instruction Following', {
 
 // ─── Eval 4: Response Quality & Helpfulness ─────────────────────────────────
 describeEval('Chat Completions - Response Quality', {
+    skipIf: liveOnly,
     data: async () => [
         {
             input: 'Explain what an API is in simple terms',

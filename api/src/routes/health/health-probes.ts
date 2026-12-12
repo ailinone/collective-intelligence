@@ -18,7 +18,9 @@ import { checkRedisHealth } from '@/cache/redis-client';
 import { circuitBreakers } from '@/utils/circuit-breaker';
 import { distributedCircuitBreakerManager } from '@/core/resilience/distributed-circuit-breaker';
 import { distributedBulkheadManager } from '@/core/resilience/distributed-bulkhead';
+import { isShuttingDown } from '@/core/resilience/shutdown-coordinator';
 import { config } from '@/config';
+import { getSecretsBootstrapStatus } from '@/config/secrets-bootstrap-status';
 
 /**
  * Health Probes Routes
@@ -43,6 +45,22 @@ export const healthProbesRoutes: FastifyPluginAsync = async (fastify) => {
    * Liveness Probe
    * Returns 200 if application is running
    * K8s will restart pod if this fails
+   *
+   * `secretsBootstrap` reports how THIS process's secrets bootstrap went
+   * ({ state: pending | ok | failed, provider: <type>, at: <ISO time> }, see
+   * config/secrets-bootstrap-status.ts). The post-deploy gate in
+   * flexible-cicd.yml reads it from every running replica over the overlay
+   * network (scripts/ci/secrets-bootstrap-gate.sh) instead of grepping
+   * service logs the Swarm manager cannot always read. It is informational
+   * only: the status code stays 200 whatever the state, so liveness never
+   * flaps on it. It lives here and not on /health/startup or /health/ready
+   * because those await the database, and a gate that depended on them would
+   * flake exactly when the database is slow (the failure mode documented in
+   * database/startup-db-check.ts). The payload is deliberately coarse: no
+   * secret names, project ids, provider ids or error text. The gateway
+   * allowlist parity check (scripts/verify-gateway-allowlist-parity.cjs) lists
+   * the /health/* probes as forbidden on the public edge, but the payload is
+   * kept safe in case an edge rule ever exposes them.
    */
   fastify.get('/health/live', async (request, reply) => {
     // Simple check: if we can respond, we're alive
@@ -50,6 +68,7 @@ export const healthProbesRoutes: FastifyPluginAsync = async (fastify) => {
       status: 'alive',
       timestamp: new Date().toISOString(),
       uptime: process.uptime(),
+      secretsBootstrap: getSecretsBootstrapStatus(),
     });
   });
 
@@ -59,6 +78,15 @@ export const healthProbesRoutes: FastifyPluginAsync = async (fastify) => {
    * K8s will remove from load balancer if this fails
    */
   fastify.get('/health/ready', async (request, reply) => {
+    // A draining replica must leave the load-balancer rotation at once; it keeps
+    // answering liveness so the orchestrator does not restart it mid-drain.
+    if (isShuttingDown()) {
+      return reply.status(503).send({
+        status: 'shutting_down',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
     const checks: Record<string, boolean> = {};
     let ready = true;
 

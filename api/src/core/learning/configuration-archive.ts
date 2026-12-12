@@ -37,6 +37,7 @@
 import { prisma } from '@/database/client';
 import { narrowAs } from '@/utils/type-guards';
 import { logger } from '@/utils/logger';
+import { getStrategyAutoPolicy } from '@/core/orchestration/strategy-auto-policy';
 
 const log = logger.child({ component: 'configuration-archive' });
 
@@ -470,6 +471,17 @@ class ConfigurationArchive {
 
       let seeded = 0;
       for (const row of rows) {
+        // SAC-01/I4 (G2): the archive feeds AUTOMATIC paths (recommendation,
+        // OI-10 escalation, shadow challenger). Explicit-level strategies and
+        // names outside the policy table (= not engine-registered) must never
+        // become elites there — seeding them only produced recommendations the
+        // policy guard discards, or worse, bypass pressure before I4. Gated /
+        // strong_gate elites ARE seeded: the engine-side guards apply the
+        // budget / heavy-signal pre-flight at consumption time.
+        const policy = getStrategyAutoPolicy(row.strategy);
+        if (!policy || policy.autoPolicy === 'explicit') {
+          continue;
+        }
         // strategy_weights table does NOT store latency or token data.
         // Set them to 0 and exclude dimensions that depend on them (speed,
         // quality-per-token) to avoid fabricating performance characteristics.

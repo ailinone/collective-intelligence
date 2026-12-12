@@ -407,6 +407,12 @@ Identify which response is best and set \`winnerIndex\` to its 0-based index (0.
 ${JUDGE_OUTPUT_CONTRACT_INSTRUCTIONS}`;
 
     return {
+      // Carry the engine's execution system prompt (2026-11): this request is
+      // built from scratch, so without the carrier the arbiter that picks the
+      // winning answer would run with no identity/guardrail/language prompt.
+      ...(originalRequest.ailin_execution_system_prompt
+        ? { ailin_execution_system_prompt: originalRequest.ailin_execution_system_prompt }
+        : {}),
       messages: [
         {
           role: 'user',

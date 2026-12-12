@@ -11,6 +11,11 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # C3 Pilot — Full Execution Log
 
+> **STATUS (2026-11-28): INFRASTRUCTURE PILOT FROM APRIL 2026. LOG OF THE C3 PILOT: NOT EVIDENCE OF SUPERIORITY.**
+>
+> The raw executions are not committed; every number below is NOT VERIFIABLE here. The report itself records that 236 of 555 executions failed (42.5%), that the run was at 73.0% when written, and that the average collective quality (0.514) was below the single-model average (0.722). "Match or exceed in 8 of 10 tasks" compares, per task, the best of the collective arms with the best of the top-tier arms, a selection made after seeing the results, with no correction for the number of arms. The pilot's own ecosystem audit (`api/docs/c3-pilot-ecosystem-audit.md`) concludes "Infrastructure validated. Intelligence layer not validated." The July 2026 campaign is also corrected (`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`).
+
+
 **Experiment:** `c9c19894-c5ef-45a6-a760-97beb12b2a38`  
 **Total Executions:** 555  
 **Successful:** 319  

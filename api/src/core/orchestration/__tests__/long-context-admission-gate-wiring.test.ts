@@ -9,7 +9,7 @@
 
 /**
  * Structural contract for the long-context delegation call-site wiring
- * (2026-09 follow-up to LOTE AW / the pickDelegationModel dead-code audit).
+ * (2026-09 follow-up to the long-context compaction work).
  *
  * Root cause this locks: `buildContext()`'s session-affinity-pin-reuse
  * branch used to gate BOTH resolving the pin AND calling

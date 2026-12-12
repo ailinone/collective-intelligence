@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Catalog attribute-drafts admin routes — Tier 3 review surface (LOTE AZ, 2026-09-23).
+ * Catalog attribute-drafts admin routes — Tier 3 review surface (2026-09-23).
  *
  * GET  /v1/admin/catalog/attribute-drafts           — list llm_draft rows for review
  * POST /v1/admin/catalog/attribute-drafts/:id/promote — manually promote one to source: 'human'

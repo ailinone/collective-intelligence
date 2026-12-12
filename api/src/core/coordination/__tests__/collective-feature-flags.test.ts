@@ -27,6 +27,7 @@ import {
   parseOrganizationCollectiveSettings,
   evictOldestIfOverCap,
   parseOrgMediaPlannerSettings,
+  MAX_SANE_ORG_COST_USD,
 } from '../collective-feature-flags';
 import { DEFAULT_COORDINATION_CONFIG } from '../coordination-types';
 
@@ -111,7 +112,7 @@ describe('parseOrganizationCollectiveSettings', () => {
     expect(out.maxDissent).toBeUndefined();
   });
 
-  it('extracts maxCostUsd when positive (no upper bound)', () => {
+  it('extracts maxCostUsd when positive and within the sanity ceiling', () => {
     const out = parseOrganizationCollectiveSettings({
       maxCostUsd: 10.5,
     });
@@ -121,6 +122,24 @@ describe('parseOrganizationCollectiveSettings', () => {
   it('drops maxCostUsd when zero or negative', () => {
     expect(parseOrganizationCollectiveSettings({ maxCostUsd: 0 }).maxCostUsd).toBeUndefined();
     expect(parseOrganizationCollectiveSettings({ maxCostUsd: -1 }).maxCostUsd).toBeUndefined();
+  });
+
+  it('clamps maxCostUsd to MAX_SANE_ORG_COST_USD when the override exceeds the sanity ceiling', () => {
+    expect(
+      parseOrganizationCollectiveSettings({ maxCostUsd: MAX_SANE_ORG_COST_USD + 1 }).maxCostUsd
+    ).toBe(MAX_SANE_ORG_COST_USD);
+    expect(parseOrganizationCollectiveSettings({ maxCostUsd: 5000 }).maxCostUsd).toBe(
+      MAX_SANE_ORG_COST_USD
+    );
+    expect(parseOrganizationCollectiveSettings({ maxCostUsd: 999_999 }).maxCostUsd).toBe(
+      MAX_SANE_ORG_COST_USD
+    );
+  });
+
+  it('passes through maxCostUsd exactly at the sanity ceiling unclamped', () => {
+    expect(
+      parseOrganizationCollectiveSettings({ maxCostUsd: MAX_SANE_ORG_COST_USD }).maxCostUsd
+    ).toBe(MAX_SANE_ORG_COST_USD);
   });
 
   it('extracts valid aggregationMethod values', () => {

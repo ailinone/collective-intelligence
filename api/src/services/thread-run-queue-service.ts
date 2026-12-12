@@ -36,6 +36,7 @@ import { config } from '@/config';
 import { getQueueRuntimeState } from '@/queue/queue-runtime-state';
 import { serializeError } from '@/utils/type-guards';
 import type { ThreadRun } from '@/types/threads';
+import type { PaidHandOff } from '@/services/paid-route-admission';
 
 const QUEUE_NAME = 'thread-runs';
 
@@ -63,6 +64,8 @@ export interface ThreadRunJobData {
   maxCompletionTokens?: number;
   priority: number; // 1-10000 (lower = higher priority)
   queuedAt: number;
+  /** The wallet hold the route reserved for this execution; the worker settles it. */
+  billing?: PaidHandOff;
 }
 
 /**
@@ -79,6 +82,13 @@ export interface ThreadRunQueueResult {
  * Worker processor function type
  */
 export type ThreadRunProcessor = (job: Job<ThreadRunJobData>) => Promise<ThreadRun>;
+
+/** BullMQ job id of a run's first execution (`runId`) or of one of its continuations. */
+export function threadRunJobId(runId: string, resumeKey?: string): string {
+  if (!resumeKey) return runId;
+  // BullMQ rejects ':' in custom job ids.
+  return `${runId}-resume-${resumeKey.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+}
 
 type ManagedWorker = {
   worker: Worker<ThreadRunJobData, ThreadRun>;
@@ -155,16 +165,26 @@ class ThreadRunQueueService {
   }
 
   /**
-   * Add a run to the queue for processing
+   * Add a run to the queue for processing.
+   *
+   * The first execution of a run is deduplicated by using the run id as job id:
+   * a repeated create-run request cannot enqueue it twice. A CONTINUATION (the run
+   * resumes after `submit_tool_outputs`) must pass `resumeKey`: BullMQ ignores an
+   * `add()` whose job id already exists, and the job that asked for the tool
+   * outputs is still retained when the outputs arrive, so reusing the run id left
+   * the run `queued` forever. Each distinct `resumeKey` is one continuation.
    */
-  async enqueue(data: ThreadRunJobData): Promise<ThreadRunQueueResult> {
+  async enqueue(
+    data: ThreadRunJobData,
+    options: { resumeKey?: string } = {}
+  ): Promise<ThreadRunQueueResult> {
     if (!this.queue) {
       throw new Error('Thread run queue not initialized');
     }
 
     const job = await this.queue.add('execute-run', data, {
       priority: data.priority,
-      jobId: data.runId, // Use runId as jobId for deduplication
+      jobId: threadRunJobId(data.runId, options.resumeKey),
     });
 
     // Get queue position

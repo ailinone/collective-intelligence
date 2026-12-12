@@ -25,8 +25,8 @@
  * The wiring being locked:
  *  1. chat-routes attaches attachClientDisconnectGuard on the collective branch
  *     and threads its signal as executeStream's 4th argument.
- *  2. The debit is SKIPPED when the guard fired (no execution, no usage, no
- *     debit — 2026-10-04 product decision) and releaseChatHold runs instead.
+ *  2. When the guard fired the hold is settled as `aborted` (S0-05: billed
+ *     for what was generated), separately from the completion settlement.
  *  3. The guard is disposed when the stream settles (no listener leak).
  *  4. The engine forwards the external signal into the SAME requestController
  *     the deadline drives (one cancellation channel), and removes the listener
@@ -36,7 +36,10 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const routesSrc = readFileSync(join(__dirname, '..', 'chat-routes.ts'), 'utf8');
+import { readChatExecutionEnvelopeSource, readChatPathSource } from './chat-path-sources';
+
+const routesSrc = readChatPathSource();
+const envelopeSrc = readChatExecutionEnvelopeSource();
 const engineSrc = readFileSync(
   join(__dirname, '..', '..', '..', 'core', 'orchestration', 'orchestration-engine.ts'),
   'utf8'
@@ -59,22 +62,26 @@ describe('chat-routes: collective branch disconnect wiring (ci#751)', () => {
     );
   });
 
-  it('skips the per-user debit when the client disconnected (no execution, no debit)', () => {
-    // The abort branch must short-circuit BEFORE debitChatRequest and release
-    // the pre-execution hold instead of letting it ride until its TTL.
-    const abortIdx = routesSrc.indexOf("if (disconnectGuard.fired) {");
-    const debitIdx = routesSrc.indexOf('await debitChatRequest({', abortIdx);
-    const abortReturn = routesSrc.indexOf('await releaseChatHold({', abortIdx);
+  it('settles the abort separately from the completion (S0-05 partial debit)', () => {
+    // The abort branch short-circuits BEFORE the completion settlement and
+    // settles the pre-execution hold as `aborted` (behaviour pinned in
+    // services/__tests__/chat-collective-billing.test.ts).
+    const abortIdx = routesSrc.indexOf(
+      'if (disconnectGuard.fired) {\n          await envelope.settleClientAbort({'
+    );
+    const completionSettle = routesSrc.indexOf("envelope.settleStream('completed'", abortIdx);
     expect(abortIdx).toBeGreaterThan(-1);
-    expect(abortReturn).toBeGreaterThan(abortIdx);
-    expect(debitIdx).toBeGreaterThan(abortReturn);
-    expect(routesSrc).toMatch(/await releaseChatHold\(\{/);
+    expect(completionSettle).toBeGreaterThan(abortIdx);
+    expect(envelopeSrc).toContain(
+      "await this.settleStream('aborted', params.streamedAny, params.strategy)"
+    );
     expect(routesSrc).toMatch(/holdId:\s*walletHoldId/);
     // The gate's hold id must be threaded from the POST handler into
     // handleStreamingRequest (it is not otherwise in scope on the streaming
-    // path) — this exact threading is what makes the release possible.
+    // path) — this exact threading is what makes the release possible. The
+    // end-user memory session is threaded right after it (R0-21).
     expect(routesSrc).toMatch(
-      /billingOrganizationId,\s*\/\/ ci#751[\s\S]*?walletGate\.holdId\s*\n\s*\);/
+      /billingOrganizationId,\s*\/\/ ci#751[\s\S]*?walletGate\.holdId,\s*endUserMemory\s*\n\s*\);/
     );
     expect(routesSrc).toMatch(/walletHoldId\?: string/);
   });
@@ -91,9 +98,12 @@ describe('chat-routes: collective branch disconnect wiring (ci#751)', () => {
   });
 
   it('emits the structured abort event for observability (OPS-001 input)', () => {
-    expect(routesSrc).toMatch(/collective_stream_client_abort/);
-    expect(routesSrc).toMatch(/phase:\s*firstChunkAt \? 'mid_stream' : 'before_first_chunk'/);
-    expect(routesSrc).toMatch(/durationMs:/);
+    expect(envelopeSrc).toMatch(/collective_stream_client_abort/);
+    expect(envelopeSrc).toMatch(
+      /const phase = params\.streamedAny \? 'mid_stream' : 'before_first_chunk'/
+    );
+    expect(routesSrc).toMatch(/settleClientAbort\(\{\s*streamedAny: firstChunkAt,/);
+    expect(envelopeSrc).toMatch(/durationMs:/);
   });
 });
 

@@ -10,7 +10,7 @@
 /**
  * REGRESSION: the roles that authorization actually consumes.
  *
- * `apiKeyAuthMiddleware` is registered as a GLOBAL Fastify preHandler
+ * `apiKeyAuthMiddleware` is registered as a GLOBAL Fastify preValidation hook
  * (index.ts) and runs on every `/v1/*`, `/console/api/*` and `/internal/*`
  * request. It resolves the principal itself, and route-level `authenticate`
  * short-circuits on the ids it attached — so the array this middleware builds is
@@ -72,9 +72,55 @@ import {
   apiKeyAuthMiddleware,
   __resetApiKeyAuthCacheForTests,
   invalidateApiKeyAuthCacheForUser,
+  applyRemoteApiKeyCacheEviction,
 } from '@/api/middleware/api-key-auth-middleware';
 import type { AuthenticatedRequest } from '@/api/middleware/api-key-auth-middleware';
+import {
+  getApiKeyCacheSyncBus,
+  resetApiKeyCacheSyncBusForTesting,
+} from '../api-key-cache-sync-bus';
 import { prisma } from '@/database/client';
+
+/** Same in-memory Redis mock as api-key-cache-sync-bus.test.ts. */
+class FakeRedis {
+  private subscribers = new Set<(channel: string, message: string) => void>();
+  private static channelBus = new Map<string, Set<FakeRedis>>();
+
+  async subscribe(channel: string): Promise<number> {
+    let bus = FakeRedis.channelBus.get(channel);
+    if (!bus) {
+      bus = new Set();
+      FakeRedis.channelBus.set(channel, bus);
+    }
+    bus.add(this);
+    return 1;
+  }
+
+  async unsubscribe(channel: string): Promise<number> {
+    FakeRedis.channelBus.get(channel)?.delete(this);
+    return 0;
+  }
+
+  async publish(channel: string, payload: string): Promise<number> {
+    const bus = FakeRedis.channelBus.get(channel);
+    if (!bus) return 0;
+    for (const sub of bus) {
+      queueMicrotask(() => {
+        for (const cb of sub.subscribers) {
+          cb(channel, payload);
+        }
+      });
+    }
+    return bus.size;
+  }
+
+  on(event: string, listener: (channel: string, message: string) => void): this {
+    if (event === 'message') {
+      this.subscribers.add(listener);
+    }
+    return this;
+  }
+}
 
 const USER_ID = '6687ac25-fc5a-4662-9d2a-b92550c4efcf';
 const ORG_ID = '63632c52-6e75-45a3-aac6-1d91008a216b';
@@ -177,6 +223,63 @@ describe('API-key path: users.role is never a grant', () => {
     const after = makeRequest({ 'x-api-key': API_KEY });
     await apiKeyAuthMiddleware(after as FastifyRequest, makeReply() as FastifyReply);
     expect((after as AuthenticatedRequest).user.roles).toEqual(['viewer']);
+  });
+});
+
+describe('Cross-instance cache eviction (sync bus)', () => {
+  afterEach(async () => {
+    await getApiKeyCacheSyncBus().disconnect();
+    resetApiKeyCacheSyncBusForTesting();
+  });
+
+  it('a REMOTE eviction (bus inbound path) evicts the cached context for that user', async () => {
+    vi.mocked(prisma.apiKey.findFirst).mockResolvedValue(
+      apiKeyRecord('admin', ['admin']) as never
+    );
+
+    const first = makeRequest({ 'x-api-key': API_KEY });
+    await apiKeyAuthMiddleware(first as FastifyRequest, makeReply() as FastifyReply);
+    expect((first as AuthenticatedRequest).user.roles).toEqual(['admin']);
+
+    // Demotion lands in the DB on every instance; THIS instance still has the
+    // stale cached context until the remote eviction arrives...
+    vi.mocked(prisma.apiKey.findFirst).mockResolvedValue(
+      apiKeyRecord('viewer', ['viewer']) as never
+    );
+
+    // ...which it now does within ms instead of after the 30s TTL.
+    applyRemoteApiKeyCacheEviction({
+      v: 1,
+      origin: 'other-instance',
+      ts: Date.now(),
+      kind: 'user',
+      id: USER_ID,
+    });
+
+    const after = makeRequest({ 'x-api-key': API_KEY });
+    await apiKeyAuthMiddleware(after as FastifyRequest, makeReply() as FastifyReply);
+    expect((after as AuthenticatedRequest).user.roles).toEqual(['viewer']);
+  });
+
+  it('local invalidation broadcasts the eviction to the sync bus', async () => {
+    const pub = new FakeRedis();
+    const sub = new FakeRedis();
+    await getApiKeyCacheSyncBus().connect({
+      publisher: pub as never,
+      subscriber: sub as never,
+      onMessage: () => {},
+    });
+
+    const payloads: string[] = [];
+    sub.on('message', (_channel, message) => payloads.push(message));
+
+    invalidateApiKeyAuthCacheForUser(USER_ID);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(payloads).toHaveLength(1);
+    const msg = JSON.parse(payloads[0]) as { kind: string; id: string };
+    expect(msg.kind).toBe('user');
+    expect(msg.id).toBe(USER_ID);
   });
 });
 

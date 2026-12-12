@@ -34,7 +34,8 @@ export interface ToolResult {
   };
   /**
    * Real cost of this tool call, when known (e.g. `generate_media`'s
-   * generation + judge spend via `computeModalityCost`). Absent rather than
+   * provider-reported generation spend plus judge spend; costs imputed from a
+   * pricing table or a token estimate are not counted). Absent rather than
    * `0` when no cost signal is known — a chat-completion tool call (no
    * billable provider spend of its own) legitimately has no `cost` field at
    * all, which must not be confused with "confirmed free". Aggregated into

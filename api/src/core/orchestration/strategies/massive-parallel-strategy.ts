@@ -10,6 +10,12 @@
 import { BaseStrategy, safeResponseContent, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import { resolvePreferredExecutor, withPreferredFirst } from './preferred-model-helper';
+import { collectiveSelectionMode, requestVerifiers, selectByVerifier } from './candidate-selection';
+import {
+  resolveDiversityAxisWeightsFromRequest,
+  selectDiverseExecutors,
+  type DiversityAxisWeights,
+} from '@/core/selection/diversity-scorer';
 import type {
   ChatRequest,
   ChatResponse,
@@ -108,7 +114,11 @@ export class MassiveParallelStrategy extends BaseStrategy {
     // quality, so the pin might not naturally make the cut. We
     // post-process to guarantee the pinned model is in the pool of 9.
     // Whether its response actually wins is decided by scoring later.
-    const diversePool = this.selectDiverseModels(models, 9);
+    const diversePool = this.selectDiverseModels(
+      models,
+      9,
+      resolveDiversityAxisWeightsFromRequest(request)
+    );
     const preference = resolvePreferredExecutor(models, context, []);
     if (preference.pinReason === 'pin-not-in-pool') {
       this.log.warn(
@@ -169,7 +179,7 @@ export class MassiveParallelStrategy extends BaseStrategy {
     const scoredExecutions = this.scoreExecutions(executions);
 
     // 4. Select best response (fallback + synthesizer model)
-    const bestExecution = this.selectBestExecution(scoredExecutions);
+    const bestExecution = this.selectBestExecution(scoredExecutions, request, context);
 
     const allExecutions: ModelExecution[] = executions.map((exec) => ({
       modelId: exec.model.id,
@@ -248,36 +258,18 @@ export class MassiveParallelStrategy extends BaseStrategy {
   }
 
   /**
-   * Select up to maxCount diverse models
-   * Prioritizes provider diversity and capability mix
+   * Select up to maxCount diverse models.
+   * Shared multi-axis diversity selection (selection/diversity-scorer):
+   * provider spread first (soft round-robin via marginal group bonus),
+   * quality as the deterministic intra-axis tiebreak, and family /
+   * capability axes when pool metadata supports them (audit A08b 1.6).
    */
-  private selectDiverseModels(availableModels: Model[], maxCount: number): Model[] {
-    const selected: Model[] = [];
-    const usedProviders = new Set<string>();
-
-    // First pass: One model from each provider
-    for (const model of availableModels) {
-      if (!usedProviders.has(model.provider) && selected.length < maxCount) {
-        selected.push(model);
-        usedProviders.add(model.provider);
-      }
-    }
-
-    // Second pass: Fill remaining slots with highest quality models
-    const remaining = availableModels
-      .filter((m) => !selected.find((s) => s.id === m.id))
-      .sort((a, b) => {
-        const aQuality = a.performance?.quality ?? 0.8;
-        const bQuality = b.performance?.quality ?? 0.8;
-        return Number(bQuality) - Number(aQuality);
-      });
-
-    for (const model of remaining) {
-      if (selected.length >= maxCount) break;
-      selected.push(model);
-    }
-
-    return selected.slice(0, maxCount);
+  private selectDiverseModels(
+    availableModels: Model[],
+    maxCount: number,
+    axes?: DiversityAxisWeights
+  ): Model[] {
+    return [...selectDiverseExecutors(availableModels, { count: maxCount, axes }).selected];
   }
 
   /**
@@ -513,10 +505,15 @@ export class MassiveParallelStrategy extends BaseStrategy {
   }
 
   /**
-   * Select best execution from scored list
+   * Select best execution from the scored list (sorted by the content score).
+   * With COLLECTIVE_SELECTION_MODE=verifier (R2-05): the one an objective
+   * verifier passes, else the strongest model's (catalog quality); the merge
+   * synthesis is skipped in that mode (BaseStrategy.synthesizeMerged).
    */
   private selectBestExecution(
-    scoredExecutions: Array<{ execution: InternalExecution; score: number }>
+    scoredExecutions: Array<{ execution: InternalExecution; score: number }>,
+    request: ChatRequest,
+    context: OrchestrationContext
   ): {
     execution: InternalExecution;
     score: number;
@@ -524,9 +521,10 @@ export class MassiveParallelStrategy extends BaseStrategy {
     if (scoredExecutions.length === 0) {
       throw new Error('No successful executions to select from');
     }
-
-    // Already sorted by score (highest first)
-    return scoredExecutions[0];
+    if (collectiveSelectionMode() !== 'verifier') return scoredExecutions[0];
+    const byQuality = [...scoredExecutions].sort((a, b) => (b.execution.model.performance?.quality ?? 0) - (a.execution.model.performance?.quality ?? 0));
+    const candidates = byQuality.map((item, rank) => ({ item, rank, text: safeResponseContent(item.execution.response) }));
+    return selectByVerifier(candidates, requestVerifiers(request, context)).chosen.item;
   }
 
   /**

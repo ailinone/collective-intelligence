@@ -9,28 +9,28 @@
 
 /**
  * Unit tests for AnthropicAdapter.convertMessages — multiple system messages
- * (audit finding F-02) + prompt-caching `system` shape (LOTE AW, 2026-09),
- * gated by the model's real minimum cacheable size (LOTE AX, 2026-09).
+ * + prompt-caching `system` shape (2026-09),
+ * gated by the model's real minimum cacheable size (2026-09).
  *
  * `convertMessages` used `messages.find(role === 'system')`, silently dropping
  * every system message after the first (e.g. the peer-review prepend plus the
  * client's own system message). It must now concatenate ALL system messages,
  * in order, into the single top-level Anthropic `system` block.
  *
- * LOTE AW update: `system` is no longer a bare string — prompt caching
+ * Later update: `system` is no longer a bare string — prompt caching
  * (Anthropic `cache_control`) requires it to be a content-BLOCK array, since
  * a plain string structurally cannot carry a `cache_control` marker. These
  * tests were updated to assert the new `[{type:'text', text, cache_control}]`
- * shape; the underlying F-02 concatenation logic they exist to pin is
- * unchanged (see `helpers.systemText` below, which extracts just the joined
- * text so the concatenation assertions stay readable).
+ * shape; the underlying multi-system-message concatenation logic they exist to
+ * pin is unchanged (see `helpers.systemText` below, which extracts just the
+ * joined text so the concatenation assertions stay readable).
  *
- * LOTE AX update: the caller now only passes a truthy `cacheControl` once
+ * Later update: the caller now only passes a truthy `cacheControl` once
  * the system+tools prefix has been checked against the model's real
  * documented minimum cacheable length. `convertMessages` itself defaults to
- * `cacheControl = false`, so these F-02/shape tests (which call it directly
- * with no third argument) assert the marker-less shape; the dedicated gating
- * describe block below exercises the flag explicitly.
+ * `cacheControl = false`, so these concatenation/shape tests (which call it
+ * directly with no third argument) assert the marker-less shape; the
+ * dedicated gating describe block below exercises the flag explicitly.
  *
  * Mismatch-fix update (2026-09): `convertMessages`/`convertTools`'s third
  * parameter is no longer a bare boolean — it now carries the actual
@@ -80,7 +80,7 @@ function systemText(result: Converted): string | undefined {
   return result.system?.[0]?.text;
 }
 
-describe('AnthropicAdapter.convertMessages — system message handling (F-02)', () => {
+describe('AnthropicAdapter.convertMessages — system message handling', () => {
   it('concatenates ALL system messages in order with a blank-line separator', () => {
     const result = convertMessages([
       { role: 'system', content: 'first system' },
@@ -135,7 +135,7 @@ describe('AnthropicAdapter.convertMessages — system message handling (F-02)', 
   });
 });
 
-describe('AnthropicAdapter.convertMessages — prompt caching (LOTE AW, 2026-09)', () => {
+describe('AnthropicAdapter.convertMessages — prompt caching (2026-09)', () => {
   it('does NOT add cache_control by default (caller must opt in via cacheControl)', () => {
     const result = convertMessages([
       { role: 'system', content: 'be helpful' },
@@ -174,7 +174,7 @@ describe('AnthropicAdapter.convertMessages — prompt caching (LOTE AW, 2026-09)
   });
 });
 
-describe('AnthropicAdapter.convertTools — prompt caching (LOTE AX, 2026-09)', () => {
+describe('AnthropicAdapter.convertTools — prompt caching (2026-09)', () => {
   function convertTools(tools: unknown[], cacheControl?: CacheControl) {
     const adapter = new AnthropicAdapter({ apiKey: 'test-key', maxRetries: 0 });
     return (
@@ -208,7 +208,7 @@ describe('AnthropicAdapter.convertTools — prompt caching (LOTE AX, 2026-09)', 
   });
 });
 
-describe('AnthropicAdapter.convertMessages — cache survives compaction (LOTE AZ, 2026-09)', () => {
+describe('AnthropicAdapter.convertMessages — cache survives compaction (2026-09)', () => {
   /**
    * CONFIRMED BUG this pins: context-compaction-service.ts appends a
    * synthetic `role: 'system'` summary message once a long conversation

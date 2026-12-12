@@ -47,8 +47,50 @@ import type {
   GetRunStepRequest,
 } from '@/types/threads';
 import { ValidationError } from '@/utils/custom-errors';
+import {
+  handOffPaidRequest,
+  paidRouteGuard,
+  releasePaidHandOff,
+} from '@/services/paid-route-admission';
+import {
+  clampInt,
+  estimateTokenWork,
+  readBodyNumber,
+  readBodyString,
+  readMaxCostUsd,
+  type PaidEstimate,
+} from '@/services/paid-route-estimates';
+import { moderationGuard } from '@/services/inference-moderation-gate';
 
 const log = logger.child({ module: 'threads-routes' });
+
+/**
+ * A run reads up to the last 100 thread messages; the hold assumes a wide prompt.
+ * Runs queue before they execute, so the hold outlives the default 10 minutes.
+ */
+const THREAD_RUN_PROMPT_TOKENS = 32_000;
+const THREAD_RUN_DEFAULT_MAX_TOKENS = 4_096;
+const THREAD_RUN_HOLD_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * The run's model (body override) at its catalog / rate-card price; bounded by
+ * the client's max_cost when it names no priced model. The prompt is assumed,
+ * not known, so nothing of it counts as committed against max_cost.
+ */
+function estimateThreadRunWork(body: unknown): Promise<PaidEstimate> {
+  return estimateTokenWork({
+    model: readBodyString(body, 'model'),
+    promptTokens: THREAD_RUN_PROMPT_TOKENS,
+    committedPromptTokens: 0,
+    maxCompletionTokens: clampInt(
+      readBodyNumber(body, 'max_completion_tokens'),
+      1,
+      200_000,
+      THREAD_RUN_DEFAULT_MAX_TOKENS
+    ),
+    maxCostUsd: readMaxCostUsd(body),
+  });
+}
 
 /**
  * Helper to extract user context from authenticated request
@@ -67,6 +109,22 @@ function getUserContext(request: FastifyRequest): RequestUserContext {
 
 export async function registerThreadsRoutes(server: FastifyInstance): Promise<void> {
   const threadsService = new ThreadsService();
+  // Runs and tool-output continuations execute in a queue worker. The route
+  // admits (tenant, gate, wallet hold) and hands the hold to the job; the
+  // worker settles it against what the engine reports.
+  const paidRun = paidRouteGuard({
+    endpoint: '/v1/threads/:thread_id/runs',
+    family: 'threads',
+    estimate: (request) => estimateThreadRunWork(request.body),
+    model: (request) => readBodyString(request.body, 'model'),
+    holdTtlMs: THREAD_RUN_HOLD_TTL_MS,
+  });
+  const paidSubmitToolOutputs = paidRouteGuard({
+    endpoint: '/v1/threads/:thread_id/runs/:run_id/submit_tool_outputs',
+    family: 'threads',
+    estimate: (request) => estimateThreadRunWork({ max_cost: readMaxCostUsd(request.body) }),
+    holdTtlMs: THREAD_RUN_HOLD_TTL_MS,
+  });
 
   // POST /v1/threads
   server.post('/v1/threads', {
@@ -251,6 +309,7 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+    moderationGuard({ route: 'threads' }),
     ],
     handler: async (
       request: FastifyRequest<{ Body: Omit<CreateThreadRequest, 'userContext' | 'requestId'> }>,
@@ -901,6 +960,7 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+    moderationGuard({ route: 'threads' }),
     ],
     handler: async (
       request: FastifyRequest<{
@@ -1179,6 +1239,12 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
         type: 'object',
         required: ['assistant_id'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           assistant_id: { type: 'string', description: 'The ID of the assistant to use' },
           model: { type: 'string', description: 'Override model for this run' },
           instructions: { type: 'string', description: 'Override instructions for this run' },
@@ -1300,29 +1366,36 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+      moderationGuard({ route: 'threads' }),
+      paidRun.preHandler,
     ],
+    onResponse: paidRun.onResponse,
     handler: async (
       request: FastifyRequest<{
         Params: { thread_id: string };
-        Body: Omit<CreateRunRequest, 'threadId' | 'userContext' | 'requestId'>;
+        Body: Omit<CreateRunRequest, 'threadId' | 'userContext' | 'requestId' | 'billing'>;
       }>,
       reply: FastifyReply
     ) => {
       const userContext = getUserContext(request);
+      const handOff = handOffPaidRequest(request);
       try {
         const body = request.body as Omit<
           CreateRunRequest,
-          'threadId' | 'userContext' | 'requestId'
+          'threadId' | 'userContext' | 'requestId' | 'billing'
         >;
         const createRunRequest: CreateRunRequest = {
           threadId: request.params.thread_id,
           ...body,
           userContext,
           requestId: request.id,
+          // Set AFTER the body spread: the hold is the server's, never the client's.
+          billing: handOff,
         };
         const result = await threadsService.createRun(createRunRequest);
         return reply.send(result);
       } catch (error: unknown) {
+        if (handOff) await releasePaidHandOff(handOff, 'create_run_failed');
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         return reply.code(404).send({ error: { message: errorMessage } });
       }
@@ -2175,6 +2248,12 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
         type: 'object',
         required: ['tool_outputs'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           tool_outputs: {
             type: 'array',
             items: {
@@ -2301,19 +2380,26 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+      moderationGuard({ route: 'threads' }),
+      paidSubmitToolOutputs.preHandler,
     ],
+    onResponse: paidSubmitToolOutputs.onResponse,
     handler: async (
       request: FastifyRequest<{
         Params: { thread_id: string; run_id: string };
-        Body: Omit<SubmitToolOutputsRequest, 'threadId' | 'runId' | 'userContext' | 'requestId'>;
+        Body: Omit<
+          SubmitToolOutputsRequest,
+          'threadId' | 'runId' | 'userContext' | 'requestId' | 'billing'
+        >;
       }>,
       reply: FastifyReply
     ) => {
       const userContext = getUserContext(request);
+      const handOff = handOffPaidRequest(request);
       try {
         const body = request.body as Omit<
           SubmitToolOutputsRequest,
-          'threadId' | 'runId' | 'userContext' | 'requestId'
+          'threadId' | 'runId' | 'userContext' | 'requestId' | 'billing'
         >;
         const submitToolOutputsRequest: SubmitToolOutputsRequest = {
           threadId: request.params.thread_id,
@@ -2322,10 +2408,12 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
           stream: body.stream,
           userContext,
           requestId: request.id,
+          billing: handOff,
         };
         const result = await threadsService.submitToolOutputs(submitToolOutputsRequest);
         return reply.send(result);
       } catch (error: unknown) {
+        if (handOff) await releasePaidHandOff(handOff, 'submit_tool_outputs_failed');
         const errorMessage = error instanceof Error ? error.message : 'Unknown error';
         const statusCode =
           errorMessage.includes('not found') ||
@@ -2340,6 +2428,8 @@ export async function registerThreadsRoutes(server: FastifyInstance): Promise<vo
 
   // POST /v1/threads/{id}/runs/{run_id}/cancel
   server.post('/v1/threads/:thread_id/runs/:run_id/cancel', {
+    // Paid gate (boot invariant, paid-route-gate-invariant.ts): cancels a run; executes nothing.
+    config: { paidGate: 'no-provider-call' },
     schema: {
       tags: ['Threads'],
       summary: 'Cancel run',

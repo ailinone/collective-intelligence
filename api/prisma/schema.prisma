@@ -66,6 +66,9 @@ model Organization {
   collectiveRuns      CollectiveRun[]
   projects            Project[]
   moderationPolicies  ModerationPolicy[]
+  trainingConsent     TrainingDataConsent?
+  trainingTracesV2    TrainingTraceV2[]
+  responseFeedback    ResponseFeedback[]
 
   @@map("organizations")
 }
@@ -514,6 +517,15 @@ model CollectiveRun {
   strategy           String   @db.VarChar(64)
   config             Json     @default("{}") // CoordinationConfig snapshot at run start
 
+  // V3-0006 — lifecycle: the row now exists from run start (status='running'),
+  // not only as end-of-run audit. Legacy rows backfill as 'completed'.
+  status             String   @default("completed") @db.VarChar(16)
+  startedAt          DateTime? @map("started_at")
+  completedAt        DateTime? @map("completed_at")
+  cancelRequestedAt  DateTime? @map("cancel_requested_at")
+
+  tasks              CollectiveRunTask[]
+
   // Outcome
   rounds             Int
   stopReason         String   @map("stop_reason") @db.VarChar(64)
@@ -541,7 +553,41 @@ model CollectiveRun {
   @@index([organizationId, createdAt(sort: Desc)])
   @@index([requestId])
   @@index([strategy])
+  @@index([organizationId, status])
   @@map("collective_runs")
+}
+
+// V3-0006 — one durable row per branch attempt within a run. branchKey is the
+// stable identity the DAG (depends_on) and the observer/UI reference; attempt
+// versions retries without losing history. Payloads are referenced (input/output
+// refs), never inlined, preserving the PII boundary of the threat model (doc 21).
+model CollectiveRunTask {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  runId          String   @map("run_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchKey      String   @map("branch_key") @db.VarChar(128)
+  seq            Int
+  type           String   @db.VarChar(32) // model_call | tool_call | judge | moderator
+  status         String   @default("pending") @db.VarChar(16) // pending|running|completed|failed|cancelled|skipped
+  attempt        Int      @default(0)
+  dependsOn      Json     @default("[]") @map("depends_on")
+  modelId        String?  @map("model_id") @db.VarChar(128)
+  inputRef       String?  @map("input_ref")
+  outputRef      String?  @map("output_ref")
+  errorClass     String?  @map("error_class") @db.VarChar(64)
+  costUsd        Decimal  @default(0) @map("cost_usd") @db.Decimal(10, 6)
+  latencyMs      Int      @default(0) @map("latency_ms")
+  totalTokens    Int      @default(0) @map("total_tokens")
+  startedAt      DateTime? @map("started_at")
+  completedAt    DateTime? @map("completed_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  run            CollectiveRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, branchKey, attempt])
+  @@index([organizationId, status])
+  @@index([runId, seq])
+  @@map("collective_run_tasks")
 }
 
 model CollectiveSignal {
@@ -554,6 +600,11 @@ model CollectiveSignal {
   modelId            String   @map("model_id") @db.VarChar(128)
   providerId         String   @map("provider_id") @db.VarChar(64)
   role               String?  @db.VarChar(32)
+  // 0007a — 0-based position within the round's fan-out (DAG reconstruction)
+  participantIndex   Int?     @map("participant_index")
+  // 0007b — textual parent edges [{round, agentId}] (DAG reconstruction; no
+  // self-FK because createMany batches don't know row ids at build time)
+  parents            Json?
 
   // Decision (PII-redacted upstream by signal-validator)
   decisionType       String   @map("decision_type") @db.VarChar(64)
@@ -609,6 +660,23 @@ model LearningData {
   @@index([bucket])
   @@index([taskType, complexity])
   @@map("learning_data")
+}
+
+// Raw (triage confidence, observed outcome) pairs for conformal threshold
+// fitting (decision/conformal.ts). Written only when
+// TRIAGE_CALIBRATION_CAPTURE=true — default off.
+model TriageCalibrationSample {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  confidence     Float
+  outcomeSuccess Boolean  @map("outcome_success")
+  outcomeQuality Float    @default(0) @map("outcome_quality")
+  taskType       String   @map("task_type") @db.VarChar(50)
+  complexity     String   @db.VarChar(20)
+  triageStrategy String   @map("triage_strategy") @db.VarChar(50)
+  capturedAt     DateTime @default(now()) @map("captured_at")
+
+  @@index([capturedAt])
+  @@map("triage_calibration_samples")
 }
 
 // ============================================
@@ -1226,7 +1294,7 @@ model DiscoveryLog {
 }
 
 // ============================================
-// Provider capability attributes — 3-tier discovery (LOTE AZ, 2026-09-23)
+// Provider capability attributes — 3-tier discovery (2026-09-23)
 // ============================================
 
 // Overlay for `ProviderCatalogEntry.capabilityAttributes` entries that were
@@ -1947,6 +2015,12 @@ model DecisionAudit {
   expectedCostUsd           Float?   @map("expected_cost_usd")
   candidateDetails          Json?    @map("candidate_details") // [{strategy, source, score, confidence}]
   inputHash                 String?  @map("input_hash") // hash of input for consistency analysis
+  // Off-policy evaluation (R2-09): logging policy, propensities and rollout bucket
+  loggingPolicy             String?  @map("logging_policy")
+  propensity                Float?
+  candidatePropensities     Json?    @map("candidate_propensities")
+  rolloutId                 String?  @map("rollout_id") @db.Uuid
+  rolloutBucket             String?  @map("rollout_bucket")
   createdAt                 DateTime @default(now()) @map("created_at")
 
   @@index([organizationId])
@@ -2049,6 +2123,25 @@ model ExecutionOutcome {
   @@map("execution_outcomes")
 }
 
+/// Rolling p95 calibration of the internal COGS ceiling, one cell per
+/// (strategy, complexity). Written by the daily cogs-calibration job
+/// (jobs/cogs-calibration-job.ts) from 7d of successful execution_outcomes;
+/// read (cached, 5min TTL) by services/cogs-calibration.ts so
+/// resolveRequestCogsBudgetUsd tightens the static per-family margin guard
+/// to min(static budget, calibrated p95). Cold calibration → static fallback
+/// (current behavior). Consumers access this table via $queryRaw only — the
+/// generated client is not required for the reader/job paths.
+model CogsCalibration {
+  strategy     String  @db.VarChar(64)
+  complexity   String  @db.VarChar(16)
+  p95CostUsd   Decimal @map("p95_cost_usd") @db.Decimal(12, 8)
+  sampleCount  Int     @map("sample_count")
+  calibratedAt DateTime @default(now()) @map("calibrated_at") @db.Timestamptz(6)
+
+  @@id([strategy, complexity])
+  @@map("cogs_calibration")
+}
+
 /// Records shadow evaluation comparisons between strategies.
 /// Enables: regret calculation, competitive benchmarking evidence.
 model ShadowEvaluation {
@@ -2067,6 +2160,8 @@ model ShadowEvaluation {
   qualityRegret          Decimal  @map("quality_regret") @db.Decimal(5, 4) // shadow_quality - chosen_quality
   winnerStrategy         String   @map("winner_strategy")
   comparisonSummary      Json     @default("{}") @map("comparison_summary")
+  qualityDelta           Decimal?  @map("quality_delta") @db.Decimal(6, 4) // signed shadow - chosen
+  promotionConsumedAt    DateTime? @map("promotion_consumed_at") @db.Timestamptz(6)
   createdAt              DateTime @default(now()) @map("created_at")
 
   @@index([taskType, complexity])
@@ -2254,6 +2349,8 @@ model FeedbackExtractionState {
   extractionType   String   @unique @map("extraction_type") // 'outcomes', 'shadow'
   lastWatermark    DateTime @default(dbgenerated("'1970-01-01T00:00:00Z'::timestamptz")) @map("last_watermark")
   lastExtractionId String?  @map("last_extraction_id")
+  /// Keyset cursor id paired with lastWatermark (created_at, id); NULL = legacy watermark.
+  lastCursorId     String?  @map("last_cursor_id")
   rowsExtracted    BigInt   @default(0) @map("rows_extracted")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
@@ -2301,6 +2398,79 @@ model ProcessedWebhookEvent {
   @@map("processed_webhook_events")
 }
 
+/// R0-33: the CURRENT training-data decision of an organization. No row, or status 'revoked',
+/// means its data is not exported for training. Written and read through raw SQL
+/// (services/training-consent-service.ts).
+model TrainingDataConsent {
+  organizationId     String    @id @map("organization_id") @db.Uuid
+  status             String    @default("revoked") @db.VarChar(16) // granted | revoked
+  legalBasis         String?   @map("legal_basis") @db.VarChar(32) // explicit_consent | contract
+  legalBasisRef      String?   @map("legal_basis_ref")
+  consentVersion     String?   @map("consent_version") @db.VarChar(64)
+  includeContent     Boolean   @default(false) @map("include_content")
+  effectiveFrom      DateTime? @map("effective_from") @db.Timestamptz(6)
+  grantedBy          String?   @map("granted_by") @db.Uuid
+  grantedAt          DateTime? @map("granted_at") @db.Timestamptz(6)
+  revokedBy          String?   @map("revoked_by") @db.Uuid
+  revokedAt          DateTime? @map("revoked_at") @db.Timestamptz(6)
+  erasureSweepUntil  DateTime? @map("erasure_sweep_until") @db.Timestamptz(6)
+  erasureCompletedAt DateTime? @map("erasure_completed_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("training_data_consent")
+}
+
+/// R1-44: one row per orchestrated request of an organization that granted training consent.
+/// Written by core/training-data/trace-store.ts (raw SQL); see trace-v2.ts for the shape.
+model TrainingTraceV2 {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  schemaVersion   Int      @default(2) @map("schema_version") @db.SmallInt
+  organizationId  String   @map("organization_id") @db.Uuid
+  tenantKey       String   @map("tenant_key") @db.VarChar(64)
+  requestId       String   @unique @map("request_id")
+  strategy        String   @db.VarChar(64)
+  taskType        String?  @map("task_type") @db.VarChar(64)
+  complexity      String?  @db.VarChar(16)
+  consent         Json
+  prompt          Json
+  embedding       Json?
+  decision        Json
+  candidates      Json
+  final           Json
+  outcome         Json
+  scoreProvenance Json     @map("score_provenance")
+  pii             Json     @default("{}")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt, id])
+  @@index([tenantKey])
+  @@map("training_trace_v2")
+}
+
+/// R0-33: append-only evidence of every grant, revocation and erasure. No foreign key: the
+/// evidence outlives the organization row. A trigger refuses UPDATE and DELETE.
+model TrainingDataConsentEvent {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  tenantKey      String   @map("tenant_key") @db.VarChar(64)
+  eventType      String   @map("event_type") @db.VarChar(24) // granted | revoked | erasure_completed
+  legalBasis     String?  @map("legal_basis") @db.VarChar(32)
+  legalBasisRef  String?  @map("legal_basis_ref")
+  consentVersion String?  @map("consent_version") @db.VarChar(64)
+  includeContent Boolean? @map("include_content")
+  actorUserId    String?  @map("actor_user_id") @db.Uuid
+  detail         Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([organizationId, createdAt])
+  @@map("training_data_consent_events")
+}
+
 /// Audit trail for every extraction run.
 model FeedbackExtractionLog {
   id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
@@ -2343,10 +2513,72 @@ model CreditTransaction {
   requestId       String?  @map("request_id")
   description     String?
   createdAt       DateTime @default(now()) @map("created_at")
+  // DI-01 (migration 20260716000000_prepaid_wallet_holds_idempotency): the
+  // partial UNIQUE index credit_transaction_idempotency_key_uidx
+  // (WHERE idempotency_key IS NOT NULL) is SQL-only; Prisma cannot express
+  // partial indexes, so only the column is declared here.
+  idempotencyKey  String?  @map("idempotency_key")
 
   @@index([organizationId, createdAt])
   @@index([requestId])
   @@map("credit_transaction")
+}
+
+// Wallet money-correctness tables (migrations 20260716000000_prepaid_wallet_
+// holds_idempotency and 20261001000000_wallet_grants). Still served by the RAW
+// SQL store, declared here (2026-11) so schema.prisma and the migrations agree:
+// `prisma migrate dev` / `db pull` used to propose DROPping all three tables.
+// Partial indexes and CHECK constraints from the migrations are SQL-only.
+
+/// DI-02: worst-case spend reservation taken at the 402 gate; subtracted from
+/// the spendable balance while active and unexpired, freed on settle/release.
+model WalletHold {
+  id             String    @id
+  organizationId String    @map("organization_id")
+  amountUsd      Decimal   @map("amount_usd") @db.Decimal(18, 6)
+  status         String    @default("active")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  expiresAt      DateTime  @map("expires_at")
+  settledAt      DateTime? @map("settled_at")
+
+  @@index([organizationId, status, expiresAt], map: "wallet_hold_org_active_idx")
+  @@map("wallet_hold")
+}
+
+/// DI-08: debits that could not be applied, kept for retry + observability
+/// (consumed by wallet-outbox-replayer). Partial UNIQUE on idempotency_key is SQL-only.
+model WalletFailedDebit {
+  id             BigInt   @id @default(autoincrement())
+  organizationId String   @map("organization_id")
+  idempotencyKey String?  @map("idempotency_key")
+  amountUsd      Decimal  @map("amount_usd") @db.Decimal(18, 6)
+  requestId      String?  @map("request_id")
+  error          String?
+  status         String   @default("pending")
+  attempts       Int      @default(1)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @map("updated_at")
+
+  @@index([status, createdAt], map: "wallet_failed_debit_status_idx")
+  @@map("wallet_failed_debit")
+}
+
+/// Promotional credit buckets with expiry (referral campaigns); allocation
+/// overlay on the ledger balance. CHECK constraints and the partial sweep
+/// index wallet_grants_sweep_idx are SQL-only.
+model WalletGrant {
+  id             String   @id
+  organizationId String   @map("organization_id")
+  source         String   @default("campaign")
+  grantedUsd     Decimal  @map("granted_usd") @db.Decimal(18, 6)
+  remainingUsd   Decimal  @map("remaining_usd") @db.Decimal(18, 6)
+  status         String   @default("active")
+  expiresAt      DateTime @map("expires_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @default(now()) @map("updated_at")
+
+  @@index([organizationId, status, expiresAt], map: "wallet_grants_org_active_idx")
+  @@map("wallet_grants")
 }
 
 // ── Anonymous chat audit trail (2026-08-20) ─────────────────────────────
@@ -2412,4 +2644,188 @@ model ProviderOperabilitySnapshot {
 
   @@index([expiresAt])
   @@map("provider_operability_snapshots")
+}
+
+// ============================================
+// Decisions API (A02) — org-scoped decision registry
+// ============================================
+// Client/agent-submitted decisions, complementary to `decision_audit`
+// (which records ROUTING decisions written exclusively by the
+// OrchestrationEngine and has no user-facing surface). A DecisionRecord is a
+// first-class registry entry: proposed by a principal, resolved through the
+// status lifecycle below, optionally superseding an earlier entry.
+//
+// `evidenceLevel` uses the platform governance vocabulary:
+// OBSERVED | INFERRED | PROPOSED | BLOCKED. An OBSERVED claim is backed by
+// reproducible evidence; INFERRED is derived but not proven; PROPOSED is a
+// plan; BLOCKED is a recorded impediment. A submitted record that claims
+// OBSERVED without evidence pointers in `context` is still accepted — the
+// classification is the submitter's attestation, auditable later, never
+// silently upgraded.
+model DecisionRecord {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String?  @map("user_id") @db.Uuid
+  title          String
+  body           String?  @db.Text
+  kind           String // client-defined category (routing, product, operational, …)
+  status         String   @default("proposed") // proposed|approved|rejected|withdrawn|superseded|archived
+  evidenceLevel  String   @default("PROPOSED") @map("evidence_level") // OBSERVED|INFERRED|PROPOSED|BLOCKED
+  rationale      String?
+  context        Json     @default("{}")
+  metadata       Json     @default("{}")
+  supersedesId   String?  @map("supersedes_id") // id of the DecisionRecord this one replaces
+  decidedAt      DateTime? @map("decided_at")
+  decidedBy      String?  @map("decided_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, status])
+  @@index([organizationId, kind])
+  @@index([supersedesId])
+  @@map("decision_record")
+}
+
+// ============================================
+// Agents API (A03) — persistent agent definitions + async runs
+// ============================================
+// An Agent is a reusable, org-scoped agent definition (model selection stays
+// dynamic — `model` is a preference hint, never a pinned provider id). Runs
+// execute the BOUNDED loop from ADR-024 (`runBoundedAgent`): structural step
+// ceiling, wall-clock budget, code-enforced tool allowlist. Runs are queued
+// (BullMQ `agent-runs`) and processed by the agent-run worker, mirroring the
+// Assistants/Threads flow.
+model Agent {
+  id             String   @id // client-supplied or server-generated `agent_<cuid>`
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String?  @map("user_id") @db.Uuid
+  name           String
+  description    String?
+  model          String   // model preference hint (e.g. "auto"); never a hard pin
+  instructions   String?
+  tools          Json     @default("[]") // tool names; filtered through the auto-execute blocklist at run time
+  strategy       String? // orchestration strategy hint
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([organizationId])
+  @@index([organizationId, createdAt])
+  @@map("agents")
+}
+
+model AgentRun {
+  id             String   @id // `run_<cuid>`
+  agentId        String   @map("agent_id")
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String?  @map("user_id") @db.Uuid
+  status         String   @default("queued") // queued|in_progress|completing|completed|failed|cancelling|cancelled
+  input          Json // task input (messages or a single task string)
+  output         Json?
+  error          Json? // lastError shape on failure
+  usage          Json?
+  steps          Json? // bounded-agent step traces
+  // Written into decision_audit by the executor via writeDecisionAudit, so
+  // /v1/routing-decisions exposes agent-run strategy decisions too. Plain
+  // string — decision_audit keys on the unique request_id, not a FK.
+  requestId      String?  @map("request_id")
+  model          String? // model actually used (from the dynamic selector's audit trail)
+  startedAt      DateTime? @map("started_at")
+  completedAt    DateTime? @map("completed_at")
+  failedAt       DateTime? @map("failed_at")
+  cancelledAt    DateTime? @map("cancelled_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@index([agentId, createdAt])
+  @@index([organizationId, createdAt])
+  @@index([status])
+  @@index([requestId])
+  @@map("agent_runs")
+}
+
+/// Explicit feedback on an answer (R2-08), one row per organization and decision.
+model ResponseFeedback {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  decisionId     String   @map("decision_id")
+  userId         String?  @map("user_id")
+  rating         Float
+  comment        String?
+  learning       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, decisionId], map: "response_feedback_org_decision_key")
+  @@map("response_feedback")
+}
+
+/// BYOK (R4-08): an organization's provider credential, envelope-encrypted (AES-256-GCM under a
+/// per-row data key wrapped by the KEK). Read and written with raw SQL by services/byok.
+model OrganizationProviderCredential {
+  id             String    @id @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  provider       String
+  version        Int
+  status         String    @default("active")
+  ciphertext     Bytes
+  iv             Bytes
+  authTag        Bytes     @map("auth_tag")
+  wrappedDek     Bytes     @map("wrapped_dek")
+  kekProvider    String    @map("kek_provider")
+  kekKeyId       String    @map("kek_key_id")
+  fingerprint    String
+  createdBy      String?   @map("created_by")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  supersededAt   DateTime? @map("superseded_at") @db.Timestamptz(6)
+  revokedAt      DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokedBy      String?   @map("revoked_by")
+
+  @@unique([organizationId, provider, version], map: "organization_provider_credentials_org_provider_version")
+  @@map("organization_provider_credentials")
+}
+
+/// BYOK (R4-08): append-only audit of credential changes and open failures. Never holds the credential.
+model OrganizationProviderCredentialEvent {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  credentialId   String?  @map("credential_id") @db.Uuid
+  provider       String
+  action         String
+  actorUserId    String?  @map("actor_user_id")
+  requestId      String?  @map("request_id")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([organizationId, createdAt], map: "organization_provider_credential_events_org_created")
+  @@map("organization_provider_credential_events")
+}
+
+/// Strategy rollouts (R2-09): shadow -> canary 1% -> 10% -> 50% -> promoted, one active per niche.
+model StrategyRollout {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  taskType       String   @map("task_type")
+  complexity     String
+  challenger     String
+  stage          String
+  status         String   @default("active")
+  fraction       Float    @default(0)
+  entryEvidence  Json     @default("{}") @map("entry_evidence")
+  history        Json     @default("[]")
+  stageStartedAt DateTime @default(now()) @map("stage_started_at") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("strategy_rollouts")
+}
+
+/// Per-niche reward snapshots of the strategy bandit's success-story rollback (R2-09).
+model StrategyBanditSnapshot {
+  snapshotId String   @id @map("snapshot_id")
+  takenAt    DateTime @map("taken_at") @db.Timestamptz(6)
+  niches     Json
+
+  @@index([takenAt])
+  @@map("strategy_bandit_snapshots")
 }

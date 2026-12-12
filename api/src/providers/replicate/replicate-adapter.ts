@@ -46,6 +46,8 @@ import type {
 } from '@/types/model-client';
 import { getModelsByProvider } from '@/services/model-catalog-service';
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 const log = logger.child({ provider: 'replicate-adapter' });
 
@@ -354,13 +356,9 @@ export class ReplicateAdapter extends ProviderAdapter {
     }
 
     // Download the image
-    const imageResponse = await fetch(imageUrl, { signal: AbortSignal.timeout(30_000) });
-    if (!imageResponse.ok) {
-      throw new Error(`Failed to download image from Replicate: HTTP ${imageResponse.status}`);
-    }
-
-    const buffer = Buffer.from(await imageResponse.arrayBuffer());
-    const contentType = imageResponse.headers.get('content-type') || 'image/png';
+    const imageAsset = await downloadProviderAsset(imageUrl, 'image');
+    const buffer = imageAsset.body;
+    const contentType = imageAsset.contentType || 'image/png';
     const format =
       contentType.includes('jpeg') || contentType.includes('jpg')
         ? 'jpg'
@@ -405,13 +403,9 @@ export class ReplicateAdapter extends ProviderAdapter {
       throw new Error('Replicate TTS returned no output URL');
     }
 
-    const audioResponse = await fetch(audioUrl, { signal: AbortSignal.timeout(30_000) });
-    if (!audioResponse.ok) {
-      throw new Error(`Failed to download audio from Replicate: HTTP ${audioResponse.status}`);
-    }
-
-    const buffer = Buffer.from(await audioResponse.arrayBuffer());
-    const contentType = audioResponse.headers.get('content-type') || 'audio/wav';
+    const audioAsset = await downloadProviderAsset(audioUrl, 'audio');
+    const buffer = audioAsset.body;
+    const contentType = audioAsset.contentType || 'audio/wav';
     const format = contentType.includes('mp3')
       ? 'mp3'
       : contentType.includes('ogg')
@@ -527,7 +521,12 @@ export class ReplicateAdapter extends ProviderAdapter {
     // and is isolated per-provider. Sync predictions use `Prefer: wait` and
     // legitimately block up to 5 minutes, which exceeds the 60s llm-provider
     // breaker timeout — leaving them unwrapped preserves the happy path.
-    return options?.sync ? submit() : this.executeThroughBulkhead(submit, 'prediction');
+    const created = await (options?.sync
+      ? submit()
+      : this.executeThroughBulkhead(submit, 'prediction'));
+    // Marked here, after the await, never inside the bulkhead callback.
+    if (created?.id) markPaidSubmitAccepted();
+    return created;
   }
 
   /**
@@ -623,7 +622,11 @@ export class ReplicateAdapter extends ProviderAdapter {
     // Async predictions run through the resilience stack; sync predictions
     // (`Prefer: wait`, up to 5 min) stay unwrapped to preserve the happy path
     // (see createPrediction).
-    return options?.sync ? submit() : this.executeThroughBulkhead(submit, 'model prediction');
+    const created = await (options?.sync
+      ? submit()
+      : this.executeThroughBulkhead(submit, 'model prediction'));
+    if (created?.id) markPaidSubmitAccepted();
+    return created;
   }
 
   // ── Model Methods ────────────────────────────────────────────────────────

@@ -113,7 +113,16 @@ export class RetryPolicy {
    */
   async execute<T>(
     operation: () => Promise<T>,
-    context: { operationName: string; isIdempotent: boolean }
+    context: {
+      operationName: string;
+      isIdempotent: boolean;
+      /**
+       * Optional veto, consulted only when a retry would otherwise happen
+       * (retryable error, attempts left). Returning false ends the loop with
+       * that error, exactly like a non-retryable one.
+       */
+      shouldRetry?: (error: Error, attempt: number) => boolean;
+    }
   ): Promise<RetryResult<T>> {
     const startTime = Date.now();
     let lastError: Error | null = null;
@@ -209,6 +218,25 @@ export class RetryPolicy {
           };
         }
 
+        if (!this.retryAllowedByCaller(context.shouldRetry, error as Error, attempt)) {
+          logger.warn(
+            {
+              operation: context.operationName,
+              attempt,
+              error: getErrorMessage(error),
+            },
+            'Operation failed (retry vetoed by caller)'
+          );
+
+          return {
+            success: false,
+            error: error as Error,
+            attempts: attempt,
+            totalDuration: Date.now() - startTime,
+            totalBackoffMs,
+          };
+        }
+
         // Calculate delay for next retry
         const delay = this.calculateDelay(attempt);
         totalBackoffMs += delay;
@@ -256,6 +284,20 @@ export class RetryPolicy {
     }
 
     return Math.floor(delay);
+  }
+
+  /** A throwing veto must never turn a retryable failure into a crash: it allows the retry. */
+  private retryAllowedByCaller(
+    shouldRetry: ((error: Error, attempt: number) => boolean) | undefined,
+    error: Error,
+    attempt: number
+  ): boolean {
+    if (!shouldRetry) return true;
+    try {
+      return shouldRetry(error, attempt) !== false;
+    } catch {
+      return true;
+    }
   }
 
   /**

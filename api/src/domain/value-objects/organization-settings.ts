@@ -7,7 +7,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Source: https://github.com/ailinone/collective-intelligence
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import type { AuthMode } from '@/types';
 
 const authModeSchema = z.enum(['email_code', 'password', 'sso']);

@@ -35,6 +35,8 @@ import {
   findOverlappingInvoice,
 } from '@/services/billing-service';
 import { aggregateUsageCosts } from '@/services/billing-usage-aggregation';
+import { getBillingPlan, getBillingPrice } from '@/services/billing-plan-service';
+import { evaluateSelfServiceSubscription } from './subscription-self-service-policy';
 import { InvoicePeriodOverlapError } from '@/utils/custom-errors';
 import type {
   BillingConfig,
@@ -448,7 +450,10 @@ export async function registerEnterpriseBillingRoutes(server: FastifyInstance): 
     },
     async (request, reply) => {
       getTenantContext(request); // Ensures tenant context is present
-      const refresh = request.query.refresh === 'true';
+      // `refresh` re-syncs the GLOBAL plan catalog from Stripe (writes shared
+      // rows, calls the platform's Stripe account): an operator action. For
+      // anyone else the flag is ignored and the cached catalog is served.
+      const refresh = request.query.refresh === 'true' && isPlatformAdminRequest(request);
       const plans = await listAvailableBillingPlans(refresh);
       return reply.send({ plans });
     }
@@ -874,6 +879,24 @@ export async function registerEnterpriseBillingRoutes(server: FastifyInstance): 
       }
 
       const { organizationId: _ignoredOrgId, ...payload } = request.body;
+
+      // Tenant self-service: price fields and the plan come from the catalog only.
+      if (!isPlatformAdminRequest(request)) {
+        const price = payload.priceId ? await getBillingPrice(payload.priceId) : null;
+        const plan = price ? await getBillingPlan(price.billingPlanId) : null;
+        const decision = evaluateSelfServiceSubscription(
+          payload,
+          price,
+          plan,
+          tenantContext.organizationId
+        );
+        if (!decision.ok) {
+          return reply.status(decision.status).send({
+            error: { code: decision.code, message: decision.message },
+          });
+        }
+        payload.plan = decision.plan;
+      }
 
       const subscription = await createSubscription({
         ...payload,

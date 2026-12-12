@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # C3 Pilot Ecosystem Audit
 
+> **STATUS (2026-11-28): AUDIT OF AN INFRASTRUCTURE PILOT (APRIL 2026). Its verdict stands as written: infrastructure validated, intelligence layer NOT validated.** Nothing here supports a claim that the collective beats the frontier. The pilot's raw executions are not committed, so its figures are NOT VERIFIABLE here (see the status note of `api/docs/c3-pilot-results.md`).
+
+
 **Audit Date:** 2026-04-16
 **Pilot ID:** `c9c19894-c5ef-45a6-a760-97beb12b2a38`
 **Auditor:** Automated comprehensive analysis of 555 executions, 1501 decisions, 606 tracked models, 32 strategy files, and full supplementary data

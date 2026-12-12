@@ -42,7 +42,9 @@ from transformers import (
 )
 from trl import RewardConfig, RewardTrainer
 
+from alignment.chat_format import render_with_tokenizer
 from datasets import DatasetDict, load_dataset, load_from_disk  # type: ignore[attr-defined]
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -81,34 +83,30 @@ def load_preference_dataset(
     logger.info("Loaded %d preference pairs", len(dataset))
 
     def format_pair(example: dict[str, Any]) -> dict[str, list[int]]:
-        """Format into chosen/rejected text pairs for RewardTrainer."""
+        """Format into the pre-tokenized `chosen_ids` / `rejected_ids` that RewardTrainer reads.
+
+        TRL 1.x tokenizes a raw `chosen` / `rejected` column itself and accepts an already
+        tokenized pair under `chosen_ids` / `rejected_ids`. The `input_ids_chosen` family of the
+        earlier releases is not read at all (the trainer then asks for a `chosen` text and fails).
+        Padding is left to the trainer's collator, so the ids are only truncated here.
+        """
         prompt = example.get("prompt", "")
 
-        # Build full texts
-        chosen_text = f"<|user|>\n{prompt}\n<|assistant|>\n{example['chosen']}"
-        rejected_text = f"<|user|>\n{prompt}\n<|assistant|>\n{example['rejected']}"
+        def conversation(reply: Any) -> list[dict[str, str]]:
+            return [
+                {"role": "user", "content": str(prompt)},
+                {"role": "assistant", "content": str(reply)},
+            ]
 
-        # Tokenize chosen
-        chosen_tokens = tokenizer(
-            chosen_text,
-            truncation=True,
-            max_length=max_length,
-            padding="max_length",
-        )
+        chosen_text = render_with_tokenizer(tokenizer, conversation(example["chosen"]), False)
+        rejected_text = render_with_tokenizer(tokenizer, conversation(example["rejected"]), False)
 
-        # Tokenize rejected
-        rejected_tokens = tokenizer(
-            rejected_text,
-            truncation=True,
-            max_length=max_length,
-            padding="max_length",
-        )
+        chosen_tokens = tokenizer(chosen_text, truncation=True, max_length=max_length)
+        rejected_tokens = tokenizer(rejected_text, truncation=True, max_length=max_length)
 
         return {
-            "input_ids_chosen": chosen_tokens["input_ids"],
-            "attention_mask_chosen": chosen_tokens["attention_mask"],
-            "input_ids_rejected": rejected_tokens["input_ids"],
-            "attention_mask_rejected": rejected_tokens["attention_mask"],
+            "chosen_ids": chosen_tokens["input_ids"],
+            "rejected_ids": rejected_tokens["input_ids"],
         }
 
     dataset = dataset.map(
@@ -140,12 +138,12 @@ def load_reward_model(
         base_model_path,
         num_labels=1,
         torch_dtype=torch_dtype,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model_path),
     )
 
     tokenizer = AutoTokenizer.from_pretrained(
         base_model_path,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model_path),
         padding_side="right",
     )
 

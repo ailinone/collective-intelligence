@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * buildMediaCritics — turns a resolved vision-capable judge model id into
+ * buildMediaCritics: turns resolved vision-capable judge model(s) into
  * 3 role-differentiated `MediaJudgeEvaluator` critics
  * (`spec_compliance` / `artifact_quality` / `tone`), ready to hand to
  * `MediaConsensusStrategy`'s `critics` constructor field. Section A of the
@@ -31,6 +31,19 @@
  * below is what keeps that promise for the "resolution threw" case, the
  * same way `llm-judge-evaluator.ts` / `media-judge-evaluator.ts` degrade
  * instead of throwing on a failed provider call.
+ *
+ * Role diversity: the 3 critic roles get distinct judge models when the
+ * catalog has them. `resolveMediaJudgeModelIds` is asked for up to
+ * `MEDIA_CRITIC_ROLES.length` distinct eligible models (dynamically, off the
+ * live catalog, nothing hardcoded) and they are round-robined across the
+ * roles, so the "3 independent voices" do not share one model's bias. With a
+ * single eligible model every role reuses it, which is the behavior before
+ * diversification and not a degrade.
+ *
+ * The production default path calls the plural `resolveMediaJudgeModelIds`;
+ * the singular `resolveMediaJudgeModelId` injection point is kept for callers
+ * and tests that override resolution with a single id, which all 3 roles then
+ * reuse.
  */
 import { config } from '@/config';
 import { logger } from '@/utils/logger';
@@ -39,7 +52,7 @@ import { MediaJudgeEvaluator } from './evaluation/media-judge-evaluator';
 import { ProviderMediaJudgeClient } from './evaluation/provider-media-judge-client';
 import { MEDIA_CRITIC_ROLES } from './evaluation/media-judge-evaluator.types';
 import {
-  resolveMediaJudgeModelId as defaultResolveMediaJudgeModelId,
+  resolveMediaJudgeModelIds as defaultResolveMediaJudgeModelIds,
   type MediaJudgeModelResolutionDeps,
 } from './evaluation/media-judge-model-resolution';
 import type { MediaCriticConfig } from './media-consensus-strategy';
@@ -49,12 +62,41 @@ const log = logger.child({ component: 'media-critics-factory' });
 export const QUALITY_JUDGING_UNAVAILABLE_REASON =
   'quality judging unavailable: no vision-capable judge model configured';
 
+/**
+ * Reason recorded as `qualityJudgingUnavailableReason` when
+ * `config.mediaPlanner.judgeEnabled` is false. In that case the call sites
+ * (`capabilities-routes.ts`, `orchestration-engine.ts`,
+ * `chat-request-processor.ts`) never call `buildMediaCritics()`, so no critic
+ * runs and the deterministic gate (dimensions, format, duration) is the only
+ * check: a provider's "successful" blocked/refused placeholder can be picked
+ * as `bestArtifact`. Setting this reason makes that visible in
+ * `MediaConsensusResult`, the persisted turn log and the `quality_assessment`
+ * observer event (see media-planner-strategy.ts) instead of leaving the field
+ * `undefined`.
+ *
+ * Production runs with the flag on (`docker/docker-compose.production.yml`),
+ * so this only fires for OSS/self-hosted configurations (the code default is
+ * false) or if the flag is rolled back.
+ */
+export const QUALITY_JUDGING_DISABLED_REASON =
+  'quality judging unavailable: judge disabled via config.mediaPlanner.judgeEnabled=false';
+
 export interface MediaCriticsFactoryDeps extends MediaJudgeModelResolutionDeps {
   readonly providerRegistry: ProviderRegistry;
-  /** Injectable for tests; defaults to the real `resolveMediaJudgeModelId`. */
+  /** Injectable for tests that want a SINGLE fixed judge id reused across
+   *  all 3 roles (pre-existing override point, kept for backward
+   *  compatibility). When both this and `resolveMediaJudgeModelIds` are
+   *  omitted, the real plural resolver is used and roles are diversified. */
   readonly resolveMediaJudgeModelId?: (
     deps: MediaJudgeModelResolutionDeps
   ) => Promise<string | undefined>;
+  /** Injectable for tests; defaults to the real
+   *  `resolveMediaJudgeModelIds`. Takes precedence over
+   *  `resolveMediaJudgeModelId` when both are supplied. */
+  readonly resolveMediaJudgeModelIds?: (
+    deps: MediaJudgeModelResolutionDeps,
+    count: number
+  ) => Promise<string[]>;
 }
 
 export interface MediaCriticsFactoryResult {
@@ -73,34 +115,57 @@ export interface MediaCriticsFactoryResult {
 export async function buildMediaCritics(
   deps: MediaCriticsFactoryDeps
 ): Promise<MediaCriticsFactoryResult> {
-  const resolve = deps.resolveMediaJudgeModelId ?? defaultResolveMediaJudgeModelId;
-  let judgeModelId: string | undefined;
+  const roleCount = MEDIA_CRITIC_ROLES.length;
+  const resolutionDeps: MediaJudgeModelResolutionDeps = {
+    resolver: deps.resolver,
+    listCatalogModels: deps.listCatalogModels,
+  };
+
+  let judgeModelIds: string[];
   try {
-    judgeModelId = await resolve({
-      resolver: deps.resolver,
-      listCatalogModels: deps.listCatalogModels,
-    });
+    if (deps.resolveMediaJudgeModelIds) {
+      judgeModelIds = await deps.resolveMediaJudgeModelIds(resolutionDeps, roleCount);
+    } else if (deps.resolveMediaJudgeModelId) {
+      // Backward-compatible single-id override: reuse that one id for
+      // every role, exactly as this factory behaved before the
+      // diversification fix.
+      const id = await deps.resolveMediaJudgeModelId(resolutionDeps);
+      judgeModelIds = id ? [id] : [];
+    } else {
+      judgeModelIds = await defaultResolveMediaJudgeModelIds(resolutionDeps, roleCount);
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    log.warn({ error: message }, 'resolveMediaJudgeModelId threw; degrading without critics');
+    log.warn({ error: message }, 'resolveMediaJudgeModelId(s) threw; degrading without critics');
     return {
       critics: [],
       qualityJudgingUnavailableReason: `${QUALITY_JUDGING_UNAVAILABLE_REASON} (resolution failed: ${message})`,
     };
   }
 
-  if (!judgeModelId) {
+  if (judgeModelIds.length === 0) {
     return { critics: [], qualityJudgingUnavailableReason: QUALITY_JUDGING_UNAVAILABLE_REASON };
+  }
+
+  if (judgeModelIds.length < roleCount) {
+    log.debug(
+      { eligibleModels: judgeModelIds.length, roles: roleCount },
+      'fewer eligible judge models than critic roles; some roles will share a model'
+    );
   }
 
   const mediaClient = new ProviderMediaJudgeClient({ registry: deps.providerRegistry });
   const evaluatorsByRole = new Map<string, MediaJudgeEvaluator>(
-    MEDIA_CRITIC_ROLES.map((role): [string, MediaJudgeEvaluator] => [
+    MEDIA_CRITIC_ROLES.map((role, index): [string, MediaJudgeEvaluator] => [
       role,
       new MediaJudgeEvaluator(
         {
           enabled: true,
-          judgeModelId,
+          // Round-robin distinct models across roles to decorrelate the "3
+          // independent voices" when the catalog currently has more than 1
+          // eligible judge model; naturally collapses to reusing the single
+          // eligible model when judgeModelIds.length === 1.
+          judgeModelId: judgeModelIds[index % judgeModelIds.length],
           maxCostUsd: config.mediaPlanner.judgeMaxCostUsd,
           timeoutMs: config.mediaPlanner.judgeTimeoutMs,
           rubricVersion: config.mediaPlanner.judgeRubricVersion,

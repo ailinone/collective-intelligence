@@ -138,7 +138,7 @@ export interface FallbackOptions<TResponse> {
    * `pollVideoTask`. Callers with no internal wait (chat, embeddings, …) can
    * ignore the third argument entirely.
    */
-  execute: (model: Model, adapter: ProviderAdapter, ctx: { deadlineAt: number }) => Promise<TResponse>;
+  execute: (model: Model, adapter: ProviderAdapter, ctx: { deadlineAt: number; signal?: AbortSignal }) => Promise<TResponse>;
   /**
    * Optional adapter-level capability probe. Catalog metadata can lie (we've
    * seen it); when the route knows how to detect "this adapter doesn't
@@ -440,7 +440,8 @@ export async function executeWithFallback<TResponse>(
     | { ok: false };
   const tryCandidate = async (
     model: Model,
-    candidateDeadlineAt: number = overallDeadlineAt
+    candidateDeadlineAt: number = overallDeadlineAt,
+    signal?: AbortSignal
   ): Promise<Outcome> => {
     const startedAt = Date.now();
     const resolution = options.registry.resolveAdapterForModel(model);
@@ -465,7 +466,7 @@ export async function executeWithFallback<TResponse>(
     );
 
     try {
-      const response = await options.execute(model, adapter, { deadlineAt: candidateDeadlineAt });
+      const response = await options.execute(model, adapter, { deadlineAt: candidateDeadlineAt, signal });
       attempts.push({
         model: model.name,
         modelId: model.id,
@@ -501,26 +502,25 @@ export async function executeWithFallback<TResponse>(
   };
 
   // Phase 1: optional parallel race. Skipped entirely when parallelDegree<=1.
-  // Promise.any returns on first success; if all racers fail, the catch lets
-  // the sequential phase resume from the next index. Slower racers continue
-  // on the provider side without us awaiting them.
+  // Promise.any returns on first success; slower racers are aborted to avoid
+  // wasting provider quota (PROV01 fix).
   const parallelDegree = Math.max(1, Math.min(options.parallelDegree ?? 1, queue.length));
   let cursor = 0;
   if (parallelDegree > 1) {
     const racers = queue.slice(0, parallelDegree);
     cursor = parallelDegree;
+    const raceAbort = new AbortController();
     try {
       const winner = await Promise.any(
         racers.map(async (model) => {
-          const outcome = await tryCandidate(model);
+          const outcome = await tryCandidate(model, overallDeadlineAt, raceAbort.signal);
           if (!outcome.ok) {
-            // Reject the inner promise so Promise.any treats this racer as
-            // failed and waits for another. The attempt is already recorded.
             throw new Error('racer_failed');
           }
           return outcome;
         })
       );
+      raceAbort.abort();
       return {
         response: winner.response,
         selectedModel: winner.selectedModel,

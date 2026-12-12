@@ -100,7 +100,9 @@ describe('applyDryRunFailClosedGate — non-dry-run requests pass through', () =
     expect(PROVIDER_CALL_SENTINEL).not.toHaveBeenCalled();
   });
 
-  it('normalizes eval.strategy onto top-level when top-level absent and dryRun is also absent (no harm)', async () => {
+  // S0-05: an EXECUTING request must run only the top-level strategy the
+  // route gates evaluated; eval.strategy is honored on the dry-run branch only.
+  it('does NOT promote eval.strategy onto an executing request (dryRun absent)', async () => {
     const { applyDryRunFailClosedGate } = await import('../chat-request-processor');
     const result = await applyDryRunFailClosedGate({
       chatRequest: {
@@ -114,8 +116,8 @@ describe('applyDryRunFailClosedGate — non-dry-run requests pass through', () =
     });
     expect(result.kind).toBe('continue');
     if (result.kind === 'continue') {
-      expect(result.strategySource).toBe('eval_normalized');
-      expect(result.normalizedRequest.strategy).toBe('consensus');
+      expect(result.strategySource).toBeUndefined();
+      expect(result.normalizedRequest.strategy).toBeUndefined();
     }
     expect(PROVIDER_CALL_SENTINEL).not.toHaveBeenCalled();
   });

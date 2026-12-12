@@ -46,100 +46,39 @@ from transformers import (
 )
 from trl import SFTConfig, SFTTrainer
 
+from alignment.chat_format import (
+    CHAT_TEMPLATE,
+    SFT_PRETOKENIZED_ARGS,
+    AssistantOnlyCollator,
+    lora_modules_to_save,
+    prepare_supervised_dataset,
+    render_with_tokenizer,
+)
+from alignment.tool_use.tool_format import (
+    TOOL_CALL_END,
+    TOOL_CALL_START,
+    TOOL_RESULT_END,
+    TOOL_RESULT_START,
+    tool_use_messages,
+)
+
 # 2026-10-18 datasets ships no py.typed and the repo's datasets/ data directory
 # shadows the installed package for mypy, so the imports below resolve to Any.
 from datasets import Dataset, DatasetDict, load_dataset, load_from_disk  # type: ignore[attr-defined]
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
 
-# ── Tool call format ─────────────────────────────────────────
-TOOL_CALL_START = "<tool_call>"
-TOOL_CALL_END = "</tool_call>"
-TOOL_RESULT_START = "<tool_result>"
-TOOL_RESULT_END = "</tool_result>"
-
-
-def format_tool_schemas(tools: list[dict[str, Any]]) -> str:
-    """Format a list of tool schemas into a system prompt section."""
-    lines = ["You have access to the following tools:\n"]
-    for tool in tools:
-        name = tool.get("name", tool.get("function", {}).get("name", "unknown"))
-        desc = tool.get("description", tool.get("function", {}).get("description", ""))
-        params = tool.get("parameters", tool.get("function", {}).get("parameters", {}))
-        lines.append(f"### {name}")
-        lines.append(f"Description: {desc}")
-        lines.append(f"Parameters: {json.dumps(params, indent=2)}")
-        lines.append("")
-    lines.append(
-        "To use a tool, respond with a JSON object wrapped in "
-        f"{TOOL_CALL_START} and {TOOL_CALL_END} tags. "
-        'The JSON must have "name" and "arguments" keys.'
-    )
-    return "\n".join(lines)
-
-
-def format_tool_use_example(example: dict[str, Any]) -> str:
-    """
-    Format a tool-use training example.
-
-    Expected input format:
-    {
-        "tools": [...],             # list of tool schemas
-        "messages": [
-            {"role": "user", "content": "..."},
-            {"role": "assistant", "tool_calls": [{"name": "...", "arguments": {...}}]},
-            {"role": "tool", "name": "...", "content": "..."},
-            {"role": "assistant", "content": "..."}
-        ]
-    }
-    """
-    tools = example.get("tools", [])
-    messages = example.get("messages", [])
-
-    parts = []
-
-    # System prompt with tool definitions
-    if tools:
-        tool_section = format_tool_schemas(tools)
-        parts.append(f"<|system|>\n{tool_section}\n")
-
-    for msg in messages:
-        role = msg.get("role", "")
-
-        if role == "user":
-            parts.append(f"<|user|>\n{msg['content']}\n")
-
-        elif role == "assistant":
-            if "tool_calls" in msg and msg["tool_calls"]:
-                # Format tool calls
-                tc_parts = []
-                for tc in msg["tool_calls"]:
-                    call_json = json.dumps(
-                        {
-                            "name": tc.get("name", ""),
-                            "arguments": tc.get("arguments", {}),
-                        },
-                        indent=2,
-                    )
-                    tc_parts.append(f"{TOOL_CALL_START}\n{call_json}\n{TOOL_CALL_END}")
-                parts.append(f"<|assistant|>\n{''.join(tc_parts)}\n")
-            elif msg.get("content"):
-                parts.append(f"<|assistant|>\n{msg['content']}\n")
-
-        elif role == "tool":
-            tool_name = msg.get("name", "")
-            content = msg.get("content", "")
-            result_json = json.dumps({"name": tool_name, "result": content})
-            parts.append(f"{TOOL_RESULT_START}\n{result_json}\n{TOOL_RESULT_END}\n")
-
-    return "".join(parts)
+# Tool-call markup and the conversation builder live in tool_format.py.
 
 
 # ── Dataset loading ──────────────────────────────────────────
 def load_tool_use_dataset(
     dataset_path: str,
+    tokenizer: Any,
+    max_length: int = 4096,
     eval_split: float = 0.05,
     seed: int = 42,
 ) -> DatasetDict:
@@ -163,11 +102,9 @@ def load_tool_use_dataset(
 
     logger.info("Loaded %d tool-use examples", len(dataset))
 
-    # Format
-    dataset = dataset.map(
-        lambda ex: {"text": format_tool_use_example(ex)},
-        num_proc=4,
-        desc="Formatting tool-use data",
+    # Tokens with labels == -100 outside the assistant turns (tool calls and answers)
+    dataset = prepare_supervised_dataset(
+        dataset, tokenizer, max_length=max_length, to_messages_fn=tool_use_messages, num_proc=4
     )
 
     split = dataset.train_test_split(test_size=eval_split, seed=seed)
@@ -283,12 +220,11 @@ def evaluate_tool_use(
             continue
 
         # Format prompt
-        prompt_text = ""
-        if tools:
-            prompt_text += f"<|system|>\n{format_tool_schemas(tools)}\n"
-        for msg in prompt_messages:
-            prompt_text += f"<|{msg['role']}|>\n{msg['content']}\n"
-        prompt_text += "<|assistant|>\n"
+        prompt_text = render_with_tokenizer(
+            tokenizer,
+            tool_use_messages({"tools": tools, "messages": prompt_messages}),
+            prompt=True,
+        )
 
         inputs = tokenizer(prompt_text, return_tensors="pt", truncation=True, max_length=3584).to(
             device
@@ -376,12 +312,12 @@ def main(
         base_model,
         torch_dtype=torch.bfloat16,
         attn_implementation="sdpa",
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model),
     )
 
     tokenizer = AutoTokenizer.from_pretrained(
         base_model,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model),
         padding_side="right",
     )
     if tokenizer.pad_token is None:
@@ -395,6 +331,8 @@ def main(
         tokenizer.add_special_tokens({"additional_special_tokens": tokens_to_add})
         model.resize_token_embeddings(len(tokenizer))
         logger.info("Added %d special tokens for tool-use", len(tokens_to_add))
+    if tokenizer.chat_template is None:
+        tokenizer.chat_template = CHAT_TEMPLATE
 
     # LoRA
     if not no_lora:
@@ -413,13 +351,15 @@ def main(
             ],
             bias="none",
             task_type=TaskType.CAUSAL_LM,
+            # LoRA freezes the embeddings: the rows of the tokens added above would never train.
+            modules_to_save=lora_modules_to_save(model, added_tokens=len(tokens_to_add)) or None,
         )
         model = get_peft_model(model, lora_config)
         model.print_trainable_parameters()
 
     # Load dataset
     logger.info("Loading tool-use dataset from %s", dataset)
-    data_splits = load_tool_use_dataset(dataset, seed=seed)
+    data_splits = load_tool_use_dataset(dataset, tokenizer, max_length=max_length, seed=seed)
 
     if not eval_only:
         # W&B
@@ -440,9 +380,8 @@ def main(
             bf16=True,
             tf32=True,
             gradient_checkpointing=True,
-            max_seq_length=max_length,
-            dataset_text_field="text",
-            packing=False,  # tool-use examples should not be packed
+            max_length=max_length,
+            **SFT_PRETOKENIZED_ARGS,
             save_strategy="steps",
             save_steps=100,
             save_total_limit=3,
@@ -453,7 +392,6 @@ def main(
             logging_steps=10,
             report_to="wandb",
             seed=seed,
-            remove_unused_columns=False,
         )
 
         trainer = SFTTrainer(
@@ -462,6 +400,7 @@ def main(
             train_dataset=data_splits["train"],
             eval_dataset=data_splits["test"],
             processing_class=tokenizer,
+            data_collator=AssistantOnlyCollator(tokenizer.pad_token_id),
         )
 
         logger.info("Starting tool-use fine-tuning...")

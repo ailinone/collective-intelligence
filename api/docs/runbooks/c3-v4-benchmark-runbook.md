@@ -187,7 +187,10 @@ exactly what the audit asked the experiment to settle.
   factual-QA/debugging/reasoning (expect large effect, smaller n needed).
 - **H-B (cost-quality frontier — the strongest thesis):** Mixed Collective
   (own + 2 budget) ≥ Tier-1 quality at ≤50% cost. Backed by the v3 signal
-  that orchestration over budget models gave **+77%, d=0.919**.
+  that orchestration over budget models gave **+77%, d=0.919**
+  [status 2026-11-28: this v3 figure is retracted and cannot be recomputed
+  (raw data not in the repository); it is a hypothesis motivation only, not
+  a result; see `docs/ARTICLE-CI-BENCHMARK.md`].
 - **H-C (conditional routing):** adaptive arm > all-single and > all-CI on
   quality-adjusted cost.
 

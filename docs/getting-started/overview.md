@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Overview
 
+> **STATUS (2026-11-28): the comparative claims in this document ("outperforms", "superiority", benchmark figures) are NOT established.** The only comparison against frontier models that was published (July 2026) is corrected and withdrawn, and the April figures cannot be recomputed from this repository: see `reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md` and `docs/ARTICLE-CI-BENCHMARK.md`. Each public numeric claim is mapped to its evidence artifact, with status, in `reports/evidence/claims.yaml`. The own model family (`ailin-1`) has no trained weights, and no coordinator ensemble is in operation (`model-stack/README.md`).
+
+
 `ci/api` exposes a single control plane for AI execution with provider/model abstraction.
 
 ## High-Level Flow

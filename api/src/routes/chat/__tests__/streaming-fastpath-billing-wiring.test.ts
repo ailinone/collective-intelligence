@@ -23,10 +23,9 @@
  * wiring (string-grep style, mirroring auto-preset-billing.test.ts pins).
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { readChatPathSource } from './chat-path-sources';
 
-const code = readFileSync(fileURLToPath(new URL('../chat-routes.ts', import.meta.url)), 'utf8');
+const code = readChatPathSource();
 
 describe('streaming fast-path wallet billing wiring (source-level pins)', () => {
   it('captures the prompt/completion split from the streamed usage object', () => {
@@ -36,11 +35,15 @@ describe('streaming fast-path wallet billing wiring (source-level pins)', () => 
   });
 
   it('threads tokenUsageOverride (never an always-undefined literal) into the fast-path debit', () => {
-    const callAt = code.indexOf("strategyOverride: 'single-streaming',");
+    // The stream hands its split to the envelope, which forwards it to
+    // trackChatUsage as tokenUsageOverride.
+    const callAt = code.indexOf('await envelope.settleSingleStreamCompletion({');
     expect(callAt).toBeGreaterThan(-1);
     const block = code.slice(callAt, callAt + 900);
-    expect(block).toContain('tokenUsageOverride:');
+    expect(block).toContain('tokenUsage:');
     expect(block).toContain('{ promptTokens, completionTokens }');
+    const settleAt = code.indexOf("strategyOverride: 'single-streaming',");
+    expect(code.slice(settleAt, settleAt + 400)).toContain('tokenUsageOverride: params.tokenUsage,');
     // The call site must not short-circuit the split when totals exist:
     // the guard only skips the override when BOTH directions are zero.
     expect(block).toContain('promptTokens > 0 || completionTokens > 0');
@@ -56,12 +59,15 @@ describe('streaming fast-path wallet billing wiring (source-level pins)', () => 
       code.indexOf("strategyOverride: 'single-streaming',"),
       code.indexOf("strategyOverride: 'single-streaming',") + 900
     );
-    expect(fastPath).toContain('holdId: walletHoldId,');
-    // Collective surgical debit settles the SAME hold the abort path releases.
-    const debitAt = code.indexOf('await debitChatRequest({');
-    expect(debitAt).toBeGreaterThan(-1);
-    const debitBlock = code.slice(debitAt, debitAt + 400);
-    expect(debitBlock).toContain('holdId: walletHoldId,');
+    expect(fastPath).toContain('holdId: this.init.holdId,');
+    // Collective completion AND both abort paths settle the SAME hold through
+    // settleChatStream (S0-05: one settlement for every caller), via the
+    // execution envelope each path builds with the gate's hold id.
+    const envelopes = code.match(/new ChatExecutionEnvelope\(\{[\s\S]*?\}\);/g) ?? [];
+    expect(envelopes).toHaveLength(3);
+    for (const init of envelopes) expect(init).toMatch(/holdId: (walletHoldId|walletGate\.holdId),/);
+    expect(code.match(/envelope\.settleStream\('completed'/g) ?? []).toHaveLength(1);
+    expect(code.match(/await envelope\.settleClientAbort\(\{/g) ?? []).toHaveLength(2);
     // The POST handler threads the gate's hold into handleStreamingRequest
     // (ci#751 anchor) AND into the non-streaming processChatRequest.
     const threadAt = code.indexOf('walletGate.holdId');

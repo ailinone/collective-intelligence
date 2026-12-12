@@ -12,7 +12,7 @@
  *
  * ## Why this test exists
  *
- * `sublote-e1-runtime-wiring.test.ts` enforces the 3-gate closure
+ * `e1-runtime-wiring.test.ts` enforces the 3-gate closure
  * (PROVIDER_SECRETS → ENV_VAR_TO_PROVIDER → LLM_PROVIDER_ENV_VARS) for
  * the providers in `CONSOLIDATION_MATRIX['live-validation']` only.
  * That bucket is narrow on purpose — it pins providers with concrete
@@ -47,7 +47,7 @@
  *         `PROVIDER_SECRETS` whose `envVar` matches.
  *
  *   J7  — for every such entry, an attribution mapping exists in
- *         `ENV_VAR_TO_PROVIDER`. (Sublote E1 already enforces this for
+ *         `ENV_VAR_TO_PROVIDER`. (The E1 pass already enforces this for
  *         live-validation; J7 widens it.)
  *
  *   J8  — for every such entry whose catalog row is LLM-class
@@ -60,7 +60,7 @@
  *
  * ## Scope distinctions
  *
- *   - This test is broader than `sublote-e1-runtime-wiring.test.ts`:
+ *   - This test is broader than `e1-runtime-wiring.test.ts`:
  *     it asserts wiring for every catalog row with `apiKeyEnvVar`,
  *     not just live-validation entries.
  *   - It is orthogonal to `discovery-compliance-registry.test.ts`:

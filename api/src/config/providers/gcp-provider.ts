@@ -29,6 +29,7 @@ export class GcpSecretsProvider implements SecretsProvider {
   private readonly credentialsFile?: string;
   private readonly credentialsJson?: string;
   private client!: SecretManagerServiceClient;
+  private isAuthenticated = false;
 
   constructor(config: GcpSecretsProviderConfig) {
     this.id = config.id;
@@ -39,6 +40,16 @@ export class GcpSecretsProvider implements SecretsProvider {
       config.options.secretPrefix?.replace(/[^a-zA-Z0-9-_]/g, '-').replace(/-+$/, '') ?? '';
     this.credentialsFile = config.options.credentialsFile;
     this.credentialsJson = config.options.credentialsJson;
+  }
+
+  /**
+   * True once `initialize()` reached the "initialized and authenticated" log
+   * line below (the Secret Manager call succeeded). It stays false when
+   * `initialize()` resolved on the best-effort path (transient error, or
+   * fail-fast disabled), which the secrets bootstrap status reports as failed.
+   */
+  get authenticated(): boolean {
+    return this.isAuthenticated;
   }
 
   async initialize(): Promise<void> {
@@ -113,6 +124,7 @@ export class GcpSecretsProvider implements SecretsProvider {
           { parent: this.projectPath(), pageSize: 1 },
           { autoPaginate: false }
         );
+        this.isAuthenticated = true;
         logger.info(
           { provider: this.id, projectId: this.projectId, credentialsSource },
           'GCP Secret Manager provider initialized and authenticated'

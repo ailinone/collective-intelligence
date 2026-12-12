@@ -35,6 +35,7 @@ import {
 const SECRET_TRIAGE_REASON = 'user asks about their salary negotiation';
 const SECRET_NARRATION = 'Reviewer two disagreed about the salary figure';
 const SECRET_OUTPUT = 'Your salary should be 120k';
+const SECRET_PARTICIPANT_REASONING = 'voter weighs remote-market data before answering';
 
 function exec(modelId: string, role: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -231,6 +232,30 @@ describe('buildSystemsTrace — content plane (opt-in)', () => {
     expect(bySeq('reasoning', 0)?.[0].text).toBe(SECRET_TRIAGE_REASON);
     expect(bySeq('narration', 8)?.[0].text).toBe(SECRET_NARRATION);
     expect(bySeq('output', 7)?.[0].text).toBe(SECRET_OUTPUT);
+  });
+
+  it('seals the participant reasoning next to its stage_output, bound to the same stage', () => {
+    const withReasoning = consensusResult();
+    withReasoning.modelsUsed = withReasoning.modelsUsed.map((m, i) =>
+      i === 0 ? { ...m, reasoning: SECRET_PARTICIPANT_REASONING } : m
+    );
+    const t = buildSystemsTrace(withReasoning, request, { captureContent: true });
+    const seqOf = (kind: string, seq?: number) =>
+      t.payloads?.filter((p) => p.kind === kind && p.stage_sequence === seq);
+    // Same stage_sequence as the participant's stage_output, after it in order.
+    expect(seqOf('reasoning', 2)?.[0].text).toBe(SECRET_PARTICIPANT_REASONING);
+    expect(t.payloads?.filter((p) => p.stage_sequence === 2).map((p) => p.kind)).toEqual([
+      'stage_output',
+      'reasoning',
+    ]);
+  });
+
+  it('ships no participant reasoning when none was extracted', () => {
+    const t = buildSystemsTrace(consensusResult(), request, { captureContent: true });
+    // The voter stage carries only its answer — no reasoning payload beside it.
+    expect(t.payloads?.filter((p) => p.stage_sequence === 2).map((p) => p.kind)).toEqual([
+      'stage_output',
+    ]);
   });
 
   it('keeps the structure plane free of content even when capture is on', () => {

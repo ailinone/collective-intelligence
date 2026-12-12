@@ -12,6 +12,12 @@ import type { ChatRequest, ChatResponse } from '@/types';
 import type { OrchestrationEngine } from '@/core/orchestration/orchestration-engine';
 import { requestQueueService } from '@/services/request-queue-service';
 import { processChatRequest } from '@/services/chat-request-processor';
+import {
+  ModerationRejectedError,
+  chatResponseText,
+  screenInferenceInput,
+  screenInferenceOutput,
+} from '@/services/inference-moderation-gate';
 import { logger } from '@/utils/logger';
 
 interface ChatQueueJobData {
@@ -39,6 +45,15 @@ export async function setupChatRequestWorkers(
 
     log.info('Processing queued chat request');
 
+    // R0-22: a job is screened where it reaches the engine, whatever produced it.
+    const inputModeration = await screenInferenceInput({
+      organizationId,
+      requestId,
+      route: 'chat',
+      messages: request.messages ?? [],
+    });
+    if (inputModeration) throw new ModerationRejectedError(inputModeration);
+
     const { response } = await processChatRequest({
       chatRequest: request,
       orchestrationEngine,
@@ -47,6 +62,14 @@ export async function setupChatRequestWorkers(
       requestId,
       log,
     });
+
+    const outputModeration = await screenInferenceOutput({
+      organizationId,
+      requestId,
+      route: 'chat',
+      responseText: chatResponseText(response),
+    });
+    if (outputModeration) throw new ModerationRejectedError(outputModeration);
 
     log.info({ jobId: job.id }, 'Queued chat request processed successfully');
 

@@ -262,7 +262,7 @@ services:
     container_name: ${CONTAINER_NAME_PREFIX:-ci-}coord-serving
     restart: unless-stopped
     ports:
-      - "${COORD_SERVING_PORT:-8090}:8090"
+      - "127.0.0.1:${COORD_SERVING_PORT:-8090}:8090"
     environment:
       COORD_SERVING_MODE: ${COORD_SERVING_MODE:-MOCK_CASCADE}
       # When mode=TEACHER_PROXY, the proxy calls back to the api service
@@ -276,13 +276,15 @@ services:
       # Daily-rotation JSONL traces. Volume-mounted so dev can synthesize
       # SFT records and run the offline evaluator against captured data.
       COORD_TEACHER_TRACES_DIR: /var/lib/coord-stable/teacher-traces
-      # Bearer token gating /v1/ensemble/decide. Empty in dev — same
-      # token MUST be set on the api side as CI_ENSEMBLE_COORDINATOR_TOKEN
-      # if enabled.
+      # Bearer token gating /v1/ensemble/decide; the same value goes on the
+      # api side as CI_ENSEMBLE_COORDINATOR_TOKEN. coord-serving refuses to
+      # boot without a token unless COORD_SERVING_ALLOW_UNAUTHENTICATED=true,
+      # which this local-dev file sets (the port is bound to loopback only).
       COORD_SERVING_AUTH_TOKEN: ${COORD_SERVING_AUTH_TOKEN:-}
-      # CORS allowed origins (comma-separated). Default `*` in dev.
-      # Production should set to api hostname only.
-      COORD_SERVING_ALLOWED_ORIGINS: ${COORD_SERVING_ALLOWED_ORIGINS:-*}
+      COORD_SERVING_ALLOW_UNAUTHENTICATED: ${COORD_SERVING_ALLOW_UNAUTHENTICATED:-true}
+      # CORS allowed origins (comma-separated). Empty = closed; the api calls
+      # coord-serving server-to-server and needs no browser origin.
+      COORD_SERVING_ALLOWED_ORIGINS: ${COORD_SERVING_ALLOWED_ORIGINS:-}
       LOG_LEVEL: ${COORD_LOG_LEVEL:-INFO}
     volumes:
       # Shared volume so the api container (or a host-side data-prep job)

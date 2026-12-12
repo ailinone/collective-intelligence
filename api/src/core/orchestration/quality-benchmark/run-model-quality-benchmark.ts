@@ -549,9 +549,9 @@ async function main() {
           responseModelId: call.responseModelId,
         });
 
-      let evaluation: ReturnType<typeof evaluateTaskOutput> | undefined;
+      let evaluation: Awaited<ReturnType<typeof evaluateTaskOutput>> | undefined;
       if (call.ok && call.output) {
-        evaluation = evaluateTaskOutput(task, call.output);
+        evaluation = await evaluateTaskOutput(task, call.output);
       }
 
       const attempt: Attempt = {
@@ -575,7 +575,9 @@ async function main() {
         tokens: call.tokens,
         costUsd: call.costUsd,
         latencyMs: call.latencyMs,
-        evaluationScore: evaluation?.score,
+        // An evaluation that could not run the code (sandbox down, harness fault)
+        // has no score: the attempt stays out of the aggregate instead of counting a 0.
+        evaluationScore: evaluation?.unscored ? undefined : evaluation?.score,
         evaluationDimensions: evaluation?.dimensionScores,
         evaluationNotes: evaluation?.notes,
       };

@@ -18,6 +18,11 @@ import {
 import { getUsageMetrics, recordUsageEvents } from '@/services/usage-analytics-service';
 import type { UsageEvent, UsageMetrics, UsageMetricsRequest } from '@/types';
 import { recordSecurityEvent } from '@/services/security-audit-service';
+import { requirePermission } from '@/middleware/require-permission-middleware';
+import {
+  MAX_CLIENT_USAGE_EVENTS,
+  validateClientUsageEvents,
+} from '@/services/client-usage-event-policy';
 
 export async function registerEnterpriseUsageAnalyticsRoutes(
   server: FastifyInstance
@@ -36,13 +41,14 @@ export async function registerEnterpriseUsageAnalyticsRoutes(
             events: {
               type: 'array',
               minItems: 1,
+              maxItems: MAX_CLIENT_USAGE_EVENTS,
               items: {
                 type: 'object',
                 required: ['eventType'],
                 properties: {
-                  userId: { type: 'string' },
-                  teamId: { type: 'string' },
-                  eventType: { type: 'string' },
+                  userId: { type: 'string', maxLength: 128 },
+                  teamId: { type: 'string', maxLength: 128 },
+                  eventType: { type: 'string', maxLength: 64 },
                   timestamp: { type: 'integer' },
                   metadata: { type: 'object' },
                 },
@@ -56,6 +62,8 @@ export async function registerEnterpriseUsageAnalyticsRoutes(
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        // Writing analytics is an administrative act, never a viewer/member one.
+        requirePermission('org:update'),
       ],
     },
     async (request: FastifyRequest<{ Body: { events: UsageEvent[] } }>, reply: FastifyReply) => {
@@ -87,12 +95,19 @@ export async function registerEnterpriseUsageAnalyticsRoutes(
         });
       }
 
+      // Client analytics never share the billing event class (see
+      // client-usage-event-policy): reserved types, negative costs, oversize
+      // batches and out-of-window timestamps are refused.
+      const decision = validateClientUsageEvents(request.body.events, organizationId);
+      if (!decision.ok) {
+        return reply.status(decision.status).send({
+          error: { code: decision.code, message: decision.message, index: decision.index },
+        });
+      }
+
       await recordUsageEvents({
         organizationId,
-        events: request.body.events.map((event: UsageEvent) => ({
-          ...event,
-          organizationId,
-        })),
+        events: decision.events,
       });
 
       return reply.status(204).send();

@@ -160,7 +160,7 @@ export interface DiscoverySignalInput {
    * `['chat','text_generation']` default for anything that appeared in
    * `/v1/models`. Promoting all three to `provider-declared` would stamp
    * confidence 1.0 (weight 0.95 → fused P ≈ 0.95) on what is often a guess —
-   * precisely the fabricated-confidence class of bug LOTE AM had to root-cause.
+   * precisely the fabricated-confidence class of bug an earlier review pass had to root-cause.
    * It is only trusted when {@link DiscoverySignalInput.metadata} corroborates
    * it; see `collectDeclaredEvidence`.
    */

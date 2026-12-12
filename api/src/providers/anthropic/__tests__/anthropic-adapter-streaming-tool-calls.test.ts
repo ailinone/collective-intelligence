@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * AnthropicAdapter — streaming tool-call reconstruction (LOTE AW Part 2b).
+ * AnthropicAdapter — streaming tool-call reconstruction.
  *
  * Prior to this fix, `chatCompletionStream`'s read loop only inspected
  * `content_block_delta` events whose `delta.type === 'text_delta'`. Anthropic

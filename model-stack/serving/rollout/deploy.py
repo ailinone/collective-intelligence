@@ -22,10 +22,10 @@ Workflow:
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -37,6 +37,8 @@ from typing import Any
 import click
 import httpx
 import yaml
+
+from serving.runtime.process_control import pid_file_for_port, stop_instance
 
 logger = logging.getLogger("deploy")
 
@@ -142,6 +144,8 @@ def start_serving_instance(
         str(tensor_parallel),
         "--gpu-memory-utilization",
         str(gpu_memory_utilization),
+        "--pid-file",
+        str(pid_file_for_port(port)),
     ]
     if extra_args:
         cmd.extend(extra_args)
@@ -171,11 +175,18 @@ def wait_for_health(url: str, timeout: int = 300, interval: int = 5) -> bool:
     return False
 
 
+def _auth_headers() -> dict[str, str]:
+    """serve.py requires the bearer token on every route but /health."""
+    token = os.environ.get("SERVING_AUTH_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def smoke_test(base_url: str) -> bool:
     """Send a trivial completion request and verify a non-empty response."""
     try:
         resp = httpx.post(
             f"{base_url}/v1/completions",
+            headers=_auth_headers(),
             json={
                 "prompt": "Hello,",
                 "max_tokens": 8,
@@ -349,9 +360,8 @@ def deploy(
     click.echo("Green instance verified. Switching traffic ...")
     if blue_healthy:
         click.echo(f"Stopping blue instance on port {blue_port} ...")
-        # In a real setup we'd look up the PID; here we try a graceful HTTP shutdown
-        with contextlib.suppress(httpx.RequestError):
-            httpx.post(f"http://localhost:{blue_port}/shutdown", timeout=5)
+        if not stop_instance(blue_port):
+            status.errors.append(f"No running instance recorded for blue port {blue_port}")
 
     status.status = "healthy"
     status.finished_at = datetime.now(timezone.utc).isoformat()

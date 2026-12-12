@@ -345,8 +345,9 @@ describe.sequential('PrismaUserRepository (integration)', () => {
       });
       isolation.trackApiKey(apiKey.id);
 
-      // Use reconstitute to create aggregate with existing user and API keys
-      const aggregate = UserAggregate.reconstitute(user, [apiKey]);
+      // A user that is not in the database yet. saveAggregate persists only what changed, so a
+      // reconstituted (already persisted) aggregate would write nothing here.
+      const aggregate = UserAggregate.forNewUser(user, [apiKey]);
       
       // Ensure organization still exists immediately before saveAggregate
       await prisma.organization.upsert({
@@ -411,8 +412,8 @@ describe.sequential('PrismaUserRepository (integration)', () => {
       isolation.trackApiKey(key1.id);
       isolation.trackApiKey(key2.id);
 
-      // Use reconstitute to create aggregate with existing user and API keys
-      const aggregate = UserAggregate.reconstitute(user, [key1, key2]);
+      // A user that is not in the database yet (see the test above).
+      const aggregate = UserAggregate.forNewUser(user, [key1, key2]);
       
       // Ensure organization still exists immediately before saveAggregate
       await prisma.organization.upsert({

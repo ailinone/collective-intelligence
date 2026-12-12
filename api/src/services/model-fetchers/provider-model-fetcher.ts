@@ -54,6 +54,10 @@ export interface ProviderModel {
     inputCostPer1M: number;
     outputCostPer1M: number;
     currency?: string;
+    /** Cache rates, USD per 1M tokens, when the source states them (persisted in metadata.pricing). */
+    cacheReadCostPer1M?: number;
+    cacheWriteCostPer1M?: number;
+    cacheWrite1hCostPer1M?: number;
   };
   performance?: {
     latencyMs: number;

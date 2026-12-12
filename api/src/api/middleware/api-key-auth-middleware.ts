@@ -40,8 +40,13 @@ import { createHash } from 'node:crypto';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { createOrchestrationContext } from '@/utils/orchestration-context';
 import { getHeaderString } from '@/utils/type-guards';
+import { getClientIp } from '@/utils/client-ip';
 import { getAuthService } from '@/services/auth-service';
 import { registerRoleChangeListener } from '@/services/rbac-service';
+import {
+  getApiKeyCacheSyncBus,
+  type ApiKeyCacheEvictionMessage,
+} from './api-key-cache-sync-bus';
 import { looksLikeApiKey } from '@/utils/api-key-format';
 import { attachForwardedActorIdentity } from '@/middleware/auth-middleware';
 import {
@@ -232,8 +237,10 @@ function createQuickHash(apiKey: string): string {
 //
 // Bounded staleness: a revoked/rotated key can remain valid from cache for up
 // to AUTH_CACHE_TTL_MS after the DB write — mitigated by `invalidateApiKeyAuthCache`
-// called at the known revocation/rotation call sites (best-effort; the TTL is
-// the hard upper bound regardless of whether a call site is missed).
+// called at the known revocation/rotation call sites, which ALSO broadcasts the
+// eviction to the other instances via the api-key-cache-sync-bus (Redis pub/sub).
+// The TTL is the hard upper bound only while the bus is disconnected (Redis
+// down); with the bus connected, cluster-wide eviction is near-instant.
 interface CachedApiKeyContext {
   context: AuthenticatedRequest['user'] & {
     apiKey: NonNullable<AuthenticatedRequest['apiKey']>;
@@ -248,28 +255,29 @@ function authCacheTtlMs(): number {
   return Number(process.env.API_KEY_AUTH_CACHE_TTL_MS) || 30_000; // 30s default
 }
 
-/** Invalidate a cached auth context immediately (revoke/rotate call sites). */
-export function invalidateApiKeyAuthCache(quickHash: string | null | undefined): void {
-  if (!quickHash) return;
+/**
+ * Inbound path for the api-key-cache-sync-bus: apply an eviction that
+ * ORIGINATED on another instance. Deliberately calls the local-only
+ * primitives — if this published, every replica would re-broadcast each
+ * message and amplify it in a loop across the swarm.
+ */
+export function applyRemoteApiKeyCacheEviction(
+  msg: ApiKeyCacheEvictionMessage
+): void {
+  if (msg.kind === 'key') {
+    evictApiKeyAuthCacheLocal(msg.id);
+  } else {
+    evictApiKeyAuthCacheLocalForUser(msg.id);
+  }
+}
+
+/** Local-only eviction (no bus publish). Remote messages land here. */
+function evictApiKeyAuthCacheLocal(quickHash: string): void {
   apiKeyAuthCache.delete(quickHash);
 }
 
-/**
- * Drop every cached auth context belonging to `userId`.
- *
- * Called on an authoritative role change (`rbac-service.setUserRole`) so a
- * demotion takes effect on THIS instance immediately instead of after the
- * 30s TTL. The cache is per-process and bounded by the number of distinct keys
- * seen recently, so the linear scan is cheap.
- *
- * NOTE (deliberately not solved here): on a multi-instance deployment the other
- * instances still serve their own cached contexts until their TTL expires. The
- * TTL — `API_KEY_AUTH_CACHE_TTL_MS`, default 30s — is the hard upper bound on
- * how long a demotion can lag cluster-wide. A cross-instance invalidation bus is
- * tracked separately; do not assume a role change is globally effective at once.
- */
-export function invalidateApiKeyAuthCacheForUser(userId: string | null | undefined): void {
-  if (!userId) return;
+/** Local-only per-user eviction (no bus publish). Remote messages land here. */
+function evictApiKeyAuthCacheLocalForUser(userId: string): void {
   for (const [quickHash, entry] of apiKeyAuthCache) {
     if (entry.context.userId === userId) {
       apiKeyAuthCache.delete(quickHash);
@@ -277,10 +285,58 @@ export function invalidateApiKeyAuthCacheForUser(userId: string | null | undefin
   }
 }
 
+/**
+ * Invalidate a cached auth context immediately (revoke/rotate call sites) —
+ * locally AND on every other instance via the sync bus. Fire-and-forget:
+ * revocation must never fail because Redis is down (the TTL remains the
+ * hard upper bound in that degraded mode).
+ */
+export function invalidateApiKeyAuthCache(quickHash: string | null | undefined): void {
+  if (!quickHash) return;
+  evictApiKeyAuthCacheLocal(quickHash);
+  getApiKeyCacheSyncBus().publish({ kind: 'key', id: quickHash });
+}
+
+/**
+ * Drop every cached auth context belonging to `userId` — locally AND
+ * cluster-wide via the sync bus.
+ *
+ * Called on an authoritative role change (`rbac-service.setUserRole`) so a
+ * demotion takes effect on every instance immediately instead of after the
+ * 30s TTL. The cache is per-process and bounded by the number of distinct
+ * keys seen recently, so the linear scan is cheap.
+ *
+ * Without the bus (Redis down / not connected) the TTL —
+ * `API_KEY_AUTH_CACHE_TTL_MS`, default 30s — remains the hard upper bound
+ * on how long a demotion can lag on the other instances.
+ */
+export function invalidateApiKeyAuthCacheForUser(userId: string | null | undefined): void {
+  if (!userId) return;
+  evictApiKeyAuthCacheLocalForUser(userId);
+  getApiKeyCacheSyncBus().publish({ kind: 'user', id: userId });
+}
+
 // An authoritative grant change must evict this cache too, not just the RBAC
 // service's own. Registered here (middleware → service) so rbac-service needs
 // no request-layer import.
 registerRoleChangeListener((userId) => invalidateApiKeyAuthCacheForUser(userId));
+
+/**
+ * Wires the sync bus to feed inbound remote evictions into this process's
+ * cache. Call once at application bootstrap, after Redis is ready. Caller
+ * provides two Redis clients (SUBSCRIBE is exclusive on its connection;
+ * they MUST be distinct physical connections on ONE Redis instance).
+ */
+export async function startApiKeyCacheSync(input: {
+  publisher: import('ioredis').default;
+  subscriber: import('ioredis').default;
+}): Promise<void> {
+  await getApiKeyCacheSyncBus().connect({
+    publisher: input.publisher,
+    subscriber: input.subscriber,
+    onMessage: applyRemoteApiKeyCacheEviction,
+  });
+}
 
 /** Test-only: clear the whole cache (and the usage-write throttle state) so
  *  each test resolves fresh and its first auth writes usage immediately. */
@@ -421,180 +477,6 @@ async function validateJwtAndGetUser(
 }
 
 /** IP whitelist check — always run against the CURRENT request's IP, cache hit or not. */
-/**
- * Number of proxy hops between the public internet and this service that are
- * OURS and therefore trusted to have appended (not fabricated) an X-Forwarded-For
- * entry: nginx (public edge) -> WAF (ModSecurity) -> ci-api. Both hops use nginx's
- * `$proxy_add_x_forwarded_for` (append-only, never replaces a client-supplied
- * value) — see gateway/nginx/conf.d/security/proxy-common.conf and
- * gateway/waf/waf.conf. That means the LEFTMOST entry in X-Forwarded-For is
- * whatever the ORIGINAL caller declared, unverified — trusting index [0]
- * (the prior behavior here) let any caller spoof `ipWhitelist` on ANY API key
- * by simply sending their own `X-Forwarded-For: <whitelisted-ip>` header.
- */
-const TRUSTED_PROXY_HOP_COUNT = 2;
-
-/**
- * Cloudflare's published edge IP ranges (https://www.cloudflare.com/ips-v4,
- * ips-v6 — fetched directly from that endpoint when this was written; verify
- * against the live list periodically, Cloudflare occasionally adds ranges).
- * Used ONLY to decide whether the entity that connected directly to nginx
- * (the hop immediately in front of this whole chain) was really Cloudflare's
- * edge — see `isRequestFromCloudflareEdge` for why this check exists at all.
- */
-const CLOUDFLARE_CIDRS = [
-  '173.245.48.0/20',
-  '103.21.244.0/22',
-  '103.22.200.0/22',
-  '103.31.4.0/22',
-  '141.101.64.0/18',
-  '108.162.192.0/18',
-  '190.93.240.0/20',
-  '188.114.96.0/20',
-  '197.234.240.0/22',
-  '198.41.128.0/17',
-  '162.158.0.0/15',
-  '104.16.0.0/13',
-  '104.24.0.0/14',
-  '172.64.0.0/13',
-  '131.0.72.0/22',
-  '2400:cb00::/32',
-  '2606:4700::/32',
-  '2803:f800::/32',
-  '2405:b500::/32',
-  '2405:8100::/32',
-  '2a06:98c0::/29',
-  '2c0f:f248::/32',
-];
-
-function ipv4ToInt(ip: string): number | null {
-  const octets = ip.split('.');
-  if (octets.length !== 4) return null;
-  let result = 0;
-  for (const octet of octets) {
-    const n = Number(octet);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    result = (result << 8) | n;
-  }
-  return result >>> 0;
-}
-
-function isIpv4InCidr(ip: string, cidr: string): boolean {
-  const [range, bitsStr] = cidr.split('/');
-  const bits = Number(bitsStr);
-  const ipInt = ipv4ToInt(ip);
-  const rangeInt = ipv4ToInt(range);
-  if (ipInt === null || rangeInt === null) return false;
-  if (bits === 0) return true;
-  const mask = (0xffffffff << (32 - bits)) >>> 0;
-  return (ipInt & mask) === (rangeInt & mask);
-}
-
-/**
- * Whether `ip` falls within Cloudflare's published edge ranges. IPv4-only —
- * every CLOUDFLARE_CIDRS v6 entry is skipped by isIpv4InCidr (no ':' in a v4
- * address never matches a v6 range's arithmetic), which is fine: this is a
- * defense-in-depth allowlist check, not the sole gate, and api.ailin.one's
- * production traffic observed so far has been IPv4.
- */
-function isCloudflareIp(ip: string): boolean {
-  return CLOUDFLARE_CIDRS.some((cidr) => isIpv4InCidr(ip, cidr));
-}
-
-/**
- * Whether the entity that connected DIRECTLY to nginx (the outermost of our
- * two trusted hops) was actually Cloudflare's edge, not some other caller
- * hitting nginx's origin IP directly (a real, common gap: origin IPs behind
- * a CDN routinely leak via DNS history / certificate-transparency logs
- * unless a firewall additionally restricts inbound to Cloudflare's ranges —
- * that firewall rule isn't verifiable from this codebase). Answers this by
- * reading the SAME position `resolveTrustedClientIp`'s XFF fallback already
- * trusts (`TRUSTED_PROXY_HOP_COUNT` from the right — nginx's own,
- * TCP-level-true `$remote_addr` append, never attacker-suppliable) and
- * checking whether THAT value is a real Cloudflare IP.
- */
-function isRequestFromCloudflareEdge(headers: FastifyRequest['headers']): boolean {
-  const forwarded = getHeaderString(headers, 'x-forwarded-for');
-  if (!forwarded) return false;
-  const parts = forwarded
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  if (parts.length < TRUSTED_PROXY_HOP_COUNT) return false;
-  return isCloudflareIp(parts[parts.length - TRUSTED_PROXY_HOP_COUNT]);
-}
-
-/**
- * KNOWN LIMITATION (not closed by this function, documented so it isn't
- * mistaken for solved): everything below assumes the request's actual
- * DIRECT TCP peer is nginx or the WAF — it reads X-Forwarded-For/
- * CF-Connecting-IP but never verifies who's actually connecting to ci-api at
- * the socket level (Fastify's `trustProxy: true`, api/src/server.ts, trusts
- * every peer unconditionally, same class of gap this whole fix was written
- * to close for the header layer). ci-api's `gateway-net` Docker network is
- * shared with other co-tenant services in this stack (ci-worker,
- * coord-serving, tei-embedder, etc. — see docker-compose.production.yml).
- * Any of those, or anything else ever attached to that network, could
- * connect DIRECTLY to ci-api holding a valid key and supply fabricated
- * X-Forwarded-For/CF-Connecting-IP values that pass every check here,
- * bypassing that key's ipWhitelist entirely — a lateral-movement risk (it
- * requires a foothold inside the internal network already, not an
- * open-internet attack surface like the bug this function fixes), not
- * closed by header-layer logic alone. Real fix needs either a network-level
- * restriction (only nginx/WAF's actual addresses can reach ci-api's port)
- * or pinning Fastify's own `trustProxy` to nginx/WAF's real peer address
- * instead of `true` — tracked as a follow-up, not attempted here without
- * being able to verify the live network topology as rigorously as the
- * Cloudflare-edge check above was verified.
- */
-/**
- * Resolve the client IP ci-api should trust for IP-whitelist enforcement and
- * audit logging, without trusting a value the caller could have fabricated.
- *
- * Preference order:
- * 1. `CF-Connecting-IP` — but ONLY when `isRequestFromCloudflareEdge` confirms
- *    nginx's own directly-observed peer for THIS request really was
- *    Cloudflare. Cloudflare itself never lets a caller spoof this header when
- *    a request genuinely transits its edge — but nothing stops a caller from
- *    bypassing Cloudflare entirely and sending a fabricated CF-Connecting-IP
- *    straight to nginx's origin IP if that's reachable, so the header alone
- *    is not sufficient to trust; it's only trustworthy once the hop that would
- *    have carried Cloudflare's real traffic is confirmed to actually be
- *    Cloudflare.
- * 2. X-Forwarded-For, read from `TRUSTED_PROXY_HOP_COUNT` positions from the
- *    RIGHT (not the left) — recovers the IP the first trusted hop (nginx)
- *    actually observed (TCP-level `$remote_addr`, never attacker-suppliable,
- *    Cloudflare or not), ignoring any attacker-prepended entries to its left.
- *    This is the fallback whenever step 1 doesn't apply — including when
- *    Cloudflare wasn't confirmed, so the same non-spoofable value that
- *    verification itself relied on is what ends up trusted either way.
- * 3. X-Real-IP, then Fastify's own `request.ip` (trustProxy: true) — last
- *    resort fallbacks, unchanged from prior behavior, for requests with
- *    neither header at all.
- */
-function resolveTrustedClientIp(headers: FastifyRequest['headers'], socketIp: string): string {
-  const cfConnectingIp = getHeaderString(headers, 'cf-connecting-ip')?.trim();
-  if (cfConnectingIp && isRequestFromCloudflareEdge(headers)) {
-    return cfConnectingIp;
-  }
-
-  const forwarded = getHeaderString(headers, 'x-forwarded-for');
-  if (forwarded) {
-    const parts = forwarded
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean);
-    if (parts.length >= TRUSTED_PROXY_HOP_COUNT) {
-      return parts[parts.length - TRUSTED_PROXY_HOP_COUNT];
-    }
-    // Fewer entries than trusted hops (e.g. dev environment missing a hop) —
-    // no verifiably-appended entry exists; fall through rather than trust
-    // an under-populated header at an arbitrary position.
-  }
-
-  return getHeaderString(headers, 'x-real-ip')?.trim() || socketIp || 'unknown';
-}
-
 function checkIpWhitelist(ipWhitelist: string[], clientIp: string, keyId: string): boolean {
   if (!ipWhitelist || ipWhitelist.length === 0) return true;
   if (ipWhitelist.includes(clientIp)) return true;
@@ -764,7 +646,14 @@ async function resolveApiKeyContext(
       },
       ipWhitelist: apiKeyRecord.ipWhitelist ?? [],
     };
-    apiKeyAuthCache.set(quickHash, { context, expiresAt: Date.now() + authCacheTtlMs() });
+    // Never cache a key past its own expiry: a key in its rotation grace period must stop
+    // authenticating when the grace period ends, not up to one cache TTL later.
+    const cacheUntil = Date.now() + authCacheTtlMs();
+    const keyExpiry = apiKeyRecord.expiresAt ? new Date(apiKeyRecord.expiresAt).getTime() : null;
+    apiKeyAuthCache.set(quickHash, {
+      context,
+      expiresAt: keyExpiry !== null ? Math.min(cacheUntil, keyExpiry) : cacheUntil,
+    });
 
     return context;
   } catch (error: unknown) {
@@ -883,7 +772,11 @@ async function validateApiKeyAndGetUser(
  * security validations, and audit logging.
  *
  * Usage:
- *   server.addHook('preHandler', apiKeyAuthMiddleware);
+ *   server.addHook('preValidation', apiKeyAuthMiddleware);
+ *
+ * preValidation (not preHandler) so the credential check runs BEFORE
+ * Fastify's JSON-schema validation — otherwise schema-carrying routes answer
+ * 400 to unauthenticated callers instead of 401.
  */
 export async function apiKeyAuthMiddleware(
   request: FastifyRequest,
@@ -1053,9 +946,9 @@ export async function apiKeyAuthMiddleware(
     });
   }
 
-  // Get client IP — see resolveTrustedClientIp() for why this can't just be
+  // Client IP — see utils/client-ip.ts for why this can't just be the
   // "first X-Forwarded-For entry" (that was spoofable by any caller).
-  const clientIp = resolveTrustedClientIp(request.headers, request.ip);
+  const clientIp = getClientIp(request);
 
   // Validate API key and get user context
   const authContext = await validateApiKeyAndGetUser(apiKey, clientIp);

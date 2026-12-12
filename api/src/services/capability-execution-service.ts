@@ -47,6 +47,8 @@ import { normalizeOutboundResponse } from '@/utils/outbound-content-normalizer';
 export interface CapabilityExecutionOptions {
   requiredCapabilities: ModelCapability[];
   preferredProviders?: string[];
+  /** Providers the request must never reach (a hard filter, unlike `preferredProviders`). */
+  excludedProviders?: string[];
   maxCost?: number;
   qualityTarget?: number;
   timeout?: number;
@@ -262,6 +264,9 @@ export class CapabilityExecutionService {
         ailin_constraints: {
           requiredCapabilities: options.requiredCapabilities,
           preferredProviders: options.preferredProviders,
+          ...(options.excludedProviders?.length
+            ? { excludedProviders: options.excludedProviders }
+            : {}),
         },
       };
 

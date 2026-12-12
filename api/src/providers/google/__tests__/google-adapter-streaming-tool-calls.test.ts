@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * GoogleAdapter — streaming function-call support (LOTE AW Part 2b).
+ * GoogleAdapter — streaming function-call support (Part 2b).
  *
  * Prior to this fix, `chatCompletionStream`'s request builder never included
  * a `tools` field at all — Gemini function calling was entirely unreachable
@@ -21,7 +21,7 @@
  * deltas (see `convertToolsToGemini` / `extractGoogleFunctionCalls`).
  *
  * These tests simulate a Gemini streaming response (the shape
- * `model.generateContentStream(...)`'s `.stream` async iterable yields) and
+ * `models.generateContentStream(...)`'s `.stream` async iterable yields) and
  * assert the adapter now produces `tool_calls` deltas and a corrected
  * `finish_reason`.
  */
@@ -96,10 +96,11 @@ function parallelFunctionCallChunks(): FakeGeminiChunk[] {
 
 function buildAdapter(chunks: FakeGeminiChunk[]) {
   const adapter = new GoogleAdapter({ apiKey: 'AIzaTestKeyNotReal000000000000000' });
-  const fakeModel = {
-    generateContentStream: async () => ({ stream: fakeGeminiStream(chunks) }),
+  const fakeClient = {
+    models: {
+      generateContentStream: async () => fakeGeminiStream(chunks),
+    },
   };
-  const fakeClient = { getGenerativeModel: () => fakeModel };
   (adapter as unknown as { client: unknown }).client = fakeClient;
   (adapter as unknown as { clientPool: unknown[] }).clientPool = [fakeClient];
   (adapter as unknown as { getRequestClient(): unknown }).getRequestClient = () => fakeClient;
@@ -192,15 +193,16 @@ describe('GoogleAdapter streaming — functionCall parsing', () => {
   });
 
   it('sends tools to Gemini on the streaming request (previously omitted entirely)', async () => {
-    let capturedRequest: { tools?: unknown } | undefined;
+    let capturedRequest: { config?: { tools?: unknown } } | undefined;
     const adapter = new GoogleAdapter({ apiKey: 'AIzaTestKeyNotReal000000000000000' });
-    const fakeModel = {
-      generateContentStream: async (req: { tools?: unknown }) => {
-        capturedRequest = req;
-        return { stream: fakeGeminiStream(singleFunctionCallChunks()) };
+    const fakeClient = {
+      models: {
+        generateContentStream: async (req: { config?: { tools?: unknown } }) => {
+          capturedRequest = req;
+          return fakeGeminiStream(singleFunctionCallChunks());
+        },
       },
     };
-    const fakeClient = { getGenerativeModel: () => fakeModel };
     (adapter as unknown as { client: unknown }).client = fakeClient;
     (adapter as unknown as { clientPool: unknown[] }).clientPool = [fakeClient];
     (adapter as unknown as { getRequestClient(): unknown }).getRequestClient = () => fakeClient;
@@ -215,7 +217,7 @@ describe('GoogleAdapter streaming — functionCall parsing', () => {
       // drain
     }
 
-    expect(capturedRequest?.tools).toEqual([
+    expect(capturedRequest?.config?.tools).toEqual([
       {
         functionDeclarations: [
           {

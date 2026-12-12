@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Document/PDF capability attribute matcher — LOTE AZ (2026-09-23).
+ * Document/PDF capability attribute matcher — added 2026-09-23.
  * Same fail-open/fail-closed contract as the video/image matchers.
  */
 import type { DocumentCapabilityAttributes } from './provider-catalog.types';

@@ -41,7 +41,7 @@
  *
  *   4. Every "Phase-4-flipped" provider — the set of `discovery+execution`
  *      rows whose `enabledByDefault === true` — has both
- *      `secretWiredAllTables=true` (per sublote-e1 invariant) AND
+ *      `secretWiredAllTables=true` (per the E1 invariant) AND
  *      reaches discovery via Phase 5 invariant 5 (which is already
  *      enforced).
  *

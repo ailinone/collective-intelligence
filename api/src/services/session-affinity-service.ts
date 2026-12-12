@@ -8,9 +8,9 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Session/conversation affinity (LOTE AW, 2026-09).
+ * Session/conversation affinity (2026-09).
  *
- * Problem this closes (see the audit that produced this design): NEITHER
+ * Problem this closes: NEITHER
  * `TriagingService.triage()` NOR `DynamicModelSelector.selectModels()` carry
  * any cross-request identity — every single `/v1/chat/completions` request
  * re-triages and re-selects from scratch, even for turn 2+ of the SAME

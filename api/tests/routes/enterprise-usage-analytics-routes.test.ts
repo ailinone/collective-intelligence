@@ -33,6 +33,12 @@ vi.mock('@/middleware/auth-middleware', () => ({
   authenticate: async () => {},
 }));
 
+// The RBAC gate added for S0-06 is covered in
+// src/services/__tests__/tenant-billing-writes.test.ts; here it passes through.
+vi.mock('@/middleware/require-permission-middleware', () => ({
+  requirePermission: () => async () => {},
+}));
+
 vi.mock('@/api/middleware/tenant-isolation-middleware', () => ({
   requireTenantContext:
     () =>
@@ -142,7 +148,7 @@ describe('Enterprise Usage Analytics Routes', () => {
       payload: {
         events: [
           {
-            eventType: 'tool_used',
+            eventType: 'app.tool_used',
             metadata: { tool: 'git' },
           },
         ],
@@ -155,7 +161,7 @@ describe('Enterprise Usage Analytics Routes', () => {
       events: [
         expect.objectContaining({
           organizationId: 'org-tenant',
-          eventType: 'tool_used',
+          eventType: 'app.tool_used',
         }),
       ],
     });

@@ -8,12 +8,11 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Manual Tier 2 probing trigger (LOTE AZ, 2026-09-23).
+ * Manual Tier 2 probing trigger (2026-09-23).
  *
  * NEVER run on a schedule. This makes real, paid calls against a real
  * provider. Requires an explicit go-ahead per the spec's testing policy —
- * see the plan's final "Real Tier 2 probing batch" section for the
- * cost-estimate template to fill in before running this for real.
+ * the cost-estimate template must be filled in before running this for real.
  *
  * Usage:
  *   pnpm tsx scripts/probe-capability-attributes.ts --provider fal-ai --model <id> --candidates 16,12,8
@@ -51,11 +50,10 @@ async function main(): Promise<void> {
   // TODO (fill in per-provider at run time): wire the real adapter call
   // here. Left unimplemented deliberately — this script is a scaffold; the
   // real adapter wiring is provider-specific and must be reviewed alongside
-  // the cost estimate before the first real run, per the plan's final
-  // "requires user go-ahead" section.
+  // the cost estimate before the first real run.
   throw new Error(
-    'probe-capability-attributes.ts: real adapter wiring not implemented — see the plan\'s ' +
-      'final "Real Tier 2 probing batch" section before wiring a live provider call here.'
+    'probe-capability-attributes.ts: real adapter wiring not implemented — review the ' +
+      'cost estimate and get operator go-ahead before wiring a live provider call here.'
   );
 }
 

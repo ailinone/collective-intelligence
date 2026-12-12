@@ -23,10 +23,28 @@ import { UserCreatedEvent } from '../events/user-created.event';
 import { ApiKeyRotatedEvent } from '../events/api-key-rotated.event';
 import { BaseDomainEvent } from '../events/base-domain-event';
 
+/**
+ * What changed since the aggregate was loaded. The repository persists exactly this, never a
+ * snapshot of the whole aggregate: rewriting every key (or the user row) from what was read before
+ * would undo whatever another writer committed in between (a revoke, a suspension, a password
+ * change).
+ */
+export interface UserAggregateChanges {
+  isNew: boolean;
+  userChanged: boolean;
+  createdApiKeyIds: string[];
+  /** Updated keys with the status they had when loaded: the write applies only if it still holds. */
+  updatedApiKeys: Array<{ id: string; expectedStatus: string }>;
+}
+
 export class UserAggregate {
   private user: UserEntity;
   private apiKeys: Map<string, ApiKeyEntity>;
   private domainEvents: Array<BaseDomainEvent | UserCreatedEvent | ApiKeyRotatedEvent>;
+  private isNew = false;
+  private userChanged = false;
+  private readonly createdApiKeyIds = new Set<string>();
+  private readonly loadedApiKeyStatus = new Map<string, string>();
 
   private constructor(user: UserEntity, apiKeys: ApiKeyEntity[] = []) {
     this.user = user;
@@ -45,6 +63,7 @@ export class UserAggregate {
   static create(data: { email: string; name: string; organizationId: string }): UserAggregate {
     const user = UserEntity.create(data);
     const aggregate = new UserAggregate(user);
+    aggregate.isNew = true;
 
     // Emit domain event
     aggregate.addDomainEvent(
@@ -57,6 +76,15 @@ export class UserAggregate {
       })
     );
 
+    return aggregate;
+  }
+
+  /**
+   * A user (and keys) that does not exist in storage yet: the repository inserts all of it.
+   */
+  static forNewUser(user: UserEntity, apiKeys: ApiKeyEntity[] = []): UserAggregate {
+    const aggregate = new UserAggregate(user, apiKeys);
+    aggregate.isNew = true;
     return aggregate;
   }
 
@@ -91,8 +119,17 @@ export class UserAggregate {
 
     // Add to aggregate
     this.apiKeys.set(apiKey.id, apiKey);
+    this.createdApiKeyIds.add(apiKey.id);
 
     return apiKey;
+  }
+
+  /** Record the status a key had before its first change in this unit of work. */
+  private trackApiKeyUpdate(apiKey: ApiKeyEntity): void {
+    if (this.createdApiKeyIds.has(apiKey.id) || this.loadedApiKeyStatus.has(apiKey.id)) {
+      return;
+    }
+    this.loadedApiKeyStatus.set(apiKey.id, apiKey.status);
   }
 
   /**
@@ -100,7 +137,8 @@ export class UserAggregate {
    */
   rotateApiKey(
     oldKeyId: string,
-    reason: 'manual' | 'auto-rotation' | 'security' = 'manual'
+    reason: 'manual' | 'auto-rotation' | 'security' = 'manual',
+    options: { gracePeriodDays?: number } = {}
   ): ApiKeyEntity {
     const oldKey = this.apiKeys.get(oldKeyId);
 
@@ -123,11 +161,17 @@ export class UserAggregate {
       ipWhitelist: oldKey.toPersistence().ipWhitelist,
     });
 
-    // Start rotation on old key
-    oldKey.startRotation(newKey.id);
+    // Start rotation on old key. A rotation for security reasons (the key leaked) revokes the old
+    // key at once; otherwise it expires at the end of the grace period.
+    this.trackApiKeyUpdate(oldKey);
+    oldKey.startRotation(newKey.id, {
+      revokeImmediately: reason === 'security' || options.gracePeriodDays === 0,
+      gracePeriodDays: options.gracePeriodDays,
+    });
 
     // Add new key to aggregate
     this.apiKeys.set(newKey.id, newKey);
+    this.createdApiKeyIds.add(newKey.id);
 
     // Emit domain event
     this.addDomainEvent(
@@ -155,6 +199,7 @@ export class UserAggregate {
       throw new Error(`API key not found: ${keyId}`);
     }
 
+    this.trackApiKeyUpdate(apiKey);
     apiKey.revoke(reason);
   }
 
@@ -163,10 +208,12 @@ export class UserAggregate {
    */
   suspendUser(reason?: string): void {
     this.user.suspend(reason);
+    this.userChanged = true;
 
     // Business rule: Suspend all API keys when user is suspended
     for (const apiKey of this.apiKeys.values()) {
       if (apiKey.status !== 'revoked' && apiKey.status !== 'expired') {
+        this.trackApiKeyUpdate(apiKey);
         apiKey.revoke(`User suspended: ${reason || 'no reason'}`);
       }
     }
@@ -230,6 +277,26 @@ export class UserAggregate {
 
   getAllApiKeys(): ApiKeyEntity[] {
     return Array.from(this.apiKeys.values());
+  }
+
+  getChanges(): UserAggregateChanges {
+    return {
+      isNew: this.isNew,
+      userChanged: this.userChanged,
+      createdApiKeyIds: Array.from(this.createdApiKeyIds),
+      updatedApiKeys: Array.from(this.loadedApiKeyStatus.entries()).map(([id, expectedStatus]) => ({
+        id,
+        expectedStatus,
+      })),
+    };
+  }
+
+  /** Called by the repository once the changes are committed. */
+  markPersisted(): void {
+    this.isNew = false;
+    this.userChanged = false;
+    this.createdApiKeyIds.clear();
+    this.loadedApiKeyStatus.clear();
   }
 
   /**

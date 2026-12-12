@@ -54,7 +54,7 @@
  *
  * ### Rerank is the differentiator
  *
- * Rerank is the reason Voyage gets a dedicated class. Since LOTE AP the base
+ * Rerank is the reason Voyage gets a dedicated class. The base
  * `ProviderAdapter` DOES carry a first-class `rerank(model, request)`
  * contract, so this adapter now overrides it and no caller has to narrow to
  * `VoyageAdapter` any more. `rerankNative()` keeps the documented Voyage wire
@@ -249,7 +249,7 @@ export class VoyageAdapter extends ProviderAdapter {
   }
 
   /**
-   * Shared `ProviderAdapter.rerank` contract (LOTE AP). Normalizes Voyage's
+   * Shared `ProviderAdapter.rerank` contract. Normalizes Voyage's
    * `data[]` / `relevance_score` / bare-string `document` into the portable
    * `RerankResponse`, and sorts defensively: the API documents descending
    * order but the contract PROMISES it, so we do not depend on the vendor.

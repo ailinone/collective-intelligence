@@ -9,9 +9,9 @@
 
 /**
  * Extended/ultra-thinking routes — REAL native-thinking activation
- * (LOTE AZ follow-up, fix/extended-thinking-real-native, 2026-09).
+ * (fix/extended-thinking-real-native, 2026-09).
  *
- * Regression coverage for the exact gap the audit found: this route's header
+ * Regression coverage: this route's header
  * claimed "REAL IMPLEMENTATION" while `buildThinkingSystemPrompt` only ever
  * asked the model to narrate its reasoning inside `<thinking>` tags and
  * parsed the response by regex — for EVERY model, including ones with real
@@ -46,6 +46,12 @@ const executeMock = vi.fn();
 // stale data instead of the current test's request.
 beforeEach(() => {
   executeMock.mockClear();
+  // The global vitest config sets mockReset: true, which wipes the
+  // implementation of every mock before each test — re-arm the logger mock
+  // here so logOrchestration keeps returning a Promise (the production
+  // contract the fire-and-forget .catch() relies on).
+  logOrchestrationMock.mockReset();
+  logOrchestrationMock.mockResolvedValue(undefined);
 });
 
 vi.mock('@/core/orchestration/orchestration-engine', () => ({
@@ -66,6 +72,36 @@ vi.mock('@/services/billing-usage-tracker', () => ({
 vi.mock('@/services/orchestration-gate', () => ({
   evaluateOrchestrationGate: vi.fn().mockResolvedValue({ allowed: true }),
 }));
+
+// Systems trace hook (2026-10-20): the service now fire-and-forgets a
+// logOrchestration after the engine succeeds; mock the logger so the tests
+// stay hermetic and can assert on the trace call. vi.hoisted is required —
+// vi.mock is hoisted above this declaration, so a plain const would be in
+// its temporal dead zone when the factory is evaluated.
+const logOrchestrationMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock('@/services/request-logger', () => ({
+  getRequestLogger: () => ({ logOrchestration: logOrchestrationMock }),
+}));
+
+// Effective-cost seam (CFM_EFFECTIVE_COST, 2026-10): wraps the REAL
+// implementation (pure delegation, never a stub) to record the pool entering
+// and leaving applyEffectiveCatalogCosts. The wiring from the repo pool into
+// ultraContext.models is otherwise invisible in these tests because the
+// mocked engine.execute only receives (request, orgId, userId).
+const effCalls = vi.hoisted(() => [] as Array<{ input: unknown; output: unknown }>);
+vi.mock('@/core/orchestration/effective-cost-enrichment', async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import('@/core/orchestration/effective-cost-enrichment')
+  >();
+  return {
+    ...actual,
+    applyEffectiveCatalogCosts: <T extends Model>(models: T[]): T[] => {
+      const output = actual.applyEffectiveCatalogCosts(models);
+      effCalls.push({ input: models, output });
+      return output;
+    },
+  };
+});
 
 import { ExtendedThinkingService } from '../extended-thinking-routes';
 
@@ -318,5 +354,107 @@ describe('ExtendedThinkingService.executeUltraThinking — native activation', (
     const sentRequest = executeMock.mock.calls[0][0] as ChatRequest;
     expect(sentRequest.reasoning_effort).toBe('low');
     expect(sentRequest.thinking_budget).toBe(EFFORT_THINKING_BUDGETS.low);
+  });
+
+  it('routes the repo pool through effective catalog costs before it lands in the context (CFM_EFFECTIVE_COST)', async () => {
+    const service = new ExtendedThinkingService();
+    const repo = (service as unknown as { modelRepo: { findModelsWithCapabilities: ReturnType<typeof vi.fn> } })
+      .modelRepo;
+    const zeroPriced = nonNativeModel({
+      id: 'meta-llama/Llama-3-70b',
+      providerId: 'huggingface',
+      provider: 'huggingface',
+      name: 'Llama-3-70b',
+      inputCostPer1k: 0,
+      outputCostPer1k: 0,
+    });
+    const priced = nativeModel();
+    const pool = [zeroPriced, priced];
+    effCalls.length = 0;
+    repo.findModelsWithCapabilities.mockResolvedValueOnce(pool);
+    executeMock.mockResolvedValueOnce(engineResult());
+
+    await service.executeUltraThinking(
+      { messages: [{ role: 'user', content: 'hi' }] },
+      context()
+    );
+
+    // The exact repo-returned pool went through the enrichment seam once.
+    expect(effCalls).toHaveLength(1);
+    expect(effCalls[0].input).toBe(pool);
+
+    // What ultraContext.models receives: the zero-priced non-free row is
+    // estimated and tagged 'unknown'; the priced row is the SAME reference
+    // with no provenance field.
+    const [enrichedZero, enrichedPriced] = effCalls[0].output as Model[];
+    expect(enrichedZero).not.toBe(zeroPriced);
+    expect(enrichedZero.inputCostPer1k).toBeGreaterThan(0);
+    expect(enrichedZero.pricingProvenance).toBe('unknown');
+    expect(enrichedPriced).toBe(priced);
+    expect('pricingProvenance' in enrichedPriced).toBe(false);
+
+    // Kill-switch (proves the seam delegates to the REAL implementation):
+    // with CFM_EFFECTIVE_COST='false' the pool reaches the context raw —
+    // same array reference, zero-priced row untouched.
+    effCalls.length = 0;
+    vi.stubEnv('CFM_EFFECTIVE_COST', 'false');
+    try {
+      repo.findModelsWithCapabilities.mockResolvedValueOnce(pool);
+      executeMock.mockResolvedValueOnce(engineResult());
+      await service.executeUltraThinking(
+        { messages: [{ role: 'user', content: 'hi' }] },
+        context()
+      );
+      expect(effCalls).toHaveLength(1);
+      expect(effCalls[0].output).toBe(pool);
+      expect((effCalls[0].output as Model[])[0].inputCostPer1k).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe('ExtendedThinkingService — systems trace hook (2026-10-20)', () => {
+  it('fire-and-forgets a logOrchestration with the extended-thinking endpoint after success', async () => {
+    const service = new ExtendedThinkingService();
+    const repo = (service as unknown as { modelRepo: { findModelsWithCapabilities: ReturnType<typeof vi.fn> } })
+      .modelRepo;
+    const result = engineResult();
+    repo.findModelsWithCapabilities.mockResolvedValueOnce([nativeModel()]);
+    executeMock.mockResolvedValueOnce(result);
+
+    await service.executeExtendedThinking(
+      { messages: [{ role: 'user', content: 'Prove the Collatz conjecture.' }] },
+      context()
+    );
+
+    expect(logOrchestrationMock).toHaveBeenCalledTimes(1);
+    const [loggedResult, orgId, userId, endpoint, method, loggedRequest] =
+      logOrchestrationMock.mock.calls[0];
+    expect(loggedResult).toBe(result);
+    expect(orgId).toBe('org_test');
+    expect(userId).toBe('user_test');
+    expect(endpoint).toBe('/v1/chat/completions/extended-thinking');
+    expect(method).toBe('POST');
+    // The logged request is the WINNING candidate's ChatRequest (reasoning
+    // fields attached), not the caller's raw body.
+    expect((loggedRequest as ChatRequest).reasoning_effort).toBe('medium');
+  });
+
+  it('does not log a trace when every candidate failed', async () => {
+    const service = new ExtendedThinkingService();
+    const repo = (service as unknown as { modelRepo: { findModelsWithCapabilities: ReturnType<typeof vi.fn> } })
+      .modelRepo;
+    repo.findModelsWithCapabilities.mockResolvedValueOnce([nativeModel()]);
+    executeMock.mockRejectedValueOnce(new Error('provider down'));
+
+    await expect(
+      service.executeExtendedThinking(
+        { messages: [{ role: 'user', content: 'hi' }] },
+        context()
+      )
+    ).rejects.toThrow('provider down');
+
+    expect(logOrchestrationMock).not.toHaveBeenCalled();
   });
 });

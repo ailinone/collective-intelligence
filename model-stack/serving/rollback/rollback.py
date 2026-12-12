@@ -16,7 +16,6 @@ restores it, verifies health, and records the rollback in the log.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import subprocess
@@ -29,6 +28,8 @@ from typing import Any
 import click
 import httpx
 import yaml
+
+from serving.runtime.process_control import pid_file_for_port, stop_instance
 
 logger = logging.getLogger("rollback")
 
@@ -97,6 +98,8 @@ def start_serving_instance(
         str(port),
         "--tensor-parallel",
         str(tensor_parallel),
+        "--pid-file",
+        str(pid_file_for_port(port)),
     ]
     logger.info("Starting serving instance: %s", " ".join(cmd))
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -118,9 +121,9 @@ def wait_for_health(url: str, timeout: int = 300, interval: int = 5) -> bool:
 
 
 def stop_serving_instance(port: int) -> None:
-    """Best-effort stop of the serving instance listening on *port*."""
-    with contextlib.suppress(httpx.RequestError):
-        httpx.post(f"http://localhost:{port}/shutdown", timeout=5)
+    """Best-effort stop (SIGTERM via its pid file) of the instance on *port*."""
+    if not stop_instance(port):
+        logger.warning("No running serving instance recorded for port %d", port)
 
 
 def load_registry(registry_path: Path) -> dict[str, Any]:

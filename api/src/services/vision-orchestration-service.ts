@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Vision Orchestration Service (LOTE AP, 2026-09-05)
+ * Vision Orchestration Service (2026-09-05)
  *
  * The native-adapter execution path for `vision` and its two task-level
  * narrower capabilities, `image_captioning` and `visual_question_answering`.
@@ -188,6 +188,8 @@ export class VisionOrchestrationService {
       deadlineMs: resolveFallbackDeadlineMs(strategyUsed, allowFallback),
       registry: this.getRegistry(),
       supportsCapability: supportsMethod,
+      modality: 'vision',
+      units: () => [{ unit: 'request', quantity: 1 }],
       log,
       requestId,
       startTime,
@@ -250,7 +252,7 @@ export class VisionOrchestrationService {
   /**
    * Vision candidate pool.
    *
-   * `searchModelsComplete`, not `searchModels` — see the LOTE AN note in
+   * `searchModelsComplete`, not `searchModels` — see the note in
    * `images-orchestration-service.ts`: the capped variant returns "the 100
    * most recently discovered rows", which for a 76k-row catalog silently
    * excludes essentially every established vision model.

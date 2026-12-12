@@ -19,6 +19,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TopazAdapter } from '../topaz-adapter';
 import type { Model } from '@/types';
 
+// Provider-returned asset URLs are downloaded through the guarded egress client
+// (provider-asset-download.ts), which resolves DNS and refuses private targets. This suite tests
+// the adapter's wire shape against a stubbed global fetch, so the download is routed to that stub;
+// the egress guards have their own suite (src/network/__tests__/provider-asset-download.test.ts).
+vi.mock('@/network/provider-asset-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/network/provider-asset-download')>();
+  return {
+    ...actual,
+    downloadProviderAsset: async (url: string) => {
+      const res = await globalThis.fetch(url, { method: 'GET' });
+      if (!res.ok) throw new actual.ProviderAssetDownloadError(res.status, `HTTP ${res.status}`);
+      return {
+        body: Buffer.from(await res.arrayBuffer()),
+        contentType: res.headers?.get?.('content-type') ?? undefined,
+      };
+    },
+  };
+});
+
 const BASE = 'https://api.topazlabs.com/image/v1';
 
 type FetchCall = { url: string; init: RequestInit };

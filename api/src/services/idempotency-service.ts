@@ -142,6 +142,13 @@ export interface IdempotencyStore {
   set(key: string, value: string, ttlSeconds: number): Promise<void>;
   get(key: string): Promise<string | null>;
   del(key: string): Promise<void>;
+  /**
+   * Reset the TTL of `key` to `ttlSeconds` ONLY IF it still holds exactly
+   * `expectedValue`. Atomic. Returns false when the key is gone or holds
+   * something else (the request finished, or the lock expired and another
+   * request took it). Optional: a store without it cannot renew a lock.
+   */
+  extendIfEqual?(key: string, expectedValue: string, ttlSeconds: number): Promise<boolean>;
 }
 
 /**
@@ -168,7 +175,25 @@ class RedisIdempotencyStore implements IdempotencyStore {
   async del(key: string): Promise<void> {
     await getQueueRedisClient().del(key);
   }
+
+  async extendIfEqual(key: string, expectedValue: string, ttlSeconds: number): Promise<boolean> {
+    const result = await getQueueRedisClient().eval(
+      EXTEND_IF_EQUAL_SCRIPT,
+      1,
+      key,
+      expectedValue,
+      String(ttlSeconds)
+    );
+    return result === 1;
+  }
 }
+
+const EXTEND_IF_EQUAL_SCRIPT = `
+if redis.call('get', KEYS[1]) == ARGV[1] then
+  return redis.call('expire', KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+`;
 
 const defaultStore: IdempotencyStore = new RedisIdempotencyStore();
 
@@ -218,7 +243,7 @@ export function computeRequestHash(body: unknown): string {
  *   - `in_progress` → return 409 `idempotency_in_progress`.
  */
 export type IdempotencyBeginResult =
-  | { outcome: 'acquired'; redisKey: string; requestHash: string }
+  | { outcome: 'acquired'; redisKey: string; requestHash: string; lockValue: string }
   | { outcome: 'replay'; record: IdempotencyRecord }
   | { outcome: 'key_reuse'; record: IdempotencyRecord }
   | { outcome: 'in_progress'; record: IdempotencyRecord };
@@ -279,14 +304,11 @@ export async function beginIdempotentRequest(args: {
     createdAt: Date.now(),
   };
 
-  const acquired = await store.setNx(
-    redisKey,
-    JSON.stringify(inFlightRecord),
-    IDEMPOTENCY_INFLIGHT_TTL_SECONDS
-  );
+  const lockValue = JSON.stringify(inFlightRecord);
+  const acquired = await store.setNx(redisKey, lockValue, IDEMPOTENCY_INFLIGHT_TTL_SECONDS);
 
   if (acquired) {
-    return { outcome: 'acquired', redisKey, requestHash };
+    return { outcome: 'acquired', redisKey, requestHash, lockValue };
   }
 
   // Key already exists — inspect the stored record.
@@ -295,24 +317,78 @@ export async function beginIdempotentRequest(args: {
   if (!existing) {
     // The lock vanished between SET NX and GET (TTL expiry / eviction / a
     // concurrent release). Treat as a fresh attempt and retry the lock once.
-    const reacquired = await store.setNx(
-      redisKey,
-      JSON.stringify(inFlightRecord),
-      IDEMPOTENCY_INFLIGHT_TTL_SECONDS
-    );
+    const reacquired = await store.setNx(redisKey, lockValue, IDEMPOTENCY_INFLIGHT_TTL_SECONDS);
     if (reacquired) {
-      return { outcome: 'acquired', redisKey, requestHash };
+      return { outcome: 'acquired', redisKey, requestHash, lockValue };
     }
     const afterRace = parseRecord(await store.get(redisKey));
     if (!afterRace) {
       // Still nothing — degrade open rather than block the request.
       log.warn({ redisKey }, 'idempotency record disappeared during race; proceeding without lock');
-      return { outcome: 'acquired', redisKey, requestHash };
+      return { outcome: 'acquired', redisKey, requestHash, lockValue };
     }
     return classifyExisting(afterRace, requestHash);
   }
 
   return classifyExisting(existing, requestHash);
+}
+
+/**
+ * Keep the in-flight lock of a request that is still running alive.
+ *
+ * The lock has a short TTL so a crashed request cannot block its key for a day,
+ * but a legitimate request can run for minutes (collective strategies, long
+ * generations). Without renewal the lock expires mid-request, the client's retry
+ * acquires it, and the same billable work runs and is charged twice. The renewal
+ * touches the key only while it still holds this request's own lock value, so it
+ * can never overwrite a finalized response or a lock another request now owns.
+ *
+ * Returns `stop()`; call it before finalizing or releasing. A store without
+ * `extendIfEqual` renews nothing. Errors are retried on the next tick, and the
+ * loop ends by itself when the lock is gone or after `maxLifetimeMs`.
+ */
+export function startIdempotencyLockRenewal(args: {
+  redisKey: string;
+  lockValue: string;
+  store?: IdempotencyStore;
+  ttlSeconds?: number;
+  maxLifetimeMs?: number;
+}): () => void {
+  const store = args.store ?? defaultStore;
+  if (!store.extendIfEqual) return () => undefined;
+
+  const ttlSeconds = args.ttlSeconds ?? IDEMPOTENCY_INFLIGHT_TTL_SECONDS;
+  const intervalMs = Math.max(250, Math.floor((ttlSeconds * 1000) / 3));
+  const deadline = Date.now() + (args.maxLifetimeMs ?? 30 * 60 * 1000);
+  let stopped = false;
+  let inFlight = false;
+  let timer: NodeJS.Timeout | undefined;
+
+  const stop = (): void => {
+    stopped = true;
+    clearInterval(timer);
+  };
+
+  const tick = async (): Promise<void> => {
+    if (stopped || inFlight) return;
+    if (Date.now() >= deadline) return stop();
+    inFlight = true;
+    try {
+      const extended = await store.extendIfEqual!(args.redisKey, args.lockValue, ttlSeconds);
+      if (!extended) stop();
+    } catch (error) {
+      log.warn(
+        { redisKey: args.redisKey, error: error instanceof Error ? error.message : String(error) },
+        'failed to renew the idempotency lock; will retry'
+      );
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  timer = setInterval(() => void tick(), intervalMs);
+  timer.unref?.();
+  return stop;
 }
 
 function classifyExisting(record: IdempotencyRecord, requestHash: string): IdempotencyBeginResult {

@@ -16,7 +16,7 @@
  *
  * Before this fix, `isReasoningEnabled()` checked ONLY
  * `ailin_constraints.enable_reasoning === true` — it did not consult the
- * canonical `resolveReasoningEffort()` (LOTE AZ, `@/utils/reasoning-effort`)
+ * canonical `resolveReasoningEffort()` (in `@/utils/reasoning-effort`)
  * at all. A caller that set ONLY `reasoning_effort` (the public, documented,
  * schema-validated field every provider adapter reads — see
  * reasoning-effort-propagation.test.ts and reasoning-effort-judge-synthesis-

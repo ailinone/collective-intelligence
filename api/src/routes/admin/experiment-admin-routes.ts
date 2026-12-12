@@ -621,7 +621,7 @@ export async function registerExperimentAdminRoutes(server: FastifyInstance): Pr
         (process.env.EVAL_API_BASE_URL
           ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
           : 'http://localhost:3000/v1/chat/completions');
-      const bearerToken = process.env.BOOTSTRAP_BEARER_TOKEN ?? process.env.EVAL_BEARER_TOKEN ?? '';
+      const bearerToken = process.env.EVAL_BEARER_TOKEN ?? process.env.BOOTSTRAP_BEARER_TOKEN ?? '';
 
       const report = await calibrateJudge({
         runs,

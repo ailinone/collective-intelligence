@@ -1,0 +1,18 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Commit SHA (40 hex characters) for every Hugging Face Hub model the
+# model-stack loads by id. registry/hub_pins.py refuses a Hub id that is not
+# pinned here or passed with an explicit SHA; branch and tag names move.
+# Local checkpoint directories need no entry.
+#
+# Example (take the SHA from the model's commit history, never guess it):
+#   revisions:
+#     some-org/some-model: <40-hex commit sha>
+revisions: {}

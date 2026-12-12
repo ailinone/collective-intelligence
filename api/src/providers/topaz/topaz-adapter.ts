@@ -73,6 +73,8 @@ import type {
 } from '@/types/model-client';
 import { narrowAs } from '@/utils/type-guards';
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 export interface TopazAdapterConfig extends BaseProviderConfig {
   baseUrl?: string;
@@ -157,7 +159,7 @@ export class TopazAdapter extends ProviderAdapter {
         // through `narrowAs`), so it matched no route, no filter and no
         // ontology id — while `image_denoise`, which the catalog DOES declare
         // for these pipelines and which `noise_reduction` actually
-        // implements, was missing. Corrected in LOTE AP so the
+        // implements, was missing. Corrected so the
         // adapter-sourced and catalog-sourced inventories agree.
         capabilities: ['image_upscale', 'image_denoise'],
       })
@@ -226,6 +228,7 @@ export class TopazAdapter extends ProviderAdapter {
     if (!processId) {
       throw new Error('topaz: enhance response has no process_id');
     }
+    markPaidSubmitAccepted();
 
     const terminal = await this.pollStatus(processId);
     const norm = terminal.status.toLowerCase();
@@ -241,16 +244,9 @@ export class TopazAdapter extends ProviderAdapter {
     }
 
     // Fetch the binary result. Topaz signs the URL, so we don't re-attach auth.
-    const binRes = await fetch(downloadUrl, {
-      method: 'GET',
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!binRes.ok) {
-      throw new Error(`topaz: download HTTP ${binRes.status} for ${processId}`);
-    }
-    const arrayBuf = await binRes.arrayBuffer();
+    const { body: downloaded } = await downloadProviderAsset(downloadUrl, 'image');
     return narrowAs<ImageEditResponse>({
-      image: Buffer.from(arrayBuf),
+      image: downloaded,
       format: inferFormatFromUrl(downloadUrl),
       raw: { processId, status: terminal.status, downloadUrl },
     });

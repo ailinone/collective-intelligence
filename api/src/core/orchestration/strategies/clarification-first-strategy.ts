@@ -40,6 +40,7 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import { collectiveTaskText } from '../task-context';
 
 const log = logger.child({ component: 'clarification-first-strategy' });
 const AMBIGUITY_THRESHOLD = Number(process.env.CLARIFICATION_THRESHOLD ?? 0.4);
@@ -316,10 +317,7 @@ export class ClarificationFirstStrategy extends BaseStrategy {
         { role: 'system', content: PROMPTS.clarificationSynthesizer(questionSets.length) },
         {
           role: 'user',
-          content: `ORIGINAL REQUEST:\n${request.messages
-            .filter((m) => m.role === 'user')
-            .map((m) => (typeof m.content === 'string' ? m.content : ''))
-            .join('\n')}\n\nQUESTION SETS:\n${allQuestions}`,
+          content: `ORIGINAL REQUEST:\n${collectiveTaskText(request)}\n\nQUESTION SETS:\n${allQuestions}`,
         },
       ],
       max_tokens: 500,
@@ -424,12 +422,12 @@ export class ClarificationFirstStrategy extends BaseStrategy {
       type: 'phase_start',
       summary: 'Clarification-First: analyzing ambiguity.',
     });
-    yield this.progressChunk('Analyzing request clarity...', 0, 2);
+    yield this.progressChunk('Analyzing request clarity...', 0, 2, { key: 'Analyzing request clarity...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const analysis = await this.analyzeAmbiguity(request, context);
 
-    yield this.progressChunk('Analysis complete.', 1, 2);
+    yield this.progressChunk('Analysis complete.', 1, 2, { key: 'Analysis complete.' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     if (!analysis.needsClarification) {

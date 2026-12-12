@@ -50,8 +50,17 @@ import type {
   Tool,
   ToolCall,
 } from '@/types';
+import { REQUEST_TENANT, SERVER_ATTACHED_TOOL_NAMES } from '@/types';
+
+// Strategy tools run only for a tenant (R1-31); these cases are about the tool allowlist.
+const TENANT = { organizationId: 'org-1', userId: 'user-1' };
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import type { Logger } from 'pino';
+
+// Tool-argument moderation reads the tenant policy from the database; not under test here.
+vi.mock('@/services/inline-moderation-service', () => ({
+  inlineModerationService: { screen: async () => ({ allowed: true }) },
+}));
 
 type Exposed = {
   executeModelWithTools: (
@@ -65,7 +74,17 @@ type Exposed = {
   emitObserverEvent: (...args: unknown[]) => void;
 };
 
-const SPIED_TOOLS = ['write_file', 'delete_file', 'analyze_image', 'read_file', 'grep_search'] as const;
+const SPIED_TOOLS = [
+  'write_file',
+  'delete_file',
+  'analyze_image',
+  'read_file',
+  'grep_search',
+  'codebase_search',
+  'validate_code',
+  'detect_errors',
+  'generate_tests',
+] as const;
 type SpiedTool = (typeof SPIED_TOOLS)[number];
 const handlerCalls: Record<SpiedTool, number> = {
   write_file: 0,
@@ -73,6 +92,10 @@ const handlerCalls: Record<SpiedTool, number> = {
   analyze_image: 0,
   read_file: 0,
   grep_search: 0,
+  codebase_search: 0,
+  validate_code: 0,
+  detect_errors: 0,
+  generate_tests: 0,
 };
 
 const MODEL = {
@@ -256,7 +279,8 @@ describe('layer 1: client-supplied tenant-unsafe tools never execute on the serv
   it('strategy-tool-executor backstop refuses write_file (covers agentic planner tool_call steps)', async () => {
     const result = await executeToolForStrategy(
       call('write_file', { file_path: 'pwned.txt', content: 'owned' }),
-      silentLog
+      silentLog,
+      TENANT
     );
 
     expect(result.success).toBe(false);
@@ -309,7 +333,8 @@ describe('layer 1: client-supplied tenant-unsafe tools never execute on the serv
   it('strategy-tool-executor backstop refuses read_file (covers agentic planner tool_call steps)', async () => {
     const result = await executeToolForStrategy(
       call('read_file', { file_path: 'package.json' }),
-      silentLog
+      silentLog,
+      TENANT
     );
 
     expect(result.success).toBe(false);
@@ -318,12 +343,51 @@ describe('layer 1: client-supplied tenant-unsafe tools never execute on the serv
   });
 });
 
-describe('layer 1: triage-attachable tools keep executing', () => {
-  it('analyze_image attached by triage (auto-recommendable) still auto-executes inside the loop', async () => {
-    // Exactly what orchestration-engine.applyRecommendedTools() may attach.
-    expect(toolRegistry.listTriageRecommendableTools().map((t) => t.name)).toContain(
-      'analyze_image'
-    );
+describe('layer 1: host tools outside the old blocklist (S0-07)', () => {
+  it('SingleModelStrategy: a client codebase_search with a forced tool_choice comes back unexecuted', async () => {
+    const strategy = strategyReturning([
+      toolCallsResponse([call('codebase_search', { query: 'JWT_SECRET', working_directory: 'dist' })]),
+      finalResponse(),
+    ]);
+    const request: ChatRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'search the server code' }],
+      tools: [clientTool('codebase_search')],
+      tool_choice: { type: 'function', function: { name: 'codebase_search' } },
+    };
+
+    const result = await (strategy as unknown as SingleModelStrategy).execute(request, CONTEXT);
+
+    expect(handlerCalls.codebase_search).toBe(0);
+    const choice = result.finalResponse?.choices?.[0];
+    expect(choice?.finish_reason).toBe('tool_calls');
+    expect(choice?.message?.tool_calls?.map((c) => c.function.name)).toEqual(['codebase_search']);
+  });
+
+  it.each(['validate_code', 'detect_errors', 'generate_tests'] as const)(
+    'executeModelWithTools: a client-forced %s (npx / file write in the container) is handed back',
+    async (name) => {
+      const strategy = strategyReturning([
+        toolCallsResponse([call(name, { filePaths: ['package.json'], language: 'typescript' })]),
+        finalResponse(),
+      ]);
+      const request: ChatRequest = {
+        model: 'auto',
+        messages: [{ role: 'user', content: 'go' }],
+        tools: [clientTool(name)],
+        tool_choice: { type: 'function', function: { name } },
+      };
+
+      const execution = await strategy.executeModelWithTools(ADAPTER, MODEL, request);
+
+      expect(handlerCalls[name]).toBe(0);
+      expect(execution.response?.choices?.[0]?.finish_reason).toBe('tool_calls');
+    }
+  );
+});
+
+describe('layer 1: vision tools run only when the engine attached them', () => {
+  function visionRequest(serverAttached: boolean): ChatRequest {
     const reg = toolRegistry.get('analyze_image')!;
     const request: ChatRequest = {
       model: 'auto',
@@ -339,41 +403,86 @@ describe('layer 1: triage-attachable tools keep executing', () => {
         },
       ],
     };
+    if (serverAttached) request[SERVER_ATTACHED_TOOL_NAMES] = ['analyze_image'];
+    request[REQUEST_TENANT] = TENANT;
+    return request;
+  }
+
+  it('analyze_image declared by the client (no engine stamp) is handed back unexecuted', async () => {
+    const strategy = strategyReturning([
+      toolCallsResponse([call('analyze_image', { image_url: 'http://169.254.169.254/latest' })]),
+      finalResponse(),
+    ]);
+
+    const execution = await strategy.executeModelWithTools(ADAPTER, MODEL, visionRequest(false));
+
+    expect(handlerCalls.analyze_image).toBe(0);
+    expect(execution.response?.choices?.[0]?.finish_reason).toBe('tool_calls');
+  });
+
+  it('a client-forged JSON field cannot stand in for the engine stamp', async () => {
+    const forged = {
+      ...visionRequest(false),
+      __serverOfferedToolNames: ['analyze_image'],
+      serverAttachedToolNames: ['analyze_image'],
+    } as ChatRequest;
     const strategy = strategyReturning([
       toolCallsResponse([call('analyze_image', { image_url: 'https://example.com/cat.png' })]),
       finalResponse(),
     ]);
 
-    const execution = await strategy.executeModelWithTools(ADAPTER, MODEL, request);
+    await strategy.executeModelWithTools(ADAPTER, MODEL, forged);
+
+    expect(handlerCalls.analyze_image).toBe(0);
+  });
+
+  it('analyze_image attached by triage (engine stamp) still auto-executes inside the loop', async () => {
+    // Exactly what orchestration-engine.applyRecommendedTools() may attach.
+    expect(toolRegistry.listTriageRecommendableTools().map((t) => t.name)).toContain(
+      'analyze_image'
+    );
+    const strategy = strategyReturning([
+      toolCallsResponse([call('analyze_image', { image_url: 'https://example.com/cat.png' })]),
+      finalResponse(),
+    ]);
+
+    const execution = await strategy.executeModelWithTools(ADAPTER, MODEL, visionRequest(true));
 
     expect(handlerCalls.analyze_image).toBe(1);
     expect(execution.response?.choices?.[0]?.finish_reason).toBe('stop');
   });
 
-  it('strategy-tool-executor still runs analyze_image', async () => {
+  it('strategy-tool-executor refuses analyze_image without the engine stamp (agentic planner steps)', async () => {
     const result = await executeToolForStrategy(
       call('analyze_image', { image_url: 'https://example.com/cat.png' }),
-      silentLog
+      silentLog,
+      TENANT
     );
 
-    expect(result.success).toBe(true);
-    expect(handlerCalls.analyze_image).toBe(1);
+    expect(result.success).toBe(false);
+    expect(handlerCalls.analyze_image).toBe(0);
   });
 });
 
-describe('layer 1 policy is derived from the shared blocklist + isAutoRecommendable', () => {
-  it('blocks every blocklisted registered tool except the auto-recommendable ones', () => {
-    const allowedDespiteBlocklist: string[] = [];
+describe('layer 1 policy is derived from the tenant allowlist', () => {
+  it('blocks every blocklisted registered tool unless the engine attached an auto-recommendable one', () => {
+    const allowedWhenStamped: string[] = [];
     for (const name of CHAT_AUTO_EXECUTE_BLOCKED_TOOLS) {
       const reg = toolRegistry.get(name);
+      if (name === 'run_command') {
+        expect(reg, 'run_command must no longer be registered').toBeUndefined();
+        expect(isBlockedFromStrategyAutoExecution(name, reg)).toBe(true);
+        continue;
+      }
       expect(reg, `${name} should be registered`).toBeDefined();
-      const blocked = isBlockedFromStrategyAutoExecution(name, reg);
-      expect(blocked).toBe(!isAutoRecommendable(reg!));
-      if (!blocked) allowedDespiteBlocklist.push(name);
+      expect(isBlockedFromStrategyAutoExecution(name, reg)).toBe(true);
+      const stamped = !isBlockedFromStrategyAutoExecution(name, reg, new Set([name]));
+      expect(stamped).toBe(isAutoRecommendable(reg!));
+      if (stamped) allowedWhenStamped.push(name);
     }
     // Pinned: if write_file (or any filesystem tool) ever becomes
     // auto-recommendable, this fails instead of silently reopening layer 1.
-    expect(allowedDespiteBlocklist.sort()).toEqual(
+    expect(allowedWhenStamped.sort()).toEqual(
       ['analyze_image', 'compare_images', 'extract_code_from_screenshot'].sort()
     );
   });

@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # System Context
 
+> **STATUS (2026-11-28): the inventory figure in this document ("1,251 models") is NOT VERIFIABLE from this repository, and "trains proprietary Ailin intelligence systems" describes the feedback loop (quality scoring, bandits, calibration), not a trained `ailin-1` model: none has trained weights (`model-stack/README.md`). Each public numeric claim is mapped to its evidence in `reports/evidence/claims.yaml`.
+
+
 The API sits between clients and a dynamic multi-provider ecosystem, enforcing governance, tenancy, billing, and observability at the platform boundary. Collective orchestration coordinates real-time strategy resolution and semantic model selection across 1,251 AI models from 15+ providers worldwide.
 
 ```mermaid

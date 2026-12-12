@@ -192,19 +192,19 @@ function addKeywordCapabilities(set: Set<ModelCapability>, rawText: string): voi
   if (/\b(image|vision|multimodal)\b/.test(text)) {
     addCapabilities(set, ['vision', 'multimodal']);
   }
-  if (/\b(video|veo|sora)\b/.test(text)) {
+  if (/\b(video|veo|sora|t2v|i2v|v2v)\b/.test(text)) {
     set.add('video_understanding');
     if (
-      /\b(veo|sora|text[\s_-]?(to|2)[\s_-]?video|image[\s_-]?(to|2)[\s_-]?video|video[\s_-]?(generation|generator|generate|creating|creation|synthesis|render))\b/.test(
+      /\b(veo|sora|t2v|i2v|text[\s_-]?(to|2)[\s_-]?video|image[\s_-]?(to|2)[\s_-]?video|video[\s_-]?(generation|generator|generate|creating|creation|synthesis|render))\b/.test(
         text
       )
     ) {
       set.add('video_generation');
     }
-    if (/\bimage[\s_-]?(to|2)[\s_-]?video\b/.test(text)) {
+    if (/\b(i2v|image[\s_-]?(to|2)[\s_-]?video)\b/.test(text)) {
       set.add('image_to_video');
     }
-    if (/\bvideo[\s_-]?(to|2)[\s_-]?video\b/.test(text)) {
+    if (/\b(v2v|video[\s_-]?(to|2)[\s_-]?video)\b/.test(text)) {
       set.add('video_to_video');
       set.add('video_editing');
     }

@@ -54,6 +54,7 @@ from trl import SFTConfig, SFTTrainer
 # 2026-10-18 datasets ships no py.typed and the repo's datasets/ data directory
 # shadows the installed package for mypy, so the imports below resolve to Any.
 from datasets import Dataset, DatasetDict, load_dataset, load_from_disk  # type: ignore[attr-defined]
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -365,7 +366,7 @@ def main(
 
     # Load config to get original max position
     logger.info("Loading model config from %s", base_model)
-    config = AutoConfig.from_pretrained(base_model, trust_remote_code=True)
+    config = AutoConfig.from_pretrained(base_model, **hub_load_kwargs(base_model))
     original_max_pos = config.max_position_embeddings
     logger.info("Original max_position_embeddings: %d", original_max_pos)
 
@@ -389,12 +390,12 @@ def main(
         config=config,
         torch_dtype=torch.bfloat16,
         attn_implementation="sdpa",
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model),
     )
 
     tokenizer = AutoTokenizer.from_pretrained(
         base_model,
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model),
         padding_side="right",
     )
     if tokenizer.pad_token is None:
@@ -444,7 +445,9 @@ def main(
             bf16=True,
             tf32=True,
             gradient_checkpointing=True,
-            max_seq_length=target_length,
+            # TRL >= 0.20 names it max_length (max_seq_length was removed); raw text, so the loss
+            # is on every token, as continued pre-training needs.
+            max_length=target_length,
             dataset_text_field="text",
             packing=False,
             save_strategy="steps",

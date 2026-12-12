@@ -11,7 +11,7 @@
  * Wiring contract test for the Caminho-C closure:
  * `DynamicModelSelector` ↔ `CapabilitySearchService` (singleton).
  *
- * Why a string-grep test (mirrors `sublote-e1-runtime-wiring.test.ts` and
+ * Why a string-grep test (mirrors `e1-runtime-wiring.test.ts` and
  * `capabilities-search-routes-wiring.test.ts`):
  *   - The four invariants below are "this code must reference that code"
  *     contracts. The classic failure mode is silent: someone refactors the

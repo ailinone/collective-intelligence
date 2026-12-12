@@ -92,7 +92,8 @@ describe('GoogleFineTuningClient.createTuningJob', () => {
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toContain('/v1beta/tunedModels');
-    expect(url).toContain('key=AIza_test_key');
+    expect(url).not.toContain('key=');
+    expect((init.headers as Record<string, string>)['x-goog-api-key']).toBe('AIza_test_key');
     expect(init.method).toBe('POST');
 
     const body = JSON.parse(init.body as string) as Record<string, unknown>;

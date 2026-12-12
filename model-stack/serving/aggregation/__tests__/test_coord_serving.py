@@ -47,8 +47,10 @@ def _reset_state(serving_mode_value: str, *, auth_token: str = "") -> FastAPI:
 
 @pytest.fixture
 def mock_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
-    """Spin up the FastAPI app in MOCK_DETERMINISTIC mode (auth disabled)."""
+    """Spin up the FastAPI app in MOCK_DETERMINISTIC mode (auth explicitly disabled)."""
     monkeypatch.setenv("COORD_SERVING_MODE", "MOCK_DETERMINISTIC")
+    monkeypatch.delenv("COORD_SERVING_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("COORD_SERVING_ALLOW_UNAUTHENTICATED", "true")
     monkeypatch.setenv("COORD_TEACHER_TRACES_DIR", str(tmp_path))
     return _reset_state("MOCK_DETERMINISTIC")
 
@@ -70,8 +72,10 @@ def auth_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
 
 @pytest.fixture
 def cascade_app(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FastAPI:
-    """Spin up the FastAPI app in MOCK_CASCADE mode."""
+    """Spin up the FastAPI app in MOCK_CASCADE mode (auth explicitly disabled)."""
     monkeypatch.setenv("COORD_SERVING_MODE", "MOCK_CASCADE")
+    monkeypatch.delenv("COORD_SERVING_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("COORD_SERVING_ALLOW_UNAUTHENTICATED", "true")
     monkeypatch.setenv("COORD_TEACHER_TRACES_DIR", str(tmp_path))
     return _reset_state("MOCK_CASCADE")
 
@@ -412,10 +416,46 @@ class TestBearerAuth:
             assert r.status_code == 200
 
     def test_decide_open_when_auth_disabled(self, mock_app: FastAPI) -> None:
-        # mock_app fixture sets auth_token="" — auth disabled.
+        # mock_app opts out explicitly (COORD_SERVING_ALLOW_UNAUTHENTICATED=true).
         with TestClient(mock_app) as client:
             r = client.post("/v1/ensemble/decide", json=self.DECIDE_PAYLOAD)
             assert r.status_code == 200
+
+
+class TestRefusesToBootWithoutToken:
+    def test_boot_without_token_and_without_opt_in_fails(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("COORD_SERVING_MODE", "MOCK_DETERMINISTIC")
+        monkeypatch.setenv("COORD_TEACHER_TRACES_DIR", str(tmp_path))
+        monkeypatch.delenv("COORD_SERVING_AUTH_TOKEN", raising=False)
+        monkeypatch.delenv("COORD_SERVING_ALLOW_UNAUTHENTICATED", raising=False)
+        app = _reset_state("MOCK_DETERMINISTIC")
+        with pytest.raises(RuntimeError, match="refusing to start"), TestClient(app):
+            pass
+
+    @pytest.mark.parametrize("value", ["", "false", "1", "yes"])
+    def test_only_literal_true_opts_out(self, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+        from serving.aggregation.coord_serving import resolve_auth_token
+
+        monkeypatch.delenv("COORD_SERVING_AUTH_TOKEN", raising=False)
+        monkeypatch.setenv("COORD_SERVING_ALLOW_UNAUTHENTICATED", value)
+        with pytest.raises(RuntimeError):
+            resolve_auth_token()
+
+    def test_whitespace_token_is_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from serving.aggregation.coord_serving import resolve_auth_token
+
+        monkeypatch.setenv("COORD_SERVING_AUTH_TOKEN", "   ")
+        monkeypatch.delenv("COORD_SERVING_ALLOW_UNAUTHENTICATED", raising=False)
+        with pytest.raises(RuntimeError):
+            resolve_auth_token()
+
+    def test_token_is_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from serving.aggregation.coord_serving import resolve_auth_token
+
+        monkeypatch.setenv("COORD_SERVING_AUTH_TOKEN", " shared-value ")
+        assert resolve_auth_token() == "shared-value"
 
 
 # ---------------------------------------------------------------------------
@@ -424,14 +464,22 @@ class TestBearerAuth:
 
 
 class TestCorsOrigins:
-    def test_default_origins_is_wildcard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Closed by default: ci-api calls coord-serving server-to-server, so no
+    # browser origin needs access unless the operator lists one.
+    def test_default_origins_is_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("COORD_SERVING_ALLOWED_ORIGINS", raising=False)
         from serving.aggregation.coord_serving import _load_allowed_origins
 
-        assert _load_allowed_origins() == ["*"]
+        assert _load_allowed_origins() == []
 
-    def test_empty_string_treated_as_wildcard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_empty_string_is_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("COORD_SERVING_ALLOWED_ORIGINS", "")
+        from serving.aggregation.coord_serving import _load_allowed_origins
+
+        assert _load_allowed_origins() == []
+
+    def test_explicit_wildcard_is_honoured(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("COORD_SERVING_ALLOWED_ORIGINS", "*")
         from serving.aggregation.coord_serving import _load_allowed_origins
 
         assert _load_allowed_origins() == ["*"]
@@ -482,6 +530,8 @@ class TestRetentionOnBoot:
         monkeypatch.setenv("COORD_SERVING_MODE", "MOCK_DETERMINISTIC")
         monkeypatch.setenv("COORD_TEACHER_TRACES_DIR", str(tmp_path))
         monkeypatch.setenv("COORD_TEACHER_TRACES_RETENTION_DAYS", "30")
+        monkeypatch.delenv("COORD_SERVING_AUTH_TOKEN", raising=False)
+        monkeypatch.setenv("COORD_SERVING_ALLOW_UNAUTHENTICATED", "true")
 
         # Re-import teacher_traces with the patched env so its
         # DEFAULT_STAGING_DIR module-global picks up tmp_path.

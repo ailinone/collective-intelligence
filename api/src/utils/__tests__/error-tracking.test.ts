@@ -31,14 +31,39 @@ describe('scrubString', () => {
     expect(scrubString('Failed to connect to database')).toBe('Failed to connect to database');
   });
 
+  // The shared detector (R1-39) names what it removed; the old `sk-***` / `Bearer ***`
+  // placeholders remain only under CONTENT_REDACTION_MODE=legacy (tested below).
   it('redacts sk-... style API keys', () => {
     const input = 'Provider rejected key sk-abc123DEF456_ghi as invalid';
-    expect(scrubString(input)).toBe('Provider rejected key sk-*** as invalid');
+    expect(scrubString(input)).toBe('Provider rejected key [REDACTED:openai_key] as invalid');
   });
 
   it('redacts Bearer ... tokens', () => {
     const input = 'Upstream returned 401 for Bearer abcDEF123.456-_xyz';
-    expect(scrubString(input)).toBe('Upstream returned 401 for Bearer ***');
+    expect(scrubString(input)).toBe('Upstream returned 401 for [REDACTED:bearer_token]');
+  });
+
+  it('redacts the platform keys and short content the old scrub let through', () => {
+    const platformKey = ['ai1sk', 'Q'.repeat(24)].join('_');
+    const accessKey = ['ak', 'Z'.repeat(20)].join('_');
+    const email = ['someone', 'example.org'].join('@');
+    const out = scrubString(`key ${platformKey} / ${accessKey} for ${email}`);
+    expect(out).not.toContain(platformKey);
+    expect(out).not.toContain(accessKey);
+    expect(out).not.toContain(email);
+  });
+
+  it('CONTENT_REDACTION_MODE=legacy restores the previous scrub', () => {
+    const previous = process.env.CONTENT_REDACTION_MODE;
+    process.env.CONTENT_REDACTION_MODE = 'legacy';
+    try {
+      expect(scrubString('Provider rejected key sk-abc123DEF456_ghi as invalid')).toBe(
+        'Provider rejected key sk-*** as invalid'
+      );
+    } finally {
+      if (previous === undefined) delete process.env.CONTENT_REDACTION_MODE;
+      else process.env.CONTENT_REDACTION_MODE = previous;
+    }
   });
 
   it('truncates strings longer than the cap and appends a truncation notice', () => {
@@ -85,7 +110,7 @@ describe('scrubValueDeep', () => {
     const result = scrubValueDeep(input) as typeof input;
 
     expect(result.requestId).toBe('req-123');
-    expect(result.nested.note).toBe('contains sk-*** inline');
+    expect(result.nested.note).toBe('contains [REDACTED:openai_key] inline');
   });
 
   it('scrubs string entries inside arrays', () => {
@@ -93,7 +118,7 @@ describe('scrubValueDeep', () => {
     const result = scrubValueDeep(input) as string[];
 
     expect(result[0]).toBe('fine');
-    expect(result[1]).toBe('token Bearer ***');
+    expect(result[1]).toBe('token [REDACTED:bearer_token]');
   });
 
   it('does not infinitely recurse or blow the stack on deeply nested objects', () => {

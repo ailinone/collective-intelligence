@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Live capability validation (LOTE AN — Track 2).
+ * Live capability validation.
  *
  * Exercises the real HTTP surface of a RUNNING ci_api instance with REAL
  * provider credentials: chat, streaming, tool calling, JSON mode, vision,
@@ -90,7 +90,7 @@ const QUADRANTS_PNG_B64 =
   'MAwDsPBHNiSj0WLokc+SCTiTVOWVCQgICAgICAgICAgICAgICAgICAgICAictQvz' +
   'UyUgICAgICAgICAgICAgICAgICAgICAgcLZlSq0PazBOFQAAAABJRU5ErkJggg==';
 
-describe('live capability validation (LOTE AN)', () => {
+describe('live capability validation', () => {
   it('reports why it is skipped when not configured', () => {
     if (!LIVE) {
       // Visible breadcrumb rather than a silently-green suite.
@@ -349,7 +349,7 @@ d('live capability validation — embeddings', () => {
 });
 
 /**
- * Multipart upload — the regression guard for the LOTE AN finding.
+ * Multipart upload — the regression guard from that validation pass.
  *
  * Every one of these routes answered `400 validation_error` before the fix,
  * because Fastify's body validator ran ahead of the multipart parser. The

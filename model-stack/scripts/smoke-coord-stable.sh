@@ -78,7 +78,9 @@ fail() {
 # ---------------------------------------------------------------------------
 
 log "stage 1: starting coord_serving on :$PORT in MOCK_CASCADE mode"
-COORD_SERVING_MODE=MOCK_CASCADE python -m uvicorn \
+# coord_serving refuses to boot without a token; use a throwaway one per run.
+SMOKE_AUTH="smoke-$$-$RANDOM"
+COORD_SERVING_MODE=MOCK_CASCADE COORD_SERVING_AUTH_TOKEN="$SMOKE_AUTH" python -m uvicorn \
     serving.aggregation.coord_serving:app \
     --host 127.0.0.1 --port "$PORT" --log-level warning \
     > "$WORK_DIR/coord-serving.log" 2>&1 &
@@ -104,6 +106,7 @@ done
 log "stage 2: POST /v1/ensemble/decide for debate/moderator-selection"
 DECIDE_RESPONSE="$(
     curl -fsS -X POST "http://127.0.0.1:$PORT/v1/ensemble/decide" \
+        -H "authorization: Bearer $SMOKE_AUTH" \
         -H 'content-type: application/json' \
         -d '{"strategy":"debate","decisionType":"moderator-selection","context":{}}'
 )"

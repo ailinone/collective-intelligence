@@ -118,6 +118,7 @@ export async function initializeOpenTelemetry(): Promise<void> {
             'Signature',
             'AWSAccessKeyId',
             'X-Goog-Signature',
+            'key',
             'api_key',
             'apikey',
             'access_token',

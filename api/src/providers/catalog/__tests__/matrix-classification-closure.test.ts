@@ -185,38 +185,38 @@ describe('matrix classification closure (FINAL v1.0, 2026-04-23)', () => {
     // integrado 75 → 78; total 103 → 106 (= |catalog| + |switch| = 84 + 22).
     // 2026-06-20 operator promotion pass: 3 providers moved catalog-only →
     // integrado (execution wired); integrado 78→81, catalog-only 4→1 (net=0).
-    // LOTE O (2026-07-10): +apertis, +inception (enabledByDefault:true,
+    // 2026-07-10: +apertis, +inception (enabledByDefault:true,
     // integrationMode discovery+execution) — integrado 81→83.
-    // LOTE P (2026-07-11): +empiriolabs (same shape) — integrado 83→84.
-    // LOTE Q (2026-07-12): +concentrate (same shape) — integrado 84→85.
-    // LOTE R (2026-07-13): +fastrouter (same shape) — integrado 85→86.
-    // LOTE S (2026-07-13): +perplexity-agent (same shape) — integrado 86→87.
-    // LOTE T (2026-07-13): +ailin (same shape) — integrado 87→88.
-    // LOTE U (2026-07-29): +sakana-ai (same shape) — integrado 88→89.
-    // LOTE V (2026-08-01): +maritaca-ai (same shape) — integrado 89→90.
-    // LOTE AA (2026-08-02): +byteplus (BytePlus ModelArk — enabledByDefault
+    // 2026-07-11: +empiriolabs (same shape) — integrado 83→84.
+    // 2026-07-12: +concentrate (same shape) — integrado 84→85.
+    // 2026-07-13: +fastrouter (same shape) — integrado 85→86.
+    // 2026-07-13: +perplexity-agent (same shape) — integrado 86→87.
+    // 2026-07-13: +ailin (same shape) — integrado 87→88.
+    // 2026-07-29: +sakana-ai (same shape) — integrado 88→89.
+    // 2026-08-01: +maritaca-ai (same shape) — integrado 89→90.
+    // 2026-08-02: +byteplus (BytePlus ModelArk — enabledByDefault
     // true, integrationMode discovery+execution, dedicated
     // BytePlusModelArkAdapter) — integrado 90→91. NB this bucket is derived
     // from catalog STRUCTURE only; byteplus's operational state (auth proven,
     // every model entitlement-gated behind 404 ModelNotOpen) is recorded
     // separately in CONSOLIDATION_MATRIX['upstream-suspended'].
-    // LOTE AB (2026-08-10): +digitalocean (DigitalOcean Serverless
+    // 2026-08-10: +digitalocean (DigitalOcean Serverless
     // Inference — enabledByDefault true, integrationMode
     // discovery+execution, no dedicated adapter/oai-compat-pure) —
     // integrado 91→92. Structural bucket only, same as byteplus's note
     // above; digitalocean's operational state (full live-validation, chat
     // + streaming + tools + jsonMode + embeddings all real 200s) is
     // recorded separately in CONSOLIDATION_MATRIX['live-validation'].
-    // LOTE AC (2026-08-21): +wafer (Wafer Serverless — enabledByDefault
+    // 2026-08-21: +wafer (Wafer Serverless — enabledByDefault
     // true, integrationMode discovery+execution, no dedicated adapter/
     // oai-compat-pure) — integrado 92→93. Operational state (gcloud ADC
     // expired before the key could be fetched — no probe at all) recorded
     // separately in CONSOLIDATION_MATRIX['no-live-validation'].
-    // LOTE AD-AG (2026-08-21): +vivgrid (execution-only + pinnedFallback,
+    // 2026-08-21: +vivgrid (execution-only + pinnedFallback,
     // enabledByDefault true), +unorouter, +umans, +trustedrouter (all
     // discovery+execution, no dedicated adapter) — integrado 93→97.
     //
-    // LOTE AH (2026-09-03): +25 docs-onboarded rows (baseten, kilo-gateway,
+    // 2026-09-03: +25 docs-onboarded rows (baseten, kilo-gateway,
     // llama, longcat, iflow, modelscope, near-ai, ollama-cloud, regolo,
     // sarvam, stackit, tinfoil, vultr, ovhcloud, crusoe, hetzner,
     // io-intelligence, lilac, kimi-coding, alibaba-cn, moonshot-cn,
@@ -226,7 +226,7 @@ describe('matrix classification closure (FINAL v1.0, 2026-04-23)', () => {
     // this session — session tooling blocked + no credentials provisioned)
     // recorded separately in CONSOLIDATION_MATRIX['no-live-validation'].
     //
-    // ── STRUCTURAL SNAPSHOT (LOTE AI, 2026-09-03) ───────────────────────
+    // ── STRUCTURAL SNAPSHOT (2026-09-03) ────────────────────────────────
     // The per-bucket literal pins above were the last manual magic numbers
     // in this suite: every onboarding lot required re-pinning 2+ integers,
     // which is exactly the churn the convergence mission §37 forbids. The

@@ -27,6 +27,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { fetchWith429Retry } from './lib/chat-client.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '../..');
@@ -51,9 +52,12 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-const API_BASE = process.env.EVAL_API_BASE_URL
-  ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
-  : 'https://api.ailin.one/v1/chat/completions';
+// No default API: these benchmarks send real, billed requests, so the target must be named (R1-22).
+if (!process.env.EVAL_API_BASE_URL) {
+  console.error('usage error: set EVAL_API_BASE_URL to the API to measure (there is no default).');
+  process.exit(2);
+}
+const API_BASE = `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`;
 const DELAY_MS = isCiMode ? 500 : 2000;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -64,12 +68,12 @@ const REQUEST_TIMEOUT_MS = isCiMode ? 45_000 : 120_000;
 async function callAPI(strategy, messages, extra = {}) {
   const body = { model: 'auto', strategy, messages, ...extra };
   const start = Date.now();
-  const resp = await fetch(API_BASE, {
+  const resp = await fetchWith429Retry(API_BASE, () => ({
     method: 'POST',
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  }), { onRetry: (n, ms) => console.log(`  [rate-limit] 429, retry ${n} in ${ms}ms`) });
   const latencyMs = Date.now() - start;
   const text = await resp.text();
   let json;
@@ -124,7 +128,13 @@ async function gradeWithLLMJudge(content, rubric, threshold = 0.70) {
         role: 'user',
         content: `RUBRIC:\n${rubric}\n\nRESPONSE TO EVALUATE:\n${content}`,
       },
-    ]);
+      // 'auto' now routes to the Ailin1 collective strategy, which narrates
+      // instead of emitting the JSON verdict - the judge must use a raw
+      // single model. Passed as extra so the spread overrides only this
+      // judge call; the measured arms keep routing through auto.
+    ], {
+      model: process.env.EVAL_JUDGE_MODEL || 'gpt-5.4-nano',
+    });
     const raw = extractContent(json);
     const match = raw?.match(/\{[\s\S]*\}/);
     if (!match) {

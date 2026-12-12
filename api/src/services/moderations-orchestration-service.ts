@@ -39,6 +39,12 @@ const log = logger.child({ service: 'moderations-orchestration' });
 
 export interface ModerationOptions {
   inputs: string[];
+  /**
+   * Image references (URL or data URL) per input, parallel to `inputs`. Only
+   * adapters that declare `supportsImageModeration` are candidates for a batch
+   * that carries images; text-only classifiers never see them.
+   */
+  imageInputs?: Array<string[] | undefined>;
   model?: string; // undefined = auto-select
   userContext: OrchestrationContext;
   requestId: string;
@@ -128,8 +134,13 @@ export class ModerationsOrchestrationService {
     });
     const preRanked = this.rankModerationCandidates(moderationModels);
 
+    const needsImageModeration = (options.imageInputs ?? []).some(
+      (images) => (images?.length ?? 0) > 0
+    );
     const supportsModeration = (adapter: ProviderAdapter): boolean =>
-      typeof narrowAs<{ moderate?: unknown }>(adapter).moderate === 'function';
+      typeof narrowAs<{ moderate?: unknown }>(adapter).moderate === 'function' &&
+      (!needsImageModeration ||
+        narrowAs<{ supportsImageModeration?: boolean }>(adapter).supportsImageModeration === true);
 
     // DUP #2 phase 2: executeWithFallback + cost + completion log + error
     // classification (NoFallback→ValidationError, FallbackExhausted→503) are
@@ -143,28 +154,39 @@ export class ModerationsOrchestrationService {
       registry: this.getRegistry(),
       catalog: preRanked,
       supportsCapability: supportsModeration,
+      modality: 'moderation',
+      // One provider request per input (see the execute hook below).
+      units: () => [{ unit: 'request', quantity: inputs.length }],
       execute: async (selectedModel, adapter) => {
         // Atomic batch: any per-input failure throws and the primitive
         // restarts the whole batch against the next candidate. We keep
         // this all-or-nothing semantic so callers never see a half-
         // classified result set.
-        const moderate = narrowAs<{
+        // `moderate` MUST be invoked as a method on the adapter — every real
+        // implementation reads `this` (openai: this.providerLog; hub: this.
+        // metadata). Destructuring it off the adapter invoked it unbound and
+        // every candidate crashed before reaching the network (2026-11-02).
+        const moderationAdapter = narrowAs<{
           moderate: (
             m: Model,
-            p: { text: string }
+            p: { text: string; images?: string[] }
           ) => Promise<{
             flagged: boolean;
             categories: ModerationResult['results'][number]['categories'];
             category_scores: ModerationResult['results'][number]['category_scores'];
           }>;
-        }>(adapter).moderate;
+        }>(adapter);
         // Promise.all preserves the "any failure throws" semantic above (it
         // rejects on the first rejection) AND preserves input order in the
         // output array — same contract as the sequential loop, but inputs run
         // concurrently against the provider instead of one request at a time.
         const out = await Promise.all(
-          inputs.map(async (input) => {
-            const r = await moderate(selectedModel, { text: input });
+          inputs.map(async (input, index) => {
+            const images = options.imageInputs?.[index];
+            const r = await moderationAdapter.moderate(selectedModel, {
+              text: input,
+              ...(images && images.length > 0 ? { images } : {}),
+            });
             return {
               flagged: r.flagged,
               categories: r.categories,

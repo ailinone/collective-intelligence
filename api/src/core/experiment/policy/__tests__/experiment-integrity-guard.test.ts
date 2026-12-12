@@ -625,3 +625,102 @@ describe('formatIntegrityResult', () => {
     expect(formatted).toContain('family_identity_violation');
   });
 });
+
+describe('runtime provider identity (silent-degradation check)', () => {
+  // The catalog classification below is static truth about the DB row; the
+  // ATTEMPT's providerId records who ACTUALLY served the call. A provider
+  // auth failure that silently re-routes the request to another provider
+  // leaves the catalog row untouched — only the runtime provider betrays
+  // the substitution. This is the vivgrid recalibration failure mode.
+  const guard = new DefaultExperimentIntegrityGuard();
+
+  function strictArm(): ResolvedExperimentArm {
+    return makeArm({
+      policy: POLICY_STRICT_BASELINE,
+      armId: 'baseline::gpt-5.4',
+      declaredProviderId: 'abacus',
+      declaredModelId: 'qwen3.6-plus',
+      declaredModelFamily: 'qwen',
+    });
+  }
+
+  it('flags a REAL runtime provider that differs from the declared pin, even when the catalog classification matches the pin', () => {
+    const arm = strictArm();
+    // Catalog still says the model belongs to the declared provider — the
+    // static identity checks pass. Only the runtime attempt provider
+    // ('vivgrid') betrays the silent substitution.
+    const attempts = [
+      makeAttempt(0, 'vivgrid', 'qwen3.6-plus', 'qwen', { roleInStrategy: 'primary' }),
+    ];
+    const classifications = new Map([
+      ['qwen3.6-plus', makeClass('qwen3.6-plus', 'abacus', 'qwen')],
+    ]);
+    const record: ExecutionRecord = {
+      executionId: 'exec-rt-1',
+      arm,
+      attempts,
+      totalCostUsd: 0.01,
+      totalDurationMs: 5_000,
+    };
+
+    const result = guard.assertWithClassifications(record, classifications);
+    expect(result.valid).toBe(false);
+    const runtimeViolations = result.violations.filter(
+      (v) => v.kind === 'provider_identity_violation' && v.providerId === 'vivgrid'
+    );
+    expect(runtimeViolations).toHaveLength(1);
+    expect(runtimeViolations[0]!.message).toContain('Runtime provider');
+  });
+
+  it("never fires on providerId 'unknown' (synthetic records / legacy subcalls)", () => {
+    const arm = strictArm();
+    const attempts = [
+      makeAttempt(0, 'unknown', 'qwen3.6-plus', 'unknown', { roleInStrategy: 'primary' }),
+    ];
+    const classifications = new Map([
+      ['qwen3.6-plus', makeClass('qwen3.6-plus', 'abacus', 'qwen')],
+    ]);
+    const record: ExecutionRecord = {
+      executionId: 'exec-rt-2',
+      arm,
+      attempts,
+      totalCostUsd: 0.01,
+      totalDurationMs: 5_000,
+    };
+
+    const result = guard.assertWithClassifications(record, classifications);
+    expect(result.violations.filter((v) => v.kind === 'provider_identity_violation')).toHaveLength(
+      0
+    );
+    expect(result.valid).toBe(true);
+  });
+
+  it('is skipped when the arm declares no provider identity', () => {
+    const arm = makeArm({
+      policy: POLICY_DYNAMIC_ROUTER,
+      armId: 'dynamic::auto',
+      declaredProviderId: null,
+      declaredModelId: null,
+      declaredModelFamily: null,
+      declaredCapabilityClass: null,
+    });
+    const attempts = [
+      makeAttempt(0, 'vivgrid', 'whatever-model', 'qwen', { roleInStrategy: 'primary' }),
+    ];
+    const classifications = new Map([
+      ['whatever-model', makeClass('whatever-model', 'vivgrid', 'qwen')],
+    ]);
+    const record: ExecutionRecord = {
+      executionId: 'exec-rt-3',
+      arm,
+      attempts,
+      totalCostUsd: 0.01,
+      totalDurationMs: 5_000,
+    };
+
+    const result = guard.assertWithClassifications(record, classifications);
+    expect(result.violations.filter((v) => v.kind === 'provider_identity_violation')).toHaveLength(
+      0
+    );
+  });
+});

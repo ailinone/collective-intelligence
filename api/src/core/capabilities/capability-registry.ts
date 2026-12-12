@@ -168,7 +168,7 @@ const CAPABILITY_OVERRIDES: Partial<Record<ModelCapability, CapabilityPlanOverri
     requiredCapabilities: ['text_to_speech'],
   },
   /**
-   * LOTE AX (2026-09-06). No `orchestration` fallback, mirroring
+   * Added 2026-09-06. No `orchestration` fallback, mirroring
    * `video_generation`: a chat model cannot approximate a music
    * composition — falling back would return text describing a song, not
    * audio bytes. Failing closed on the single real path (a provider whose
@@ -198,7 +198,7 @@ const CAPABILITY_OVERRIDES: Partial<Record<ModelCapability, CapabilityPlanOverri
     dependencies: ['vector_store_or_file_index', ...DEFAULT_DEPENDENCIES],
   },
   /**
-   * LOTE AP. Deliberately has NO `orchestration` fallback.
+   * Deliberately has NO `orchestration` fallback.
    *
    * Every other capability falls back to chat orchestration because a chat
    * model can approximate it. Reranking is the exception: an LLM asked to
@@ -214,7 +214,7 @@ const CAPABILITY_OVERRIDES: Partial<Record<ModelCapability, CapabilityPlanOverri
     dependencies: ['rerank_route', ...DEFAULT_DEPENDENCIES],
   },
   /**
-   * LOTE AP. Also no `orchestration` fallback, for the same reason: a chat
+   * Also no `orchestration` fallback, for the same reason: a chat
    * model with no corpus attached cannot retrieve. Retrieval needs an
    * ingested vector store, which is a dependency, not a fallback.
    */
@@ -291,7 +291,7 @@ const CAPABILITY_OVERRIDES: Partial<Record<ModelCapability, CapabilityPlanOverri
     executionPath: ['native_adapter', 'orchestration'],
   },
   /**
-   * LOTE AP. Was `['orchestration']` — i.e. the document was handed to a chat
+   * Was `['orchestration']` — i.e. the document was handed to a chat
    * model as a base64 `image_url` part that most adapters cannot decode, and
    * nothing ever read the PDF. Now runs the real extraction pipeline
    * (native text layer, with page rasterization + vision as the OCR
@@ -372,7 +372,7 @@ const CAPABILITY_OVERRIDES: Partial<Record<ModelCapability, CapabilityPlanOverri
   //   to `orchestration` — a plain chat model describing what an agent WOULD
   //   do, indistinguishable to the caller from one having run.
   //
-  // ADR-024 (reconciled, LOTE AV) answers that gap with a real, isolated
+  // ADR-024 answers that gap with a real, isolated
   // implementation rather than disabling the surface: a single-backend,
   // no-fallback Docker sandbox (`core/sandbox/container-sandbox.ts`) with
   // `--network none`, `--read-only`, `--cap-drop ALL`, a non-root user, and a

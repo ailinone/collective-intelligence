@@ -1,0 +1,155 @@
+{
+  "detector": "regex",
+  "false_alarms": [],
+  "labelled_spans": 906,
+  "misses": [],
+  "per_family": {
+    "API_KEY": {
+      "false_positives": 0,
+      "found": 56,
+      "labelled": 56,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "CNPJ": {
+      "false_positives": 0,
+      "found": 35,
+      "labelled": 35,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "CPF": {
+      "false_positives": 0,
+      "found": 71,
+      "labelled": 71,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "CREDIT_CARD": {
+      "false_positives": 0,
+      "found": 43,
+      "labelled": 43,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "DATE_OF_BIRTH": {
+      "false_positives": 0,
+      "found": 65,
+      "labelled": 65,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "EMAIL": {
+      "false_positives": 0,
+      "found": 96,
+      "labelled": 96,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "IBAN": {
+      "false_positives": 0,
+      "found": 37,
+      "labelled": 37,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "IP_ADDRESS": {
+      "false_positives": 0,
+      "found": 39,
+      "labelled": 39,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "JWT": {
+      "false_positives": 0,
+      "found": 34,
+      "labelled": 34,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "LOCATION": {
+      "false_positives": 0,
+      "found": 0,
+      "labelled": 58,
+      "missed": 58,
+      "precision": null,
+      "recall": 0.0,
+      "supported": false
+    },
+    "PERSON": {
+      "false_positives": 0,
+      "found": 0,
+      "labelled": 78,
+      "missed": 78,
+      "precision": null,
+      "recall": 0.0,
+      "supported": false
+    },
+    "PHONE": {
+      "false_positives": 0,
+      "found": 190,
+      "labelled": 190,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "SECRET_ASSIGNMENT": {
+      "false_positives": 0,
+      "found": 51,
+      "labelled": 51,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "SSN": {
+      "false_positives": 0,
+      "found": 32,
+      "labelled": 32,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    },
+    "URL_WITH_AUTH": {
+      "false_positives": 0,
+      "found": 21,
+      "labelled": 21,
+      "missed": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "supported": true
+    }
+  },
+  "precision_supported": 1.0,
+  "recall_all_labels": 0.8499,
+  "recall_supported": 1.0,
+  "records": 800,
+  "set_version": "pii-synthetic-v1",
+  "sha256": "120327041fddfc8661fca5a0978f41c7221e84fd33ae26ee0723478ec31f3332",
+  "split": "test",
+  "synthetic": true,
+  "unsupported_labelled_spans": {
+    "LOCATION": 58,
+    "PERSON": 78
+  }
+}

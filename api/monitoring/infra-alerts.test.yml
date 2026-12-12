@@ -1,0 +1,885 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# promtool test rules api/monitoring/infra-alerts.test.yml
+rule_files:
+  - infra-alerts.yml
+
+evaluation_interval: 30s
+
+tests:
+  # A failing probe fires only after 3 minutes; a healthy one never fires.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="blackbox_http",instance="https://bad.example/health"}'
+        values: '1 1 0x14'
+      - series: 'probe_success{job="blackbox_http",instance="https://good.example/health"}'
+        values: '1x16'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ProbeDown
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: ProbeDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_http
+              instance: "https://bad.example/health"
+            exp_annotations:
+              summary: "https://bad.example/health is failing its probe"
+              description: "https://bad.example/health has not passed the blackbox_http probe for 3 minutes."
+
+  # A single failed probe (one deploy rollover) does not page.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="blackbox_http",instance="https://blip.example/health"}'
+        values: '1 1 0 0 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: ProbeDown
+        exp_alerts: []
+
+  # Exporter unreachable: up is 0 and probe_success is absent.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="blackbox_http",instance="https://x.example/health"}'
+        values: '1 1 0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ProbeExporterDown
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ProbeExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_http
+              instance: "https://x.example/health"
+            exp_annotations:
+              summary: "Probe exporter unreachable for https://x.example/health"
+              description: "Prometheus cannot scrape the blackbox exporter for https://x.example/health; no probe results are being recorded."
+
+  # No series at all for the job: nothing is being probed.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus",instance="localhost:9090"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ProbeTargetsMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ProbeTargetsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_http
+            exp_annotations:
+              summary: "No blackbox probe targets are being scraped"
+              description: "The blackbox_http job has produced no series for 10 minutes; the public endpoints are not being probed."
+
+  # Certificate close to expiry (10 days) warns after 1h; a far one does not.
+  - interval: 5m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox_http",instance="https://soon.example/"}'
+        values: '864000+0x20'
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox_http",instance="https://far.example/"}'
+        values: '9999999999+0x20'
+    alert_rule_test:
+      # Not yet: the 1h `for` has not elapsed.
+      - eval_time: 30m
+        alertname: TlsCertificateExpiringSoon
+        exp_alerts: []
+      # Fires for the near certificate only, never for the far one.
+      - eval_time: 90m
+        alertname: TlsCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: blackbox_http
+              instance: "https://soon.example/"
+            exp_annotations:
+              summary: "TLS certificate for https://soon.example/ expires soon"
+              description: "The certificate served for https://soon.example/ expires in 9d 22h 30m 0s."
+
+  # ---------------------------------------------------------------------------------------
+  # Expanded rules (2026-11-14).
+  # ---------------------------------------------------------------------------------------
+
+  # Slow probe fires only after 10 minutes, and only while the probe still succeeds.
+  - interval: 1m
+    input_series:
+      - series: 'probe_duration_seconds{job="blackbox_http",instance="https://slow.example/health"}'
+        values: '8x20'
+      - series: 'probe_success{job="blackbox_http",instance="https://slow.example/health"}'
+        values: '1x20'
+      - series: 'probe_duration_seconds{job="blackbox_http",instance="https://fast.example/health"}'
+        values: '0.2x20'
+      - series: 'probe_success{job="blackbox_http",instance="https://fast.example/health"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ProbeSlow
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ProbeSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: blackbox_http
+              instance: "https://slow.example/health"
+            exp_annotations:
+              summary: "https://slow.example/health answers slowly"
+              description: "The probe of https://slow.example/health has taken more than 5 s for 10 minutes."
+
+  # A certificate within 3 days is critical, one at 10 days is not.
+  - interval: 1m
+    input_series:
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox_http",instance="https://soon.example"}'
+        values: '172800x30'
+      - series: 'probe_ssl_earliest_cert_expiry{job="blackbox_http",instance="https://ok.example"}'
+        values: '864000x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TlsCertificateExpiryImminent
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_http
+              instance: "https://soon.example"
+            exp_annotations:
+              summary: "TLS certificate for https://soon.example expires within 3 days"
+              description: "The certificate served for https://soon.example expires in 1d 23h 40m 0s."
+
+  # 5xx ratio: 30% of a sustained 1 req/s fires the critical alert and the warning; 2% fires neither.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="200"}'
+        values: '0+42x30'
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="500"}'
+        values: '0+18x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CiApiServerErrorsCritical
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: CiApiServerErrorsCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "More than 25% of ci_api responses are 5xx"
+              description: "30% of ci_api responses were 5xx over 5 minutes, sustained for 5 minutes."
+      - eval_time: 20m
+        alertname: CiApiServerErrorsHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "More than 5% of ci_api responses are 5xx"
+              description: "30% of ci_api responses were 5xx over 5 minutes, sustained for 10 minutes."
+
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="200"}'
+        values: '0+58x30'
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="500"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CiApiServerErrorsHigh
+        exp_alerts: []
+
+  # A handful of failing requests on an idle service (below 0.05 req/s) never pages.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="500"}'
+        values: '0+1x30'
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="200"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CiApiServerErrorsCritical
+        exp_alerts: []
+
+  # No requests at all for 30 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_http_requests_total{service="ci-api",status_code="200"}'
+        values: '5x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CiApiNoTraffic
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: CiApiNoTraffic
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "ci_api has served no request for 30 minutes"
+              description: "Not even the health probes were counted. The service may be wedged while still scraped."
+
+  # Event loop lag: 0.8 s is a warning, 3 s is also critical, 0.01 s is nothing.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_nodejs_eventloop_lag_p99_seconds{service="ci-api"}'
+        values: '0.8x20'
+      - series: 'ailin_dev_nodejs_eventloop_lag_p99_seconds{service="ci-worker"}'
+        values: '3x20'
+      - series: 'ailin_dev_nodejs_eventloop_lag_p99_seconds{service="idle"}'
+        values: '0.01x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CiEventLoopLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-api
+            exp_annotations:
+              summary: "ci-api event loop lag p99 above 0.5 s"
+              description: "ci-api has had an event loop lag p99 of 800ms for 10 minutes: CPU bound work or a blocked loop."
+          - exp_labels:
+              severity: warning
+              service: ci-worker
+            exp_annotations:
+              summary: "ci-worker event loop lag p99 above 0.5 s"
+              description: "ci-worker has had an event loop lag p99 of 3s for 10 minutes: CPU bound work or a blocked loop."
+      - eval_time: 15m
+        alertname: CiEventLoopLagSevere
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: ci-worker
+            exp_annotations:
+              summary: "ci-worker event loop lag p99 above 2 s"
+              description: "ci-worker is barely responsive (p99 lag 3s)."
+
+  # Database errors sustained for 5 minutes are critical; a single blip is not.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_db_errors_total{service="ci-api",type="connect"}'
+        values: '0+3x15'
+      - series: 'ailin_dev_db_errors_total{service="ci-worker",type="connect"}'
+        values: '0 0 4 4 4 4 4 4 4 4 4 4 4 4 4 4'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CiDbErrors
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: ci-api
+            exp_annotations:
+              summary: "ci-api is recording database errors"
+              description: "ci-api has recorded database errors continuously for 5 minutes."
+
+  # Pool starvation and a vanished pool gauge.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_db_connection_pool_size{service="ci-api",pool="prisma",state="waiting"}'
+        values: '4x30'
+      - series: 'ailin_dev_db_connection_pool_size{service="ci-api",pool="prisma",state="total"}'
+        values: '10x5 _x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CiDbPoolStarved
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-api
+              pool: prisma
+              state: waiting
+            exp_annotations:
+              summary: "ci-api has requests waiting for a database connection"
+              description: "4 request(s) have waited on the prisma pool for 5 minutes."
+      - eval_time: 25m
+        alertname: CiDbPoolMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-api
+              state: total
+            exp_annotations:
+              summary: "ci_api no longer reports its database pool"
+              description: "The pool gauge disappeared for 10 minutes: the service is down, wedged or no longer reaching the database."
+
+  # Queue and outbox backlogs fire after 15 minutes above the threshold.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_queue_size{service="ci-worker",queue_name="chat-requests"}'
+        values: '500x25'
+      - series: 'ailin_dev_outbox_unpublished_count{service="ci-api"}'
+        values: '5000x25'
+      - series: 'ailin_broadcast_outbox_backlog_rows{service="ci-api"}'
+        values: '3x25'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CiQueueBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-worker
+              queue_name: chat-requests
+            exp_annotations:
+              summary: "Queue chat-requests on ci-worker is backing up"
+              description: "chat-requests holds 500 items and has stayed above 100 for 15 minutes."
+      - eval_time: 20m
+        alertname: CiOutboxBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-api
+            exp_annotations:
+              summary: "The event outbox of ci-api is not draining"
+              description: "5000 events are waiting to be published (above 1000 for 15 minutes)."
+      - eval_time: 20m
+        alertname: CiBroadcastOutboxBacklog
+        exp_alerts: []
+
+  # A slow p95 on a nearly idle database (1 query every 3 minutes) is noise and does not page;
+  # the same p95 under real load does.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_db_query_duration_seconds_bucket{service="ci-worker",le="1"}'
+        values: '0+0x30'
+      - series: 'ailin_dev_db_query_duration_seconds_bucket{service="ci-worker",le="5"}'
+        values: '0+0.33x30'
+      - series: 'ailin_dev_db_query_duration_seconds_bucket{service="ci-worker",le="+Inf"}'
+        values: '0+0.33x30'
+      - series: 'ailin_dev_db_query_duration_seconds_count{service="ci-worker"}'
+        values: '0+0.33x30'
+    alert_rule_test:
+      - eval_time: 28m
+        alertname: CiDbQueriesSlow
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_db_query_duration_seconds_bucket{service="ci-api",le="1"}'
+        values: '0+0x30'
+      - series: 'ailin_dev_db_query_duration_seconds_bucket{service="ci-api",le="5"}'
+        values: '0+300x30'
+      - series: 'ailin_dev_db_query_duration_seconds_bucket{service="ci-api",le="+Inf"}'
+        values: '0+300x30'
+      - series: 'ailin_dev_db_query_duration_seconds_count{service="ci-api"}'
+        values: '0+300x30'
+    alert_rule_test:
+      - eval_time: 28m
+        alertname: CiDbQueriesSlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-api
+            exp_annotations:
+              summary: "ci-api database queries are slow"
+              description: "The 95th percentile query time of ci-api has been 4.8s for 15 minutes."
+
+  # Scrape targets: a dead worker pages; a missing job pages after 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ci_api",instance="api:3000"}'
+        values: '1x20'
+      - series: 'up{job="ci_worker",instance="worker:9465"}'
+        values: '1 1 0x18'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CiWorkerMetricsDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ci_worker
+              instance: "worker:9465"
+            exp_annotations:
+              summary: "The ci_worker metrics endpoint is not answering"
+              description: "Prometheus could not scrape ci_worker for 3 minutes."
+      - eval_time: 8m
+        alertname: CiApiMetricsDown
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'up{job="ci_api",instance="api:3000"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CiScrapeJobsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: ci_worker
+            exp_annotations:
+              summary: "ci_api or ci_worker is no longer a scrape target"
+              description: "No `up` series for ci_api or ci_worker for 10 minutes: the job was removed or the configuration is wrong."
+
+  # ---------------------------------------------------------------------------------------
+  # The database node (S0-13): backup age, off-node copy, node disk, Redis.
+  # ---------------------------------------------------------------------------------------
+
+  # No successful backup for 26 h: a marker from 1 h after the epoch is stale from the 27th hour
+  # (+10 minutes of `for`), a marker that keeps up with the clock never is.
+  - interval: 5m
+    input_series:
+      - series: 'ailin_db_backup_last_success_timestamp_seconds{job="db_backup",instance="db-backup:9101"}'
+        values: '3600x500'
+      - series: 'ailin_db_backup_last_success_timestamp_seconds{job="db_backup",instance="fresh:9101"}'
+        values: '0+300x500'
+    alert_rule_test:
+      # 24 hours old: not yet.
+      - eval_time: 25h
+        alertname: DbBackupStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: DbBackupStale
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: db_backup
+              instance: "db-backup:9101"
+            exp_annotations:
+              summary: "No successful database backup for more than 26 hours"
+              description: "The last backup cycle that finished OK is older than 26 hours (or none has finished since the backup volume was created). Read the db-backup service logs: docker logs <db-backup container>."
+
+  # No bucket configured: a standing warning after an hour; a configured service never fires it.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_db_backup_offsite_configured{job="db_backup",instance="db-backup:9101"}'
+        values: '0x150'
+      - series: 'ailin_db_backup_offsite_configured{job="db_backup",instance="shipped:9101"}'
+        values: '1x150'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: DbBackupOffsiteNotConfigured
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: DbBackupOffsiteNotConfigured
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: db_backup
+              instance: "db-backup:9101"
+            exp_annotations:
+              summary: "Database backups are not shipped off the database node"
+              description: "db-backup has no S3 bucket: every dump lives on the same node, and the same disk, as the database it protects. Losing the node loses both."
+
+  # A dump whose upload keeps failing pages after 2 hours.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_db_backup_pending_upload{job="db_backup",instance="db-backup:9101"}'
+        values: '1x200'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: DbBackupUploadPending
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: DbBackupUploadPending
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: db_backup
+              instance: "db-backup:9101"
+            exp_annotations:
+              summary: "A database dump is waiting for its off-host upload"
+              description: "The upload of the last dump failed and has been retried for 2 hours without success. Check the bucket, the credential (Swarm secret ci_backup_aws_credentials_*) and the db-backup logs."
+
+  # The db-backup endpoint stops answering: 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="db_backup",instance="db-backup:9101"}'
+        values: '1 1 0x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: DbBackupMetricsDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DbBackupMetricsDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: db_backup
+              instance: "db-backup:9101"
+            exp_annotations:
+              summary: "The db-backup metrics endpoint is not answering"
+              description: "Prometheus cannot scrape db-backup:9101. The service is down or its metrics server did not start, so backup age and node disk are not being watched."
+
+  # The job disappears from the configuration: 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus",instance="localhost:9090"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DbBackupJobMissing
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: DbBackupJobMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: db_backup
+            exp_annotations:
+              summary: "db-backup is no longer a scrape target"
+              description: "No `up` series for the db_backup job for 15 minutes: the job was removed from the Prometheus configuration or the configuration is wrong."
+
+  # Node disk: 10% free warns, 3% free also pages, 50% free is silent.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_db_backup_volume_size_bytes{job="db_backup",instance="low:9101"}'
+        values: '100x60'
+      - series: 'ailin_db_backup_volume_avail_bytes{job="db_backup",instance="low:9101"}'
+        values: '10x60'
+      - series: 'ailin_db_backup_volume_size_bytes{job="db_backup",instance="crit:9101"}'
+        values: '100x60'
+      - series: 'ailin_db_backup_volume_avail_bytes{job="db_backup",instance="crit:9101"}'
+        values: '3x60'
+      - series: 'ailin_db_backup_volume_size_bytes{job="db_backup",instance="ok:9101"}'
+        values: '100x60'
+      - series: 'ailin_db_backup_volume_avail_bytes{job="db_backup",instance="ok:9101"}'
+        values: '50x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DbNodeDiskLow
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DbNodeDiskLow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: db_backup
+              instance: "low:9101"
+            exp_annotations:
+              summary: "Less than 15% free on the database node disk"
+              description: "The filesystem under the database backup volume has less than 15% free. Each dump is about 15 GB: shrink RETENTION_DAYS or free space before the disk fills."
+          - exp_labels:
+              severity: warning
+              job: db_backup
+              instance: "crit:9101"
+            exp_annotations:
+              summary: "Less than 15% free on the database node disk"
+              description: "The filesystem under the database backup volume has less than 15% free. Each dump is about 15 GB: shrink RETENTION_DAYS or free space before the disk fills."
+      - eval_time: 3m
+        alertname: DbNodeDiskCritical
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DbNodeDiskCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: db_backup
+              instance: "crit:9101"
+            exp_annotations:
+              summary: "Less than 5% free on the database node disk"
+              description: "The filesystem under the database backup volume has less than 5% free: Postgres and the next dump are about to fail. Free space now."
+
+  # Redis: the queue instance stops answering PING; the cache instance keeps answering.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox_redis",instance="redis:6379",redis="queue"}'
+        values: '1 1 0x30'
+      - series: 'probe_success{job="blackbox_redis",instance="redis-cache:6379",redis="cache"}'
+        values: '1x32'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RedisDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RedisDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_redis
+              instance: "redis:6379"
+              redis: queue
+            exp_annotations:
+              summary: "Redis queue does not answer PING"
+              description: "redis:6379 has not answered PING with +PONG for 2 minutes (connection refused, timeout or an unexpected reply)."
+
+  # The prober of the Redis probes is down: probe_success is absent, `up` is 0.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="blackbox_redis",instance="redis:6379"}'
+        values: '1 1 0x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RedisProbeExporterDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RedisProbeExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_redis
+              instance: "redis:6379"
+            exp_annotations:
+              summary: "Redis probe exporter unreachable for redis:6379"
+              description: "Prometheus cannot scrape the blackbox exporter for redis:6379; no Redis probe results are being recorded."
+
+  # No Redis probe target at all: nothing is watching Redis.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus",instance="localhost:9090"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RedisProbeTargetsMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RedisProbeTargetsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_redis
+            exp_annotations:
+              summary: "No Redis probe targets are being scraped"
+              description: "The blackbox_redis job has produced no series for 10 minutes; Redis is not being probed."
+
+  # The Watchdog fires from the first evaluation and keeps firing: it is the heartbeat that
+  # the external dead man's switch waits for.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="prometheus",instance="localhost:9090"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: "Alerting pipeline heartbeat"
+              description: "Always firing. If the external dead man's switch stops receiving it, the monitoring stack is down."
+      - eval_time: 9m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: "Alerting pipeline heartbeat"
+              description: "Always firing. If the external dead man's switch stops receiving it, the monitoring stack is down."
+
+  # Alertmanager unreachable for 5 minutes pages; a single missed scrape does not.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="alertmanager",instance="alertmanager:9093"}'
+        values: '1 1 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AlertmanagerDown
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: AlertmanagerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: alertmanager
+              instance: "alertmanager:9093"
+            exp_annotations:
+              summary: "Alertmanager is unreachable"
+              description: "Prometheus has not been able to scrape the Alertmanager for 5 minutes; alerts are not being delivered."
+
+  # Training-data export (R1-44): stale only when the oldest stream state is over 26 hours old,
+  # and only after the condition has held for 15 minutes. In the first case the value is the
+  # sample time itself (refreshed every hour); in the second it stopped being refreshed at 0.
+  - interval: 1h
+    input_series:
+      - series: 'ailin_dev_training_data_export_last_success_timestamp_seconds{instance="worker"}'
+        values: '0+3600x40'
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: TrainingDataExportStale
+        exp_alerts: []
+  - interval: 1h
+    input_series:
+      - series: 'ailin_dev_training_data_export_last_success_timestamp_seconds{instance="worker"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: TrainingDataExportStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: TrainingDataExportStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The training-data export has not advanced all its streams in over 26 hours"
+              description: "The nightly export (02:00 UTC) has not completed for every stream in over 26 hours. Check the worker logs for 'Training data export job failed', FEEDBACK_HASH_PEPPER and the ci-feedback-export volume."
+
+  # A fetch or write error is "failing"; a PII residual is its own, separate alert.
+  - interval: 1h
+    input_series:
+      - series: 'ailin_dev_training_data_export_errors_total{stream="outcomes",stage="fetch"}'
+        values: '0 0 1x70'
+      - series: 'ailin_dev_training_data_export_errors_total{stream="export",stage="pii_residual"}'
+        values: '0x70'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TrainingDataExportFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The training-data export reported an error in the last 25 hours"
+              description: "A stream failed to fetch or write, or the erasure sweep failed. The cursor did not advance for the stream that failed; nothing was skipped."
+      - eval_time: 60h
+        alertname: TrainingDataExportFailing
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: TrainingDataExportPiiResidual
+        exp_alerts: []
+  - interval: 1h
+    input_series:
+      - series: 'ailin_dev_training_data_export_errors_total{stream="export",stage="pii_residual"}'
+        values: '0 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: TrainingDataExportPiiResidual
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "The training-data export found PII after redaction above its limit"
+              description: "The residual PII rate of an export passed FEEDBACK_PII_RESIDUAL_LIMIT. The rows that carried it were dropped, but the extraction must be reviewed before it is used for training (its manifest pii.status is residual_above_limit)."
+      - eval_time: 4h
+        alertname: TrainingDataExportFailing
+        exp_alerts: []
+
+  # A stream stuck at its page limit pages after an hour; a drained one never does.
+  - interval: 10m
+    input_series:
+      - series: 'ailin_dev_training_data_export_backlog{stream="outcomes"}'
+        values: '1x20'
+      - series: 'ailin_dev_training_data_export_backlog{stream="shadow"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: TrainingDataExportBacklog
+        exp_alerts: []
+      - eval_time: 100m
+        alertname: TrainingDataExportBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              stream: outcomes
+            exp_annotations:
+              summary: "The training-data export of outcomes stopped at its page limit"
+              description: "The last run left rows of outcomes unread; it resumes from its cursor on the next run. Raise FEEDBACK_EXPORT_MAX_PAGES or run the ad-hoc export if this persists."
+
+  # Restore drill (R1-47): a pass 3 hours ago is fine, one 9 days ago is stale, and a node
+  # where no drill ever reported is stale too.
+  - interval: 1h
+    input_series:
+      - series: 'up{job="db_backup",instance="db-backup:9101"}'
+        values: '1x6'
+      - series: 'ailin_restore_drill_last_success_timestamp_seconds{job="db_backup",instance="db-backup:9101"}'
+        values: '-777600x6'
+      - series: 'up{job="db_backup",instance="never:9101"}'
+        values: '1x6'
+      - series: 'up{job="db_backup",instance="fresh:9101"}'
+        values: '1x6'
+      - series: 'ailin_restore_drill_last_success_timestamp_seconds{job="db_backup",instance="fresh:9101"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: RestoreDrillStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: db_backup
+              instance: "db-backup:9101"
+            exp_annotations:
+              summary: "No passing database restore drill in the last 8 days"
+              description: "The last restore drill that passed is older than 8 days, or no drill has ever reported on this node (run docker/backup/install-restore-drill-cron.sh there)."
+          - exp_labels:
+              severity: warning
+              job: db_backup
+              instance: "never:9101"
+            exp_annotations:
+              summary: "No passing database restore drill in the last 8 days"
+              description: "The last restore drill that passed is older than 8 days, or no drill has ever reported on this node (run docker/backup/install-restore-drill-cron.sh there)."
+
+  # A failed drill pages after 5 minutes; a passing one never does.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_restore_drill_success{job="db_backup",instance="db-backup:9101"}'
+        values: '0x10'
+      - series: 'ailin_restore_drill_success{job="db_backup",instance="ok:9101"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RestoreDrillFailed
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RestoreDrillFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: db_backup
+              instance: "db-backup:9101"
+            exp_annotations:
+              summary: "The last database restore drill failed"
+              description: "The newest dump could not be restored into a throwaway database with its key tables filled. Read /var/log/ci-restore-drill.log on the database node."
+
+  # GAP-054: Heap usage warning (> 2.5 GiB) after 10 minutes; normal heap does not fire.
+  - interval: 1m
+    input_series:
+      # 2.7 GiB = 2.7 * 1024^3 = 2899102924.8 bytes
+      - series: 'ailin_dev_nodejs_heap_size_used_bytes{service="ci-api"}'
+        values: '2899102924x20'
+      # 1.5 GiB = 1610612736 bytes (normal)
+      - series: 'ailin_dev_nodejs_heap_size_used_bytes{service="ci-worker"}'
+        values: '1610612736x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: CiHeapUsedHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: CiHeapUsedHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: ci-api
+            exp_annotations:
+              summary: "ci-api heap usage above 2.5 GiB"
+              description: "ci-api heap is 2.7GiB (sustained 10 min). Normal is ~1.0–1.7 GiB. This preceded the 2026-11-12 OOM; investigate before it climbs further."
+
+  # GAP-054: Heap usage critical (> 2.8 GiB) after 5 minutes.
+  - interval: 1m
+    input_series:
+      # 3.0 GiB = 3221225472 bytes
+      - series: 'ailin_dev_nodejs_heap_size_used_bytes{service="ci-api"}'
+        values: '3221225472x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CiHeapUsedCritical
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CiHeapUsedCritical
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: ci-api
+            exp_annotations:
+              summary: "ci-api heap usage above 2.8 GiB — OOM imminent"
+              description: "ci-api heap is 3GiB. The 2026-11-12 OOM crashed at this level. Drain or restart the container."
+
+  # GAP-054: Restart loop — more than 2 restarts in 30 minutes fires immediately.
+  - interval: 1m
+    input_series:
+      # process_start_time changes 3 times in the first 30 minutes (3 restarts)
+      - series: 'ailin_dev_process_start_time_seconds{service="ci-api"}'
+        values: '1000000 1000000 1000000 1000000 1000000 1000600 1000600 1000600 1000600 1000600 1001200 1001200 1001200 1001200 1001200 1001800 1001800 1001800 1001800 1001800'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CiApiRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: ci-api
+            exp_annotations:
+              summary: "ci_api restarted more than twice in 30 minutes"
+              description: "ci_api has restarted 3 times in the last 30 minutes. This indicates instability — check for OOM, crash loops, or deployment issues."

@@ -29,6 +29,52 @@
  *   - Errors are serialized via serializeError before logging
  */
 
+import type { ConfidenceScoreKind } from '@/core/orchestration/confidence-schema';
+
+/**
+ * What a `confidence` number on an ensemble vote or decision actually is.
+ *
+ * Reuses the `ConfidenceScoreKind` vocabulary of the triage path
+ * (`confidence-schema.ts`) and adds `'unknown'` for a producer that did not
+ * say. The Python mirror is `serving/aggregation/confidence_kind.py`.
+ *
+ * Teacher-proxy decisions (COORD_SERVING_MODE=TEACHER_PROXY) are
+ * `'self_reported_llm'` when the teacher LLM returned a number and
+ * `'heuristic'` when the proxy used its fixed default (0.85) or its error
+ * fallback (0.0). Neither is a calibrated probability, so they must not be
+ * thresholded, averaged or plotted as one.
+ */
+export type EnsembleConfidenceKind = ConfidenceScoreKind | 'unknown';
+
+// Keyed by the union so adding a member to ConfidenceScoreKind fails to compile
+// here until the new kind is acknowledged.
+const ENSEMBLE_CONFIDENCE_KIND_REGISTRY: Readonly<Record<EnsembleConfidenceKind, true>> = {
+  self_reported_llm: true,
+  heuristic: true,
+  vote_share: true,
+  calibrated: true,
+  unknown: true,
+};
+
+const ENSEMBLE_CONFIDENCE_KIND_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(ENSEMBLE_CONFIDENCE_KIND_REGISTRY)
+);
+
+export function isEnsembleConfidenceKind(value: unknown): value is EnsembleConfidenceKind {
+  return typeof value === 'string' && ENSEMBLE_CONFIDENCE_KIND_NAMES.has(value);
+}
+
+/**
+ * Narrow an untrusted wire value to the closed vocabulary.
+ *
+ * A producer older than the field omits it; a newer one may send a kind this
+ * build does not know. Both resolve to `'unknown'`, so no caller branches on a
+ * missing key or an unseen string.
+ */
+export function resolveEnsembleConfidenceKind(value: unknown): EnsembleConfidenceKind {
+  return isEnsembleConfidenceKind(value) ? value : 'unknown';
+}
+
 /**
  * Cascade tier ordering. Numeric values match the YAML registry so
  * cross-language comparison is identical (1-6 in both runtimes).
@@ -75,6 +121,11 @@ export interface CoordinatorVote {
   reason: string;
   /** Self-reported probability ∈ [0, 1] */
   confidence: number;
+  /**
+   * What `confidence` is. Absent when the producer predates the field; read it
+   * through `resolveEnsembleConfidenceKind`, which maps absence to `'unknown'`.
+   */
+  confidenceKind?: EnsembleConfidenceKind;
   /** Optional free-form rationale (already PII-redacted upstream) */
   rationale?: string;
   /** Optional features the model used; useful for debugging */
@@ -116,6 +167,13 @@ export interface AggregatedEnsembleDecision {
   scheduler: 'ensemble-24-tiered-bayesian' | 'ensemble-24-llm-synthesis' | string;
   /** Confidence ∈ [0, 1] computed from weighted vote share of the winner */
   confidence: number;
+  /**
+   * What `confidence` is. Absent when the producer predates the field; read it
+   * through `resolveEnsembleConfidenceKind`, which maps absence to `'unknown'`.
+   * The teacher proxy reports `'self_reported_llm'` or `'heuristic'`, never a
+   * calibrated probability.
+   */
+  confidenceKind?: EnsembleConfidenceKind;
   /**
    * Aggregation algorithm used. Currently:
    *   - "weighted_bayesian_majority" (default cascade)

@@ -16,6 +16,7 @@
  */
 
 // 100% Dynamic Discovery - No SDK dependency needed, using REST API directly
+import { findRateCardRow, rateCardPricingSource } from '@/config/pricing/first-party-rate-card';
 import { BaseProviderModelFetcher, type ProviderModel } from './provider-model-fetcher';
 import type { ModelCapability } from '@/types';
 import { logger } from '@/utils/logger';
@@ -51,6 +52,27 @@ interface AnthropicApiModel {
  * Anthropic Model Fetcher
  * 100% Dynamic - Fetches models from Anthropic API /v1/models endpoint
  */
+/**
+ * What estimateModelSpecs returns. `pricingSource` is the source-of-truth tag of the price, same
+ * rationale as `VertexAIModelFetcher.PRICING_SOURCES`: an estimate is indistinguishable downstream
+ * from a confirmed price unless something says so explicitly.
+ */
+interface AnthropicSpecEstimate {
+  contextWindow: number;
+  maxOutputTokens: number;
+  pricing: ProviderModel['pricing'];
+  pricingSource:
+    | 'opus-tier-table'
+    | 'opus-legacy-tier-table'
+    | 'sonnet-tier-table'
+    | 'sonnet-legacy-tier-table'
+    | 'haiku-tier-table'
+    | 'haiku-legacy-tier-table'
+    | 'fable-mythos-tier-table'
+    | 'default-fallback'
+    | `rate-card:${string}`;
+}
+
 export class AnthropicModelFetcher extends BaseProviderModelFetcher {
   protected providerName = 'anthropic';
   private apiKey: string;
@@ -300,7 +322,8 @@ export class AnthropicModelFetcher extends BaseProviderModelFetcher {
 
   private async createProviderModel(modelId: string): Promise<ProviderModel> {
     const capabilities = this.extractCapabilitiesFromAnthropic(modelId);
-    const { contextWindow, maxOutputTokens, pricing } = this.estimateModelSpecs(modelId);
+    const { contextWindow, maxOutputTokens, pricing, pricingSource } =
+      this.estimateModelSpecs(modelId);
 
     const metadata = {
       endpoint: this.determineEndpoint({ capabilities, metadata: {} } as ProviderModel),
@@ -308,6 +331,8 @@ export class AnthropicModelFetcher extends BaseProviderModelFetcher {
       family: this.extractFamily(modelId),
       tier: this.extractTier(modelId),
       source: 'anthropic-api',
+      // Without the tag an estimated price would read as provider-reported (R1-07).
+      pricingSource,
     };
 
     return {
@@ -391,23 +416,6 @@ export class AnthropicModelFetcher extends BaseProviderModelFetcher {
   }
 
   /**
-   * Source-of-truth tag for a price returned by {@link estimateModelSpecs} —
-   * same rationale/shape as `VertexAIModelFetcher.PRICING_SOURCES`: a model
-   * that falls through to the generic default is indistinguishable downstream
-   * from one with a confirmed price unless something says so explicitly.
-   */
-  private static readonly PRICING_SOURCES = [
-    'opus-tier-table',
-    'opus-legacy-tier-table',
-    'sonnet-tier-table',
-    'sonnet-legacy-tier-table',
-    'haiku-tier-table',
-    'haiku-legacy-tier-table',
-    'fable-mythos-tier-table',
-    'default-fallback',
-  ] as const;
-
-  /**
    * Extract the generation number Anthropic encodes with a hyphen instead of
    * a dot right after a tier keyword — "claude-opus-4-6" -> {4, 6},
    * "claude-opus-5" -> {5, 0} (no minor component). A trailing dated snapshot
@@ -474,79 +482,13 @@ export class AnthropicModelFetcher extends BaseProviderModelFetcher {
    * Only `sonnet-4.5`/`sonnet-4.6` happened to still be correct, because
    * Anthropic kept Sonnet's price flat across exactly those two generations.
    */
-  private estimateModelSpecs(modelId: string): {
-    contextWindow: number;
-    maxOutputTokens: number;
-    pricing: { inputCostPer1M: number; outputCostPer1M: number; currency: string };
-    pricingSource: (typeof AnthropicModelFetcher.PRICING_SOURCES)[number];
-  } {
+  private estimateModelSpecs(modelId: string): AnthropicSpecEstimate {
     const normalized = modelId.toLowerCase();
-
-    const isDeepReasoning = normalized.includes('fable') || normalized.includes('mythos');
-    const isFlagship = !isDeepReasoning && normalized.includes('opus');
-    const isPremium = !isDeepReasoning && normalized.includes('sonnet');
-    const isFast = !isDeepReasoning && normalized.includes('haiku');
-
-    // Claude Fable 5 / 5.1 and Claude Mythos 5 / 5.1 all price identically on
-    // the current rate card ($10/$50) — no generation split needed (yet).
-    if (isDeepReasoning) {
-      return {
-        contextWindow: 1_000_000,
-        maxOutputTokens: 128_000,
-        pricing: { inputCostPer1M: 10, outputCostPer1M: 50, currency: 'USD' },
-        pricingSource: 'fable-mythos-tier-table',
-      };
-    }
-
-    if (isFlagship) {
-      const gen = this.extractGeneration(normalized, 'opus');
-      // Opus 4.5 and every later snapshot (4.6, 4.7, 4.8, 5, ...) price at
-      // $5/$25. Only pre-4.5 Opus (4, 4.1 — retired on the first-party API,
-      // still reachable via Bedrock/Google Cloud) kept the older $15/$75.
-      const isCurrentGen = AnthropicModelFetcher.versionAtLeast(gen, 4, 5);
-      const has1MContext = AnthropicModelFetcher.versionAtLeast(gen, 4, 6);
-      return {
-        contextWindow: has1MContext ? 1_000_000 : 200_000,
-        maxOutputTokens: has1MContext ? 128_000 : isCurrentGen ? 8_192 : 4_096,
-        pricing: isCurrentGen
-          ? { inputCostPer1M: 5, outputCostPer1M: 25, currency: 'USD' }
-          : { inputCostPer1M: 15, outputCostPer1M: 75, currency: 'USD' },
-        pricingSource: isCurrentGen ? 'opus-tier-table' : 'opus-legacy-tier-table',
-      };
-    }
-
-    if (isPremium) {
-      const gen = this.extractGeneration(normalized, 'sonnet');
-      // Sonnet 5 introduced a price cut to $2/$10; every 4.x snapshot
-      // (4, 4.5, 4.6) stayed at $3/$15.
-      const isGen5Plus = AnthropicModelFetcher.versionAtLeast(gen, 5, 0);
-      const has1MContext = isGen5Plus || AnthropicModelFetcher.versionAtLeast(gen, 4, 6);
-      return {
-        contextWindow: has1MContext ? 1_000_000 : 200_000,
-        maxOutputTokens: has1MContext ? 128_000 : 8_192,
-        pricing: isGen5Plus
-          ? { inputCostPer1M: 2, outputCostPer1M: 10, currency: 'USD' }
-          : { inputCostPer1M: 3, outputCostPer1M: 15, currency: 'USD' },
-        pricingSource: isGen5Plus ? 'sonnet-tier-table' : 'sonnet-legacy-tier-table',
-      };
-    }
-
-    if (isFast) {
-      const gen = this.extractGeneration(normalized, 'haiku');
-      // Haiku 4.5 priced UP from Haiku 3.5's $0.80/$4 to $1/$5 (a more
-      // capable, more expensive model) — the direction the old flat "fast
-      // tier is always cheapest" table got backwards by pinning every Haiku
-      // snapshot to Claude 3 Haiku's ancient $0.25/$1.25.
-      const isCurrentGen = AnthropicModelFetcher.versionAtLeast(gen, 4, 5);
-      return {
-        contextWindow: 200_000,
-        maxOutputTokens: isCurrentGen ? 64_000 : 4_096,
-        pricing: isCurrentGen
-          ? { inputCostPer1M: 1, outputCostPer1M: 5, currency: 'USD' }
-          : { inputCostPer1M: 0.8, outputCostPer1M: 4, currency: 'USD' },
-        pricingSource: isCurrentGen ? 'haiku-tier-table' : 'haiku-legacy-tier-table',
-      };
-    }
+    // The versioned rate card first (R1-07): a published price per model, with its cache rates,
+    // its source and its date. The tier tables are the estimate for an id the card does not
+    // list yet.
+    const estimate = AnthropicModelFetcher.rateCardSpecs(modelId) ?? this.tierSpecs(normalized);
+    if (estimate) return estimate;
 
     // Default specs - conservative estimates for a tier this table doesn't
     // recognize yet. Tagged so downstream cost-accounting can flag/query it
@@ -562,6 +504,103 @@ export class AnthropicModelFetcher extends BaseProviderModelFetcher {
       maxOutputTokens: 4_096,
       pricing: { inputCostPer1M: 1, outputCostPer1M: 5, currency: 'USD' },
       pricingSource: 'default-fallback',
+    };
+  }
+
+  private static rateCardSpecs(modelId: string): AnthropicSpecEstimate | undefined {
+    const card = findRateCardRow('anthropic', modelId);
+    if (!card) return undefined;
+    const { row } = card;
+    const longContext = (row.contextWindow ?? 0) >= 1_000_000;
+    const pricing: ProviderModel['pricing'] = { inputCostPer1M: row.inputPer1M, outputCostPer1M: row.outputPer1M, currency: 'USD' };
+    if (row.cacheReadPer1M !== undefined) pricing.cacheReadCostPer1M = row.cacheReadPer1M;
+    if (row.cacheWrite5mPer1M !== undefined) pricing.cacheWriteCostPer1M = row.cacheWrite5mPer1M;
+    if (row.cacheWrite1hPer1M !== undefined) pricing.cacheWrite1hCostPer1M = row.cacheWrite1hPer1M;
+    return {
+      contextWindow: row.contextWindow ?? 200_000,
+      maxOutputTokens: longContext ? 128_000 : 64_000,
+      pricing,
+      pricingSource: rateCardPricingSource(card.card) as `rate-card:${string}`,
+    };
+  }
+
+  private tierSpecs(normalized: string): AnthropicSpecEstimate | undefined {
+    if (normalized.includes('fable') || normalized.includes('mythos')) return this.fableSpecs(normalized);
+    if (normalized.includes('opus')) return this.opusSpecs(normalized);
+    if (normalized.includes('sonnet')) return this.sonnetSpecs(normalized);
+    if (normalized.includes('haiku')) return this.haikuSpecs(normalized);
+    return undefined;
+  }
+
+  /** Fable / Mythos 5 and 5.1 price at $10/$50; 5.2 and later at $8/$40. */
+  private fableSpecs(normalized: string): AnthropicSpecEstimate {
+    const gen = this.extractGeneration(normalized, 'fable') ?? this.extractGeneration(normalized, 'mythos');
+    const isGen52Plus = AnthropicModelFetcher.versionAtLeast(gen, 5, 2);
+    return {
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      pricing: isGen52Plus
+        ? { inputCostPer1M: 8, outputCostPer1M: 40, currency: 'USD' }
+        : { inputCostPer1M: 10, outputCostPer1M: 50, currency: 'USD' },
+      pricingSource: 'fable-mythos-tier-table',
+    };
+  }
+
+  private opusSpecs(normalized: string): AnthropicSpecEstimate {
+    const gen = this.extractGeneration(normalized, 'opus');
+    // Opus 4.5 and every later snapshot (4.6, 4.7, 4.8, 5) price at $5/$25, and Opus 5.5 cut
+    // the price to $4/$20. Only pre-4.5 Opus (4, 4.1 — retired on the first-party API, still
+    // reachable via Bedrock/Google Cloud) kept the older $15/$75.
+    const isCurrentGen = AnthropicModelFetcher.versionAtLeast(gen, 4, 5);
+    const has1MContext = AnthropicModelFetcher.versionAtLeast(gen, 4, 6);
+    const legacy = { inputCostPer1M: 15, outputCostPer1M: 75, currency: 'USD' };
+    const current = AnthropicModelFetcher.versionAtLeast(gen, 5, 5)
+      ? { inputCostPer1M: 4, outputCostPer1M: 20, currency: 'USD' }
+      : { inputCostPer1M: 5, outputCostPer1M: 25, currency: 'USD' };
+    return {
+      contextWindow: has1MContext ? 1_000_000 : 200_000,
+      maxOutputTokens: has1MContext ? 128_000 : isCurrentGen ? 8_192 : 4_096,
+      pricing: isCurrentGen ? current : legacy,
+      pricingSource: isCurrentGen ? 'opus-tier-table' : 'opus-legacy-tier-table',
+    };
+  }
+
+  private sonnetSpecs(normalized: string): AnthropicSpecEstimate {
+    const gen = this.extractGeneration(normalized, 'sonnet');
+    // Sonnet 5 introduced a price cut to $2/$10; every 4.x snapshot
+    // (4, 4.5, 4.6) stayed at $3/$15.
+    const isGen5Plus = AnthropicModelFetcher.versionAtLeast(gen, 5, 0);
+    const has1MContext = isGen5Plus || AnthropicModelFetcher.versionAtLeast(gen, 4, 6);
+    return {
+      contextWindow: has1MContext ? 1_000_000 : 200_000,
+      maxOutputTokens: has1MContext ? 128_000 : 8_192,
+      pricing: isGen5Plus
+        ? { inputCostPer1M: 2, outputCostPer1M: 10, currency: 'USD' }
+        : { inputCostPer1M: 3, outputCostPer1M: 15, currency: 'USD' },
+      pricingSource: isGen5Plus ? 'sonnet-tier-table' : 'sonnet-legacy-tier-table',
+    };
+  }
+
+  private haikuSpecs(normalized: string): AnthropicSpecEstimate {
+    const gen = this.extractGeneration(normalized, 'haiku');
+    // Haiku 4.5 priced UP from Haiku 3.5's $0.80/$4 to $1/$5 (a more capable, more expensive
+    // model); Haiku 5.5 is $0.10/$0.50 for prompts up to 100K tokens, with a 1M context.
+    const isCurrentGen = AnthropicModelFetcher.versionAtLeast(gen, 4, 5);
+    if (AnthropicModelFetcher.versionAtLeast(gen, 5, 5)) {
+      return {
+        contextWindow: 1_000_000,
+        maxOutputTokens: 128_000,
+        pricing: { inputCostPer1M: 0.1, outputCostPer1M: 0.5, currency: 'USD' },
+        pricingSource: 'haiku-tier-table',
+      };
+    }
+    return {
+      contextWindow: 200_000,
+      maxOutputTokens: isCurrentGen ? 64_000 : 4_096,
+      pricing: isCurrentGen
+        ? { inputCostPer1M: 1, outputCostPer1M: 5, currency: 'USD' }
+        : { inputCostPer1M: 0.8, outputCostPer1M: 4, currency: 'USD' },
+      pricingSource: isCurrentGen ? 'haiku-tier-table' : 'haiku-legacy-tier-table',
     };
   }
 }

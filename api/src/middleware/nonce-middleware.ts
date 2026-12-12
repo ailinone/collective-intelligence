@@ -34,6 +34,11 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { randomBytes } from 'node:crypto';
 import { logger } from '@/utils/logger';
+import {
+  buildAuxRedisOptions,
+  failFastOnceConnected,
+  isAuxRedisClientUsable,
+} from '@/cache/aux-redis-client-options';
 import { config } from '@/config';
 import { getHeaderString } from '@/utils/type-guards';
 
@@ -63,7 +68,8 @@ const NONCE_REQUIRED_PATHS = [
  * Initialize Redis client for nonce storage
  */
 async function getRedisClient(): Promise<typeof redisClient> {
-  if (redisClient) {
+  // A client that ended (explicit quit) never reconnects by itself: replace it.
+  if (isAuxRedisClientUsable(redisClient)) {
     return redisClient;
   }
 
@@ -73,15 +79,8 @@ async function getRedisClient(): Promise<typeof redisClient> {
       ? `redis://:${config.redis.password}@${config.redis.host}:${config.redis.port}/${config.redis.db}`
       : `redis://${config.redis.host}:${config.redis.port}/${config.redis.db}`;
 
-    redisClient = new Redis(redisUrl, {
-      maxRetriesPerRequest: 1,
-      retryStrategy: (times) => {
-        if (times > 3) return null;
-        return Math.min(times * 100, 1000);
-      },
-      enableReadyCheck: true,
-      connectTimeout: 5000,
-    });
+    redisClient = new Redis(redisUrl, buildAuxRedisOptions());
+    failFastOnceConnected(redisClient);
 
     redisClient.on('error', (err) => {
       log.error({ error: err.message }, 'Redis connection error in nonce middleware');

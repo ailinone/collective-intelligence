@@ -71,6 +71,21 @@ export const HOLD_TTL_MS_BY_FAMILY: Record<StrategyFamily, number> = {
   // fans out into MULTIPLE media generations (plus judge review passes), so
   // its worst-case horizon matches `best`/`auto`, not a solo call.
   'media-planner': DELIBERATIVE_FAMILY_HOLD_TTL_MS,
+  // SOTA wave-3 collectives: the 6 multi-round collectives keep the solo
+  // floor (same posture as consensus/expert-panel until fan-out horizons are
+  // measured); hierarchical (manager + ≤5 workers + synthesis) and compositor
+  // (up to MAX_STAGES=6 whole-strategy stages) are unambiguously
+  // deliberative-class.
+  debate: SOLO_FAMILY_HOLD_TTL_MS,
+  'blind-debate': SOLO_FAMILY_HOLD_TTL_MS,
+  'devil-advocate-consensus': SOLO_FAMILY_HOLD_TTL_MS,
+  'safety-quorum': SOLO_FAMILY_HOLD_TTL_MS,
+  'war-room': SOLO_FAMILY_HOLD_TTL_MS,
+  'persona-exploration': SOLO_FAMILY_HOLD_TTL_MS,
+  hierarchical: DELIBERATIVE_FAMILY_HOLD_TTL_MS,
+  compositor: DELIBERATIVE_FAMILY_HOLD_TTL_MS,
+  // Candidates, sandbox runs and repair rounds in sequence: deliberative horizon.
+  'verified-code': DELIBERATIVE_FAMILY_HOLD_TTL_MS,
 };
 
 /** Minimal request shape this module reads (server-set post-normalization). */

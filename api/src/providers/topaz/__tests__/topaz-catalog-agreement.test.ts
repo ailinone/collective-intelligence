@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Topaz catalog ↔ adapter agreement — LOTE AP (2026-09-05).
+ * Topaz catalog ↔ adapter agreement — 2026-09-05.
  *
  * Topaz exposes no `/models` endpoint, so the catalog's `pinnedFallback` list
  * IS the inventory of record: it is what discovery materializes, what

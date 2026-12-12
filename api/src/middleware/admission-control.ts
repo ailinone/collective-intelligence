@@ -10,10 +10,8 @@
 /**
  * Inbound Admission Control — SHADOW MODE FIRST.
  *
- * Track 1 §2.1 of `api/docs/CAPACITY-SCALING-PLAN-10K-USERS.md` — "the single
- * missing safety mechanism". Read that section before changing anything here;
- * this file implements it literally, including its safety requirement that
- * this ships observe-only until real thresholds exist.
+ * The single missing safety mechanism on the inbound path. Ships
+ * observe-only until real thresholds exist.
  *
  * THE GAP THIS CLOSES: three real rate limiters already exist in this
  * codebase (`middleware/api-key-rate-limit-middleware.ts`, the
@@ -22,18 +20,18 @@
  * of them cap how many requests are being processed AT ONCE. The one real
  * concurrency gate in this codebase, `core/resilience/distributed-bulkhead.ts`,
  * is scoped to OUTBOUND provider calls, not inbound admission. So a burst of
- * concurrent inbound requests toward the plan's 10k-user target has no code
+ * concurrent inbound requests has no code
  * path today that says "we are at capacity, shed load with a controlled
  * response" — this module is that code path.
  *
- * TWO MECHANISMS, NOT ONE (plan §2.1's own conclusion, restated here because
+ * TWO MECHANISMS, NOT ONE (restated here because
  * it is easy to "simplify" this file into just one and quietly lose the
  * axis that actually protects against this app's dominant failure mode):
  *
  *   1. `@fastify/under-pressure` for the RESOURCE-PRESSURE axis (event-loop
  *      lag, heap, RSS, event-loop utilization). Good fit for CPU/memory-bound
- *      failure (both API service replicas already peg a full core at baseline
- *      per the plan's live investigation), poor fit for a pile-up of
+ *      failure (both API service replicas already peg a full core at baseline,
+ *      live-measured), poor fit for a pile-up of
  *      I/O-bound requests parked on an `await` that never spikes the event
  *      loop.
  *   2. A custom in-flight-request counter (onRequest/onResponse hook pair)
@@ -80,6 +78,20 @@
  * Redis-leased-semaphore treatment `distributed-bulkhead.ts` already uses as
  * a pattern. Do not "fix" this by reaching for Redis here without that being
  * a deliberate, separately-reviewed follow-up.
+ *
+ * STRUCTURAL CAVEAT — INTERNAL RUNAWAY LOOPS (GAP-051, 2026-11-12 OOM):
+ * This module gates INBOUND admission only. Once a request is admitted, it
+ * is never touched by this module again — including if that request triggers
+ * internal runaway behavior (recursive execute() calls, unbounded retries,
+ * infinite loops inside a strategy). The 2026-11-12 OOM (exit 139 × 2) was
+ * caused by MediaPlanner recursively re-entering execute() without a depth
+ * guard — admission control would NOT have prevented that crash because the
+ * offending request was a single admitted request that then spawned
+ * unbounded internal work. Enforcement of admission control addresses
+ * external traffic spikes (many concurrent inbound requests), not internal
+ * algorithmic runaway. Internal recursion/depth limits (GAP-053) are a
+ * separate mechanism at a different layer. Do NOT claim that enabling
+ * ADMISSION_CONTROL_ENFORCE would have prevented the 2026-11-12 incident.
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
@@ -346,6 +358,7 @@ const EXPENSIVE_ROUTE_PATTERNS: readonly RegExp[] = [
   /^\/v1\/audio\//, // speech, transcriptions, translations
   /^\/v1\/images\//, // generations, edits, variations
   /^\/v1\/videos\/generations(?:\/|$)/,
+  /^\/v1\/videos$/, // asynchronous video jobs: admits and holds for the whole job
   /^\/v1\/capabilities\/[^/]+\/(?:execute|stream)$/, // capability-first universal execution
   /^\/v1\/threads\/[^/]+\/runs(?:\/|$)/, // Assistants API: only runs invoke a model
   /^\/v1\/workflows\/execute$/,
@@ -466,7 +479,14 @@ function registerInFlightCounter(
     // onResponse/onError. `decrementInFlight` is idempotent per request
     // (guarded by `trackedRequests`), so this never double-decrements
     // alongside the hooks below.
-    request.raw.once('close', () => decrementInFlight(request, pathname));
+    //
+    // GAP-052: Listen to reply.raw (ServerResponse) 'close', NOT request.raw
+    // (IncomingMessage). In real HTTP (not Fastify's inject()), request.raw
+    // emits 'close' as soon as the request body is received — immediately,
+    // before the handler even runs — so inFlightCount drops to 0 while the
+    // request is still processing. reply.raw 'close' fires when the response
+    // connection closes (either after sending or on premature disconnect).
+    reply.raw.once('close', () => decrementInFlight(request, pathname));
   });
 
   server.addHook('onResponse', async (request) => {
@@ -630,7 +650,8 @@ export async function registerAdmissionControl(server: FastifyInstance): Promise
       retryAfterSeconds: thresholds.retryAfterSeconds,
     },
     enforceMode
-      ? '⚠️ Admission control ENFORCING — pressure/in-flight-cap breaches will be rejected with 503'
+      ? '⚠️ Admission control ENFORCING — pressure/in-flight-cap breaches will be rejected with 503. ' +
+          'NOTE: This protects against external traffic spikes only, NOT internal runaway loops (see GAP-051 caveat in module comment).'
       : '✅ Admission control registered in SHADOW MODE (log-only — no request is ever rejected by this layer yet). ' +
           'Per-process only: with 2 API service replicas this multiplies fleet-wide capacity by 2 (see module comment).'
   );

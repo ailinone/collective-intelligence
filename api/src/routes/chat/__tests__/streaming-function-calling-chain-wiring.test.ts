@@ -27,6 +27,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyEmptyToolsFallbackChain } from '../chat-routes';
+import { readChatPathSource } from './chat-path-sources';
 
 const ROUTES_PATH = join(__dirname, '..', 'chat-routes.ts');
 const ENGINE_PATH = join(
@@ -39,7 +40,7 @@ const ENGINE_PATH = join(
   'orchestration-engine.ts'
 );
 
-const routesSource = readFileSync(ROUTES_PATH, 'utf8');
+const routesSource = readChatPathSource();
 const engineSource = readFileSync(ENGINE_PATH, 'utf8');
 
 describe('classifyEmptyToolsFallbackChain (pure predicate, 2026-09-08 fail-closed fix)', () => {

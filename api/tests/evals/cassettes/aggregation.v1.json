@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "description": "Recorded collective rounds (R1-16): the voter replies, the synthesis and the judge scores a consensus round produces, replayed through the production aggregation code. Synthetic texts written for this cassette; the expected decision is the one the aggregation contract defines (a verified voter overrides a wrong synthesis, a verified synthesis is kept, the majority wins without a checker, a synthesis clearly below the best voter falls back to it).",
+  "verifiedSelection": [
+    {
+      "id": "voter-rescues-wrong-synthesis",
+      "check": { "kind": "numeric_equals", "expected": 1020 },
+      "synthesis": "Combining the answers, FINAL: 1000",
+      "candidates": [
+        "Revenue was 1000 before. FINAL: 1000",
+        "200 customers lose 15%, 170 remain, 170 * 6 = 1020. FINAL: 1020",
+        "Rounding everything, FINAL: 1000"
+      ],
+      "expected": { "decision": "override_to_voter", "voterIndex": 1, "synthesisVerified": false }
+    },
+    {
+      "id": "verified-synthesis-is-kept",
+      "check": { "kind": "numeric_equals", "expected": 42 },
+      "synthesis": "All three agree after review. FINAL: 42",
+      "candidates": ["FINAL: 42", "FINAL: 41", "FINAL: 42"],
+      "expected": { "decision": "keep_synthesis", "synthesisVerified": true }
+    },
+    {
+      "id": "nobody-passes-no-signal",
+      "check": { "kind": "string_equals", "expected": "Canberra" },
+      "synthesis": "FINAL: Sydney",
+      "candidates": ["FINAL: Sydney", "FINAL: Melbourne", "FINAL: Sydney"],
+      "expected": { "decision": "no_signal", "synthesisVerified": false }
+    },
+    {
+      "id": "extremal-task-picks-the-minimum-passer",
+      "check": { "kind": "regex", "pattern": "^(?:12|18|24)$" },
+      "among": "min",
+      "synthesis": "FINAL: 36",
+      "candidates": ["FINAL: 24", "FINAL: 12", "FINAL: 18"],
+      "expected": { "decision": "override_to_voter", "voterIndex": 1, "synthesisVerified": false }
+    }
+  ],
+  "selfConsistency": [
+    {
+      "id": "majority-of-final-answers",
+      "candidates": ["The answer is FINAL: 7", "FINAL: 7", "I think FINAL: 9", "FINAL: 7", "FINAL: 8"],
+      "expected": { "answer": "7", "agreement": 0.6 }
+    },
+    {
+      "id": "unparseable-replies-do-not-vote",
+      "candidates": ["I am not sure.", "FINAL: Lisbon", "", "FINAL: Lisbon", "FINAL: Porto"],
+      "expected": { "answer": "Lisbon", "agreement": 0.6667 }
+    }
+  ],
+  "finalSelection": [
+    {
+      "id": "synthesis-clearly-below-best-voter-falls-back",
+      "synthesis": { "verdict": "pass", "score": 0.52 },
+      "bestIndividualScore": 0.81,
+      "expected": { "source": "best_individual", "fallbackReason": "synthesis_underperformed_best_individual" }
+    },
+    {
+      "id": "synthesis-within-margin-is-kept",
+      "synthesis": { "verdict": "pass", "score": 0.79 },
+      "bestIndividualScore": 0.81,
+      "expected": { "source": "synthesis" }
+    },
+    {
+      "id": "failed-synthesis-falls-back",
+      "synthesis": { "verdict": "fail", "score": 0.9 },
+      "bestIndividualScore": 0.6,
+      "expected": { "source": "best_individual", "fallbackReason": "synthesis_failed_evaluator" }
+    },
+    {
+      "id": "better-synthesis-is-kept",
+      "synthesis": { "verdict": "pass", "score": 0.93 },
+      "bestIndividualScore": 0.7,
+      "expected": { "source": "synthesis" }
+    }
+  ]
+}

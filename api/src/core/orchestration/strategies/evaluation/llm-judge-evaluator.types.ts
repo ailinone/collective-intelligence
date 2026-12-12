@@ -18,8 +18,17 @@ export interface LLMJudgeEvaluatorConfig {
   /** Master switch. When false, the evaluator returns `unavailable`
    *  WITHOUT calling any provider — even with a mock client. */
   readonly enabled: boolean;
-  /** Concrete model id used as the judge. When absent, evaluator skips. */
+  /** Concrete model id used as a STATIC pin. When absent AND no
+   *  `resolveJudgeModelId` dep is wired, the evaluator skips. Absence of
+   *  the pin (with the resolver dep wired) means DYNAMIC selection — the
+   *  judge is resolved per decision from the live catalog. */
   readonly judgeModelId?: string;
+  /** Dynamic judge resolution (owner directive 2026-10-21): when neither
+   *  the per-call override nor the static `judgeModelId` pin is present,
+   *  the evaluator calls this per decision to select the judge from the
+   *  live catalog (capabilities + health + credits + cost via
+   *  ModelRoleResolver). Unwired → judge unavailable. */
+  readonly resolveJudgeModelId?: () => Promise<string | undefined>;
   /** Hard budget gate. When 0 (default), no real provider call. */
   readonly maxCostUsd: number;
   /** Wall-clock timeout for the judge call. */
@@ -65,7 +74,7 @@ export interface LLMJudgeInput {
   readonly role?: 'voter' | 'synthesis';
   readonly maxCostUsd: number;
   readonly timeoutMs: number;
-  /** LOTE AZ (2026-09) — the original request's resolved reasoning-effort
+  /** The original request's resolved reasoning-effort (2026-09)
    *  signal, forwarded from `EvaluatorInput.originalRequestReasoning` so the
    *  concrete client (`ProviderLLMJudgeClient`) can carry it onto the judge's
    *  own `ChatRequest` instead of silently dropping it. */
@@ -80,7 +89,41 @@ export interface LLMJudgeInput {
  * tests inject a mock; production wiring must inject a concrete client
  * that respects `maxCostUsd` + `timeoutMs` and NEVER falls back to
  * unbounded calls.
+ *
+ * SOTA wave 4.3: `judgePairwise` is OPTIONAL — clients that don't
+ * implement it simply leave the pairwise preference signal unavailable
+ * (`LLMJudgeEvaluator.evaluatePairwise` returns status='unavailable'
+ * with reason 'pairwise_client_unsupported'). Existing mock clients and
+ * `ProviderLLMJudgeClient` keep working unchanged.
  */
 export interface LLMJudgeClient {
   judge(input: LLMJudgeInput): Promise<LLMJudgeRawResult>;
+  /** Direct A/B preference comparison (wave 4.3). Higher-signal than
+   *  diffing two independent pointwise scores — the judge sees both
+   *  candidates side by side. */
+  judgePairwise?(input: LLMJudgePairwiseInput): Promise<LLMJudgePairwiseResult>;
+}
+
+export interface LLMJudgePairwiseInput {
+  readonly judgeModelId: string;
+  readonly rubricVersion: string;
+  readonly task: {
+    readonly taskType?: string;
+    readonly userMessageExcerpt?: string;
+    readonly expectedFormat?: 'json' | 'code' | 'reasoning' | 'free_text';
+  };
+  readonly candidateA: string;
+  readonly candidateB: string;
+  readonly maxCostUsd: number;
+  readonly timeoutMs: number;
+}
+
+export interface LLMJudgePairwiseResult {
+  /** Which candidate the judge prefers. */
+  readonly preferred: 'a' | 'b' | 'tie';
+  /** Preference strength in [0, 1]: 0 = coin flip, 1 = decisive. */
+  readonly margin: number;
+  readonly shortRationale?: string;
+  /** Billable cost (USD) of the pairwise judge call. */
+  readonly costUsd?: number;
 }

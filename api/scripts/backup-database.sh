@@ -130,7 +130,21 @@
 #   S3_STORAGE_CLASS   S3 storage class              (default: STANDARD_IA)
 #   S3_SSE             Server-side encryption mode   (default: AES256; or aws:kms)
 #   S3_SSE_KMS_KEY_ID  KMS key id (required only when S3_SSE=aws:kms)
-#   AWS_*              Standard AWS CLI credentials/region env vars
+#   AWS_*              Standard AWS CLI credentials/region env vars. In
+#                      production the credential is a Swarm secret holding an
+#                      AWS shared-credentials file, read through
+#                      AWS_SHARED_CREDENTIALS_FILE (never an env var).
+#   BACKUP_REQUIRE_OFFSITE
+#                      "true" makes an empty S3_BUCKET a failure: the run
+#                      stops BEFORE dumping (reason=offsite_required) instead
+#                      of taking a backup that lives only on this host.
+#                      Default "false" (the local-only warning).
+#   BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS
+#                      A dump whose upload failed gets a retry of the UPLOAD,
+#                      not a new dump, for this long (default: 79200, 22 h).
+#                      Without it a bucket or credential problem would dump
+#                      the whole database again on every retry of the
+#                      scheduler (every BACKUP_RETRY_SECONDS) and fill the disk.
 #
 # Safety:
 #   ALLOW_DEV_DB       Set "true" to permit DB_NAME=ailin_dev (default: false)
@@ -144,7 +158,9 @@
 # Exit status: 0 on a fully successful backup (incl. off-host upload when
 # S3_BUCKET is set); 124 when pg_dump hit BACKUP_TIMEOUT_SECONDS; 128+N when
 # stopped by signal N; 1 on any other failure. The backup is never quietly
-# downgraded to a local-only copy when an upload was requested.
+# downgraded to a local-only copy when an upload was requested: a failed upload
+# ends the run with `BACKUP FAILED reason=upload` and a non-zero status, so the
+# marker is not touched and the scheduler reports the cycle as failed.
 #
 # Tests: scripts/ci/test_backup_database.py runs this script with stub
 # pg_dump/pg_restore binaries (CI step "Deploy script tests (scripts/ci)").
@@ -353,6 +369,36 @@ verify_archive() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# Off-host shipping.
+#
+# When an upload fails the dump stays on the host and its path is written to
+# the pending-upload pointer. The next run uploads THAT dump again instead of
+# dumping the database a second time (a 45 minute, ~15 GB job), for up to
+# BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS. Without this, a wrong bucket or
+# credential would add a full dump to the disk on every scheduler retry.
+# ---------------------------------------------------------------------------
+file_mtime() { stat -c %Y -- "$1" 2>/dev/null || echo 0; }
+
+ship_offsite() {
+  # ship_offsite FILE: upload FILE with the configured encryption. 0 = stored.
+  local f="$1" key
+  key="s3://${S3_BUCKET}/${S3_PREFIX}/$(basename "$f")"
+  log "Uploading off-host (SSE=${S3_SSE}, class=${S3_STORAGE_CLASS}): ${key}"
+  if aws s3 cp "$f" "$key" --storage-class "$S3_STORAGE_CLASS" "${SSE_ARGS[@]}"; then
+    log "Off-host upload succeeded"
+    return 0
+  fi
+  return 1
+}
+
+prune_local() {
+  # Final dumps only: partial dumps never match the pattern.
+  log "Pruning local backups older than ${RETENTION_DAYS} days"
+  find "$BACKUP_DIR" -name "${BACKUP_PREFIX}_*.sql.gz" -mtime "+${RETENTION_DAYS}" -delete
+  log "Local rotation complete"
+}
+
 main() {
   # -------------------------------------------------------------------------
   # Configuration (plain defaults, nothing here can fail)
@@ -377,6 +423,9 @@ main() {
   S3_STORAGE_CLASS="${S3_STORAGE_CLASS:-STANDARD_IA}"
   S3_SSE="${S3_SSE:-AES256}"
   S3_SSE_KMS_KEY_ID="${S3_SSE_KMS_KEY_ID:-}"
+  BACKUP_REQUIRE_OFFSITE="${BACKUP_REQUIRE_OFFSITE:-false}"
+  BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS="${BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS:-79200}"
+  SSE_ARGS=()
 
   DB_NAME="${DB_NAME:-app_db}"
   DB_USER="${DB_USER:-app_user}"
@@ -461,6 +510,37 @@ main() {
     command -v "$tool" >/dev/null 2>&1 || die "required tool '$tool' is not on PATH"
   done
 
+  # -------------------------------------------------------------------------
+  # Off-host destination, checked BEFORE the dump: a missing destination or aws
+  # CLI found after a 45 minute dump would only waste it.
+  # -------------------------------------------------------------------------
+  case "$BACKUP_REQUIRE_OFFSITE" in
+    true|false) ;;
+    *) die "BACKUP_REQUIRE_OFFSITE must be true or false (got '$BACKUP_REQUIRE_OFFSITE')" ;;
+  esac
+  require_int BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS "$BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS" 0
+  if [ -z "$S3_BUCKET" ] && [ "$BACKUP_REQUIRE_OFFSITE" = "true" ]; then
+    FAIL_REASON="offsite_required"
+    die "BACKUP_REQUIRE_OFFSITE=true but S3_BUCKET is empty: refusing to take a backup that would live only on this host. Set S3_BUCKET (BACKUP_S3_BUCKET in the deploy) and the off-host credential, or set BACKUP_REQUIRE_OFFSITE=false."
+  fi
+  if [ -n "$S3_BUCKET" ]; then
+    case "$S3_BUCKET" in
+      *[!a-z0-9.-]*) die "S3_BUCKET must match [a-z0-9.-]+ (got '$S3_BUCKET')" ;;
+    esac
+    case "$S3_PREFIX" in
+      ''|*[!A-Za-z0-9._/-]*) die "S3_PREFIX must match [A-Za-z0-9._/-]+ (got '$S3_PREFIX')" ;;
+    esac
+    SSE_ARGS=(--server-side-encryption "$S3_SSE")
+    if [ "$S3_SSE" = "aws:kms" ]; then
+      [ -n "$S3_SSE_KMS_KEY_ID" ] || die "S3_SSE=aws:kms requires S3_SSE_KMS_KEY_ID"
+      SSE_ARGS+=(--ssekms-key-id "$S3_SSE_KMS_KEY_ID")
+    fi
+    command -v aws >/dev/null 2>&1 || die "S3_BUCKET is set but the aws CLI is not installed, cannot ship off-host"
+    if [ -n "${AWS_SHARED_CREDENTIALS_FILE:-}" ] && [ ! -r "$AWS_SHARED_CREDENTIALS_FILE" ]; then
+      die "AWS_SHARED_CREDENTIALS_FILE=$AWS_SHARED_CREDENTIALS_FILE is not readable"
+    fi
+  fi
+
   # The libpq connection string. No password here: it goes through PGPASSWORD.
   CONNINFO="host=${DB_HOST} port=${DB_PORT} dbname=${DB_NAME} user=${DB_USER}"
   CONNINFO="${CONNINFO} connect_timeout=${BACKUP_PG_CONNECT_TIMEOUT}"
@@ -495,6 +575,41 @@ main() {
   else
     warn "flock is not on PATH: running without the single-run lock; only partial dumps older than ${STALE_PARTIAL_MINUTES} min are removed"
     clear_dead_partials "$STALE_PARTIAL_MINUTES" "older than any live run can be"
+  fi
+
+  # -------------------------------------------------------------------------
+  # A dump whose upload failed is uploaded again here, without dumping the
+  # database a second time (see ship_offsite). The pointer names the dump; it
+  # is dropped when the dump is gone, outside BACKUP_DIR, or older than
+  # BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS (then a fresh dump is taken).
+  # -------------------------------------------------------------------------
+  PENDING_POINTER="${BACKUP_DIR}/.pending-upload"
+  UPLOADED="no"
+  if [ -n "$S3_BUCKET" ] && [ -s "$PENDING_POINTER" ]; then
+    local pending pending_age
+    pending="$(head -n 1 "$PENDING_POINTER")"
+    pending_age=$(( $(date +%s) - $(file_mtime "$pending") ))
+    case "$pending" in
+      "${BACKUP_DIR}"/*) ;;
+      *) pending="" ;;
+    esac
+    if [ -n "$pending" ] && [ -f "$pending" ] && [ "$pending_age" -lt "$BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS" ]; then
+      RUN_STARTED="$(date +%s)"
+      FAIL_REASON="upload"
+      log "BACKUP RETRY-UPLOAD db=${DB_NAME} file=${pending} age=${pending_age}s: the previous upload failed; uploading that dump instead of taking a new one"
+      if ! ship_offsite "$pending"; then
+        fail_backup upload 1 "off-host S3 upload FAILED again for ${pending}: the dump is NOT safely stored off this host. It is kept and uploaded again on the next run."
+      fi
+      rm -f -- "$PENDING_POINTER"
+      UPLOADED="yes"
+      FAIL_REASON="error"
+      prune_local
+      touch "$BACKUP_SUCCESS_MARKER"
+      log "BACKUP SUCCESS db=${DB_NAME} file=${pending} offsite=${UPLOADED} bytes=$(file_size "$pending") retried_upload=yes total_seconds=$(( $(date +%s) - RUN_STARTED ))"
+      return 0
+    fi
+    log "Dropping the pending-upload pointer (${pending:-invalid path}): the dump is gone or older than ${BACKUP_PENDING_UPLOAD_MAX_AGE_SECONDS}s; taking a new dump"
+    rm -f -- "$PENDING_POINTER"
   fi
 
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/old-db-host-backup.XXXXXX")"
@@ -571,47 +686,32 @@ main() {
   log "Promoted verified dump to ${BACKUP_FILE}"
 
   # -------------------------------------------------------------------------
-  # 4. Off-host upload (encrypted). If S3_BUCKET is set the upload MUST
+  # 4. Rotate local copies. Off-host (S3) retention should be handled by an
+  #    S3 lifecycle policy on the bucket, see docs/hardening/RESTORE_DRILL.md.
+  #    Partial dumps never match this pattern. Done BEFORE the upload so that a
+  #    failing upload cannot stop the rotation and let dumps pile up.
+  # -------------------------------------------------------------------------
+  prune_local
+
+  # -------------------------------------------------------------------------
+  # 5. Off-host upload (encrypted). If S3_BUCKET is set the upload MUST
   #    succeed: a backup that only lives on the same host as the DB does not
   #    survive that host's loss, so we FAIL the run rather than pretend a
-  #    local copy is enough.
+  #    local copy is enough. The dump stays on the host and the next run
+  #    uploads it again (see ship_offsite and the pending-upload pointer).
   # -------------------------------------------------------------------------
-  UPLOADED="no"
   if [ -n "$S3_BUCKET" ]; then
     FAIL_REASON="upload"
-    S3_KEY="s3://${S3_BUCKET}/${S3_PREFIX}/$(basename "$BACKUP_FILE")"
-
-    # Build the server-side-encryption arguments.
-    local sse_args=(--server-side-encryption "$S3_SSE")
-    if [ "$S3_SSE" = "aws:kms" ]; then
-      [ -n "$S3_SSE_KMS_KEY_ID" ] || die "S3_SSE=aws:kms requires S3_SSE_KMS_KEY_ID"
-      sse_args+=(--ssekms-key-id "$S3_SSE_KMS_KEY_ID")
+    if ! ship_offsite "$BACKUP_FILE"; then
+      printf '%s\n' "$BACKUP_FILE" > "$PENDING_POINTER" \
+        || warn "could not write ${PENDING_POINTER}; the next run takes a new dump instead of retrying this upload"
+      fail_backup upload 1 "off-host S3 upload FAILED for s3://${S3_BUCKET}/${S3_PREFIX}/$(basename "$BACKUP_FILE"): backup is NOT safely stored off this host. Refusing to report success with only the on-host copy (RPO would silently regress); the dump is kept and uploaded again on the next run."
     fi
-
-    command -v aws >/dev/null 2>&1 || die "S3_BUCKET is set but the aws CLI is not installed, cannot ship off-host"
-
-    log "Uploading off-host (SSE=${S3_SSE}, class=${S3_STORAGE_CLASS}): ${S3_KEY}"
-    if aws s3 cp "$BACKUP_FILE" "$S3_KEY" \
-         --storage-class "$S3_STORAGE_CLASS" \
-         "${sse_args[@]}"; then
-      UPLOADED="yes"
-      log "Off-host upload succeeded"
-    else
-      die "off-host S3 upload FAILED for ${S3_KEY}: backup is NOT safely stored. Refusing to keep only the on-host copy (RPO would silently regress)."
-    fi
+    UPLOADED="yes"
     FAIL_REASON="error"
   else
     warn "S3_BUCKET is not set: this backup is LOCAL-ONLY on $(hostname). It will NOT survive loss of this host. Set S3_BUCKET (+ AWS creds) to bound RPO."
   fi
-
-  # -------------------------------------------------------------------------
-  # 5. Rotate local copies. Off-host (S3) retention should be handled by an
-  #    S3 lifecycle policy on the bucket, see docs/hardening/RESTORE_DRILL.md.
-  #    Partial dumps never match this pattern.
-  # -------------------------------------------------------------------------
-  log "Pruning local backups older than ${RETENTION_DAYS} days"
-  find "$BACKUP_DIR" -name "${BACKUP_PREFIX}_*.sql.gz" -mtime "+${RETENTION_DAYS}" -delete
-  log "Local rotation complete"
 
   # -------------------------------------------------------------------------
   # 6. Done. The marker is touched only here, after the verified rename and

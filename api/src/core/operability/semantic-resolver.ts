@@ -109,7 +109,7 @@ export async function resolveSemanticCandidates(
   }
 
   // 2. Semantic kNN over the index.
-  //    Timed on its own (2026-09-04, LOTE AK): CANDIDATE_RESOLUTION_LATENCY_MS
+  //    Timed on its own (2026-09-04): CANDIDATE_RESOLUTION_LATENCY_MS
   //    covers embed + kNN + pool filter together, so a slow TEI and a slow
   //    index were indistinguishable in it.
   const knnStart = performance.now();

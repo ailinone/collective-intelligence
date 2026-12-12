@@ -70,6 +70,7 @@ import { PersonaExplorationStrategy } from '@/core/orchestration/strategies/pers
 import { AgenticStrategy } from '@/core/orchestration/strategies/agentic-strategy';
 import { SensitivityConsensusStrategy } from '@/core/orchestration/strategies/sensitivity-consensus-strategy';
 import { TriRoleCollectiveStrategy } from '@/core/orchestration/strategies/tri-role-collective-strategy';
+import { VerifiedCodeStrategy } from '../strategies/verified-code-strategy';
 
 /**
  * Constructor-shaped descriptor for a strategy class. Strategies vary in
@@ -121,6 +122,7 @@ const COLLECTIVE_STRATEGY_FACTORIES: Record<CollectiveStrategy, StrategyFactory>
   agentic: () => new AgenticStrategy(),
   'sensitivity-consensus': () => new SensitivityConsensusStrategy(),
   'tri-role-collective': () => new TriRoleCollectiveStrategy(),
+  'verified-code': () => new VerifiedCodeStrategy(),
 };
 
 /**

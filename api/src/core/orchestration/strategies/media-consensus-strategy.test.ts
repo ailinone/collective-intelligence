@@ -17,7 +17,7 @@
  *   - all-outliers degrades gracefully instead of throwing
  *   - `reconcileCriticResults` / `pickBestCandidate` as pure functions
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const probeMedia = vi.fn();
 const extractFrames = vi.fn();
@@ -48,6 +48,14 @@ import type { OrchestrationContext, AilinArtifact } from '@/types';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // These cases exercise the N-candidate / critic mechanics, which the best-of-N
+  // guard (enforce by default, R0-09) would otherwise reduce to one candidate and
+  // no judge. The guard has its own suite (media-consensus-strategy.bestofn-guard.test.ts).
+  vi.stubEnv('MEDIA_BESTOFN_GUARD_MODE', 'shadow');
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 const userContext = { requestId: 'r1', models: [] } as unknown as OrchestrationContext;

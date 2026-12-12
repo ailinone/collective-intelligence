@@ -18,7 +18,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { logger } from '@/utils/logger';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { getHeaderString } from '@/utils/type-guards';
-import { resolveCanonicalIdentityContext } from '@/utils/context-headers';
+import { getClientIp } from '@/utils/client-ip';
 
 const log = logger.child({ component: 'request-context' });
 const ROUTINE_LOG_SUPPRESSED_PATHS = new Set([
@@ -138,6 +138,8 @@ function logRequestCompleted(payload: {
   url: string;
   statusCode: number;
   duration: number;
+  userId?: string;
+  organizationId?: string;
   metadata: Record<string, unknown> | undefined;
 }): void {
   if (payload.statusCode >= 500) {
@@ -250,26 +252,17 @@ export function setRequestMetadata(key: string, value: unknown): void {
 const requestContextMiddleware: FastifyPluginAsync = async (fastify) => {
   fastify.addHook('onRequest', async (request, reply) => {
     const extendedRequest = request as ExtendedFastifyRequest;
-    const tenantContext = extendedRequest.tenantContext;
-    const headerContext = resolveCanonicalIdentityContext(request.headers, request.query);
     const correlationId = resolveCorrelationId(extendedRequest);
     extendedRequest.correlationId = correlationId;
 
-    // Create request context
+    // Create request context. Identity (userId / organizationId / apiKey id)
+    // is deliberately NOT read here: this hook runs before authentication, so
+    // the only candidates are caller-supplied headers/query values, which
+    // would let anyone forge the identity written to logs. The preHandler
+    // hook below fills it from what the auth middleware validated.
     const context: RequestContext = {
       requestId: request.id,
       correlationId,
-      userId:
-        tenantContext?.userId ||
-        extendedRequest.userId ||
-        headerContext.userId ||
-        getHeaderString(request.headers, 'x-user-id'),
-      organizationId:
-        tenantContext?.organizationId ||
-        extendedRequest.organizationId ||
-        headerContext.organizationId ||
-        getHeaderString(request.headers, 'x-organization-id'),
-      apiKey: getHeaderString(request.headers, 'x-api-key'),
       startTime: Date.now(),
       metadata: {},
     };
@@ -290,13 +283,25 @@ const requestContextMiddleware: FastifyPluginAsync = async (fastify) => {
           correlationId: context.correlationId,
           method: request.method,
           url: request.url,
-          userId: context.userId,
-          organizationId: context.organizationId,
-          ip: request.ip,
+          ip: getClientIp(request),
         },
         'Request received'
       );
     }
+  });
+
+  // Attach the AUTHENTICATED identity once the auth hook (preValidation) has
+  // validated it. Requests rejected before this point carry no identity.
+  fastify.addHook('preHandler', async (request) => {
+    const context = getRequestContext();
+    if (!context) {
+      return;
+    }
+    const extendedRequest = request as ExtendedFastifyRequest;
+    const tenantContext = extendedRequest.tenantContext;
+    context.userId = tenantContext?.userId || extendedRequest.userId;
+    context.organizationId = tenantContext?.organizationId || extendedRequest.organizationId;
+    context.apiKey = extendedRequest.apiKey?.id;
   });
 
   // Log response
@@ -316,6 +321,8 @@ const requestContextMiddleware: FastifyPluginAsync = async (fastify) => {
       url: request.url,
       statusCode: reply.statusCode,
       duration,
+      userId: context?.userId,
+      organizationId: context?.organizationId,
       metadata: context?.metadata,
     });
   });

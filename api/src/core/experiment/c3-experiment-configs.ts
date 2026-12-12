@@ -54,6 +54,7 @@ import {
   loadLiveBenchReasoningTasks,
 } from './experiment-dataset-loader';
 import { scoreModelFreshness } from './model-freshness';
+import { A07_TASKS, A07_TASK_INDICES, A07_CALIBRATION_TASK_INDICES } from './a07-task-set';
 import { CANONICAL_MODEL_OWNERS, classifyProviderTier, extractModelOwner } from './c3-resolvers';
 import { generateAblationMatrix } from '@/core/validation/c3/ablation-config';
 import { prisma } from '@/database/client';
@@ -674,8 +675,8 @@ export async function buildC3VerifiableMiniRun(options?: {
     name: `C3 H-A Verifiable Mini-Run — ${modes.length}-arm × ${VERIFIABLE_TASK_INDICES.length} tasks`,
     description:
       `Adjudicates pre-registered H-A on the verifiable subset (tasks ${VERIFIABLE_TASK_INDICES[0]}-` +
-      `${VERIFIABLE_TASK_INDICES[VERIFIABLE_TASK_INDICES.length - 1]}, objective answer_check → ` +
-      `best-of-N verifier armed). Arms: ${topModels.length} top-tier singles + consensus + blind-debate.`,
+      `${VERIFIABLE_TASK_INDICES[VERIFIABLE_TASK_INDICES.length - 1]}, objective answer_check graded by ` +
+      `the runner, never sent to an arm). Arms: ${topModels.length} top-tier singles + consensus + blind-debate.`,
     taskIndices: [...VERIFIABLE_TASK_INDICES],
     modes,
     repetitions: options?.repetitions ?? 3,
@@ -776,9 +777,9 @@ export async function buildC3HaHard(options?: {
       `PURE H-A test on the hard verifiable tier (tasks ${taskIndices[0] ?? '?'}-` +
       `${taskIndices[taskIndices.length - 1] ?? '?'}). ${topModels.length} singles (current frontier ` +
       `flagships — GPT-5.x/Claude Opus/Gemini Pro/Grok 4.x, whichever generation is newest in the ` +
-      `catalog — alongside the full per-provider breadth) vs verifier-armed consensus + blind-debate. ` +
-      `Isolates the best-of-N regime — the collective wins iff a diverse voter recovers what the best ` +
-      `single missed.`,
+      `catalog — alongside the full per-provider breadth) vs consensus + blind-debate, none of them ` +
+      `holding the answer check (graded by the runner only). The collective wins iff it recovers what ` +
+      `the best single missed without the answer key.`,
     taskIndices,
     modes,
     repetitions: options?.repetitions ?? 3,
@@ -972,6 +973,47 @@ export async function buildAilinHumanEvalPlus(options?: {
     maxConcurrency: 3,
     warmupExecutions: 4,
     freezeLearningDuringEval: true,
+  };
+}
+
+/**
+ * Execution-verified code (R2-02): does generate → execute → repair → select
+ * beat the best single on code whose hidden tests no arm ever sees?
+ *
+ * Same HumanEval+ universe and grading as `ailin-humaneval-plus` (sandbox
+ * pass@1 on the hidden differential harness, judge-free). The hidden tests are
+ * NEVER forwarded (anti-oracle invariant of `codeTest`), so the
+ * `verified-code` arm runs on tests it generates and cross-validates itself.
+ * Contrast arms: the benchmark singles, `critique-repair` (repair by an LLM
+ * critic, no execution) and `consensus`.
+ *
+ * Preconditions on the server under test: COLLECTIVE_EXECUTION_VERIFIER_ENABLED=true
+ * and a remote sandbox that enforces no-network (E2B_API_KEY or DAYTONA_API_KEY);
+ * without them the verified-code arm reports decision `unverified` on every task
+ * and the run measures nothing about execution. HumanEval+ is near saturation
+ * for frontier models: this config validates the mechanism end to end; the
+ * confirmatory claim needs a non-saturated, pre-registered code set.
+ */
+export async function buildAilinVerifiedCode(options?: {
+  repetitions?: number;
+  maxBudgetUsd?: number;
+  collectiveStrategies?: CollectiveStrategy[];
+  limit?: number;
+}): Promise<ExperimentConfig> {
+  const base = await buildAilinHumanEvalPlus({
+    repetitions: options?.repetitions,
+    maxBudgetUsd: options?.maxBudgetUsd,
+    limit: options?.limit,
+    collectiveStrategies: options?.collectiveStrategies ?? ['verified-code', 'critique-repair', 'consensus'],
+  });
+  return {
+    ...base,
+    name: `Ailin¹ Verified Code — ${base.modes.length}-arm × ${base.tasks?.length ?? base.taskIndices.length} HumanEval+ problems`,
+    description:
+      'R2-02 mechanism check: verified-code (generate, sandbox-execute, repair, select; self-generated ' +
+      'and cross-validated tests, hidden tests never forwarded) vs the benchmark singles, critique-repair ' +
+      'and consensus; graded post-hoc by sandbox pass@1 on the hidden HumanEval+ harness. Requires ' +
+      'COLLECTIVE_EXECUTION_VERIFIER_ENABLED=true and an isolated sandbox (E2B or Daytona) on the server.',
   };
 }
 
@@ -1260,8 +1302,8 @@ export async function buildC3CanvasPhysics(options?: {
     description:
       `Collective-vs-single on self-contained HTML5 canvas physics scenes ` +
       `(tasks ${taskIndices[0] ?? '?'}-${taskIndices[taskIndices.length - 1] ?? '?'}). ` +
-      `Structural full-text verifier (has <canvas>/getContext/requestAnimationFrame) arms ` +
-      `best-of-N; the judge scores physics plausibility. ${topModels.length} singles (current ` +
+      `Structural full-text check (has <canvas>/getContext/requestAnimationFrame) graded by the ` +
+      `runner, never sent to an arm; the judge scores physics plausibility. ${topModels.length} singles (current ` +
       `frontier flagships + full provider breadth) + ${strategies.join(', ')}.`,
     taskIndices,
     modes,
@@ -1728,7 +1770,7 @@ export function buildC3FrontierHaTopup(options?: {
     name: `C3 Frontier H-A Top-up — 3 collectives × ${VERIFIABLE_TASK_INDICES.length} verifiable tasks`,
     description:
       'Collectives-only top-up of the 9590ff41 frontier supplement on the verifiable subset ' +
-      '(116-125, answer_check → best-of-N verifier armed). Completes the H-A sample the ' +
+      '(116-125, answer_check graded by the runner, never sent to an arm). Completes the H-A sample the ' +
       'arm-budget skips truncated. Pool with 9590ff41 singles only under the SAME pinned judge.',
     taskIndices: [...VERIFIABLE_TASK_INDICES],
     modes,
@@ -2230,6 +2272,264 @@ export function buildC3AblationPilot(options?: {
 }
 
 /**
+ * A07 — THE COORDINATION-DIVIDEND EXPERIMENT (2026-10-23, cfm-v2).
+ *
+ * Pre-registered in reports/experiments/A07-PREREGISTRATION.md; design
+ * amendments documented there and in the run report. Primary estimand:
+ *   D = P(correct)_collective − P(correct)_best-single
+ * on 40 NEW verifiable instances (indices 200-239, A07_TASKS) never run
+ * through any arm before, graded by the objective F08 checker (answerCheck
+ * semantics mirrored offline in reports/experiments/c3_answer_specs.py).
+ *
+ * Causal ladder (4 points, amended from the prereg's A2/A3/A4):
+ *   A0/A0b  — best frontier single + first of ANOTHER family (runtime, 3 reps)
+ *   A3n     — self-consistency majority@3, computed OFFLINE from A0's reps
+ *   A4v-app — verifier-selection@3, computed OFFLINE from A0's reps
+ *             (conservative: underestimates a runtime verifier-selection arm)
+ *   A12     — oracle any-pass@3, computed OFFLINE (diagnostic headroom only)
+ *   A8      — heterogeneous consensus + verifier (runtime, dynamic pool)
+ *   A2v     — critique-repair forced-pool [A0, A0b] (runtime, verifier-gated
+ *             repair loop; 2 families forced because critique-repair needs
+ *             >=2 pool models and same-family pairs would confound diversity)
+ *
+ * Amended design decisions (pre-run, documented as amendments in the run
+ * report):
+ *   1. A8≡A9 collapsed — the CFM-v2 program PRs did not change runtime;
+ *      the production baseline IS the post-program stack.
+ *   2. FOUR separate configs, each with its own FULL budget bucket. The
+ *      CreditGovernor splits maxBudgetUsd into per-arm buckets (#arms),
+ *      which in July starved exactly the expensive collective arms. One
+ *      strategy per config keeps every arm's bucket whole.
+ *   3. Difficulty mix 55% medium/high as frozen (18 low / 20 medium /
+ *      2 high — harder than the prereg's ~40%, short of the ~65% planned
+ *      amendment; recorded as the effective amendment in the run report).
+ *      The 55-85% calibration gate still guards discrimination.
+ *   4. Judge pinned NON-competitor (deepseek-v4-pro — same instrument as
+ *      July, workflow enforces the pin for all four a07-* keys). All 40
+ *      tasks are answerCheck-gradable, so the objective checker dominates
+ *      scoring; the judge pin keeps qualitative fields protocol-comparable.
+ *
+ * Sequencing (operator, all via workflow_dispatch on main):
+ *   price snapshot → a07-calibration (GATE 55-85%) → a07-singles →
+ *   a07-consensus → a07-critique-repair. Offline analysis pairs A8/A2v
+ *   against A0 by task with McNemar + Holm (2 primary comparisons).
+ */
+async function resolveA07FrontierPair(): Promise<{
+  a0: { id: string; displayName: string; provider: string; family: string };
+  a0b: { id: string; displayName: string; provider: string; family: string } | null;
+}> {
+  const frontier = await resolveFrontierModels({ maxModels: 4 });
+  if (frontier.length === 0) {
+    throw new Error(
+      'A07 requires at least one frontier single, but resolveFrontierModels() elected none ' +
+        '(catalog/credits/operability gates all refused). Pin explicitly via EXPERIMENT_FRONTIER_MODEL_IDS ' +
+        'or investigate the frontier election logs before dispatching A07.'
+    );
+  }
+  const a0 = frontier[0];
+  const a0b = frontier.find((m) => m.family !== a0.family) ?? null;
+  return { a0, a0b };
+}
+
+/**
+ * A07 calibration probe — GATE for the whole experiment.
+ *
+ * A0 alone on 10 stratified JULY spec tasks (3 easy + 4 medium + 3 hard,
+ * indices in A07_CALIBRATION_TASK_INDICES, outside 200-239) × 3 reps.
+ * Amendment #8 gate (prereg §14), replacing the single-rep blended 55-85%
+ * band that missed in both directions (terra 0.500/0.900, luna 0.900):
+ *   - HEALTH: easy anchors (117/120/123) ≥ 6/9 across the 3 reps — a lower
+ *     aggregate indicts provider/judge/checker health, not difficulty;
+ *   - DISCRIMINATION: the discriminative core (134/133/131/132/146/152/150,
+ *     21 observations) must land in 20-85%. Above 85% → ceiling compression
+ *     risk (tasks too easy for the frontier); below 20% → floor effect
+ *     (arm differences cannot express).
+ * The core basis is where the gate's signal actually lives: 134 and 152 are
+ * the only July indices the current frontier consistently fails (terra 0/3
+ * and A0 1/4 respectively), while anchors are pool-100% and dominate the
+ * blended metric. 30 execs, warmup 0 — still cheap (~$0.09 observed).
+ */
+export async function buildA07Calibration(options?: {
+  maxBudgetUsd?: number;
+}): Promise<ExperimentConfig> {
+  const { a0 } = await resolveA07FrontierPair();
+  const modes: ModeConfig[] = [
+    {
+      mode: 'single-model',
+      modelId: a0.id,
+      displayName: `A07-A0 ${a0.displayName} (${a0.provider}, frontier ${a0.family})`,
+      requiredCapabilities: ['chat'],
+      qualityTarget: 0.95,
+    },
+  ];
+  return {
+    name: `A07 Calibration — A0 ${a0.id} × ${A07_CALIBRATION_TASK_INDICES.length} July tasks ×3 reps (Amendment #8 core gate 20-85%)`,
+    description:
+      `A07 gate (prereg Amendment #8): best frontier single (${a0.id}) on the stratified July ` +
+        `calibration probe (indices ${A07_CALIBRATION_TASK_INDICES.join(',')}), 3 reps each. ` +
+        'HEALTH: anchors 117/120/123 >= 6/9. DISCRIMINATION: discriminative core ' +
+        '(134/133/131/132/146/152/150, 21 obs) inside 20-85% — outside blocks the main A07 ' +
+        'dispatch (ceiling compression or floor effect). Judge pinned non-competitor (workflow gate).',
+    taskIndices: [...A07_CALIBRATION_TASK_INDICES],
+    modes,
+    repetitions: 3,
+    maxBudgetUsd: options?.maxBudgetUsd ?? 8,
+    delayBetweenCallsMs: 2000,
+    maxConcurrency: 3,
+    warmupExecutions: 0,
+    freezeLearningDuringEval: true,
+  };
+}
+
+/**
+ * A07 singles — the frontier baseline ladder (A0, A0b) on the NEW 200-239 set.
+ *
+ * 2 arms × 40 tasks × 3 reps. The 3 reps of A0 feed the OFFLINE arms of the
+ * causal ladder (A3n majority@3, A4v-approx verifier-selection@3, A12 oracle
+ * any-pass@3) at zero extra runtime cost. A0b (first elected frontier model
+ * of a DIFFERENT family) degrades gracefully: if no second family is
+ * electable the config still runs A0 alone and the run report records that
+ * A2v's forced pool was unbuildable (its config throws instead — see below).
+ */
+export async function buildA07Singles(options?: {
+  repetitions?: number;
+  maxBudgetUsd?: number;
+}): Promise<ExperimentConfig> {
+  const { a0, a0b } = await resolveA07FrontierPair();
+  const modes: ModeConfig[] = [
+    {
+      mode: 'single-model',
+      modelId: a0.id,
+      displayName: `A07-A0 ${a0.displayName} (${a0.provider}, frontier ${a0.family})`,
+      requiredCapabilities: ['chat'],
+      qualityTarget: 0.95,
+    },
+  ];
+  if (a0b) {
+    modes.push({
+      mode: 'single-model',
+      modelId: a0b.id,
+      displayName: `A07-A0b ${a0b.displayName} (${a0b.provider}, frontier ${a0b.family})`,
+      requiredCapabilities: ['chat'],
+      qualityTarget: 0.95,
+    });
+  }
+  const reps = options?.repetitions ?? 3;
+  return {
+    name: `A07 Singles — ${modes.length} frontier arms × ${A07_TASK_INDICES.length} new tasks × ${reps} reps`,
+    description:
+      `A07 frontier baseline: A0=${a0.id}${a0b ? `, A0b=${a0b.id} (${a0b.family})` : ' (NO second family electable — A2v pool unbuildable)'}. ` +
+        '3 reps of A0 feed the offline ladder arms (majority@3, verifier-selection@3, oracle@3). ' +
+        'Judge pinned non-competitor (workflow gate).',
+    taskIndices: [...A07_TASK_INDICES],
+    tasks: A07_TASKS,
+    modes,
+    repetitions: reps,
+    maxBudgetUsd: options?.maxBudgetUsd ?? 55,
+    delayBetweenCallsMs: 2000,
+    maxConcurrency: 3,
+    warmupExecutions: 2,
+    freezeLearningDuringEval: true,
+  };
+}
+
+/**
+ * A07 consensus (A8) — heterogeneous collective + verifier on the NEW set.
+ *
+ * 1 arm × 40 tasks × 3 reps (power, exact McNemar on the 40 AND-collapsed
+ * pairs: ~13% at a true +10pp, 80% needs ~+25pp; Amendment #9), dynamic pool (runtime selects >=3
+ * heterogeneous models), answerCheck-armed best-of-N verification
+ * (adaptive fanout starts at the minimal panel and grows only while
+ * nobody passes). This is the PRIMARY collective arm of the experiment —
+ * the one the pre-registered superiority gate refers to.
+ */
+export async function buildA07Consensus(options?: {
+  repetitions?: number;
+  maxBudgetUsd?: number;
+}): Promise<ExperimentConfig> {
+  const { a0 } = await resolveA07FrontierPair(); // gate: frontier resolvable at all
+  const modes: ModeConfig[] = [
+    {
+      mode: 'collective',
+      strategy: 'consensus',
+      qualityTarget: 1.0,
+      requiredCapabilities: ['chat'],
+      displayName: 'A07-A8 consensus (heterogeneous dynamic pool, no answer key)',
+    },
+  ];
+  const reps = options?.repetitions ?? 3;
+  return {
+    name: `A07 Consensus — A8 collective × ${A07_TASK_INDICES.length} new tasks × ${reps} reps`,
+    description:
+      `A07 primary collective arm: consensus without the answer key (answer_check graded by the runner on all ${A07_TASK_INDICES.length} tasks, ` +
+        'adaptive fanout). 3 reps per F2 (80 paired obs ≈ 37% power at +10pp MDE; 3 reps ≈ 80%). ' +
+        'Baseline for comparison is A07-Singles (A0=' +
+        a0.id +
+        ') under the same judge pin. Judge pinned non-competitor (workflow gate).',
+    taskIndices: [...A07_TASK_INDICES],
+    tasks: A07_TASKS,
+    modes,
+    repetitions: reps,
+    maxBudgetUsd: options?.maxBudgetUsd ?? 45,
+    delayBetweenCallsMs: 2000,
+    maxConcurrency: 3,
+    warmupExecutions: 2,
+    freezeLearningDuringEval: true,
+  };
+}
+
+/**
+ * A07 critique-repair (A2v) — forced-pool [A0, A0b] repair loop on the NEW set.
+ *
+ * 1 arm × 40 tasks × 3 reps (F2). critique-repair requires >=2 pool models, so the
+ * pool is forced to exactly the two baseline singles [A0, A0b]: SAME models
+ * as the single arms, DIFFERENT coordination (critique → repair → verifier
+ * gate). This isolates coordination value from model-pool value — any uplift
+ * over A0/A0b cannot come from better members, only from the loop. Throws if
+ * no two-family frontier pair is electable (running it same-family would
+ * confound the diversity channel the arm exists to test).
+ */
+export async function buildA07CritiqueRepair(options?: {
+  repetitions?: number;
+  maxBudgetUsd?: number;
+}): Promise<ExperimentConfig> {
+  const { a0, a0b } = await resolveA07FrontierPair();
+  if (!a0b) {
+    throw new Error(
+      `A07 critique-repair requires a two-FAMILY frontier pair but only the ${a0.family} family is electable ` +
+        `(A0=${a0.id}). Pin a second family via EXPERIMENT_FRONTIER_MODEL_IDS or skip A2v and record the gap.`
+    );
+  }
+  const modes: ModeConfig[] = [
+    {
+      mode: 'forced-pool-collective',
+      strategy: 'critique-repair',
+      forcedModelPool: [a0.id, a0b.id],
+      displayName: `A07-A2v critique-repair forced [${a0.id}, ${a0b.id}]`,
+      qualityTarget: 1.0,
+      requiredCapabilities: ['chat'],
+    },
+  ];
+  const reps = options?.repetitions ?? 3;
+  return {
+    name: `A07 Critique-Repair — A2v forced [${a0.id}, ${a0b.id}] × ${A07_TASK_INDICES.length} new tasks × ${reps} reps`,
+    description:
+      `A07 coordination-isolation arm: critique-repair over the SAME two frontier singles as the baseline arms ` +
+        `([${a0.id} (${a0.family}), ${a0b.id} (${a0b.family})]) — uplift over the singles is coordination, not pool. ` +
+        '3 reps per F2 power. Judge pinned non-competitor (workflow gate).',
+    taskIndices: [...A07_TASK_INDICES],
+    tasks: A07_TASKS,
+    modes,
+    repetitions: reps,
+    maxBudgetUsd: options?.maxBudgetUsd ?? 42,
+    delayBetweenCallsMs: 2000,
+    maxConcurrency: 3,
+    warmupExecutions: 2,
+    freezeLearningDuringEval: true,
+  };
+}
+
+/**
  * Single source of truth: maps every C3 config key to its builder.
  *
  * This map is the ONLY place that lists which configs exist. Both
@@ -2281,6 +2581,10 @@ export const C3_CONFIG_BUILDERS: Record<
   // (sandbox pass@1). Directly comparable to 'ailin-humaneval'.
   'ailin-humaneval-plus': (opts) =>
     buildAilinHumanEvalPlus(opts as Parameters<typeof buildAilinHumanEvalPlus>[0]),
+  // R2-02: execution-verified code (generate → execute → repair → select) on
+  // the HumanEval+ universe, hidden tests never forwarded. See the builder.
+  'ailin-verified-code': (opts) =>
+    buildAilinVerifiedCode(opts as Parameters<typeof buildAilinVerifiedCode>[0]),
   'ailin-gsm8k': (opts) => buildAilinGsm8k(opts as Parameters<typeof buildAilinGsm8k>[0]),
   // LiveBench reasoning (2026-07-24): contamination-free, ORACLE-FREE reasoning
   // axis — LiveBench's own vendored scorers grade a held-out ground truth that is
@@ -2442,6 +2746,19 @@ export const C3_CONFIG_BUILDERS: Record<
     buildC3AdversarialRobustness(opts as Parameters<typeof buildC3AdversarialRobustness>[0]),
   'c3-adversarial-pilot': (opts) =>
     buildC3AdversarialPilot(opts as Parameters<typeof buildC3AdversarialPilot>[0]),
+  // A07 — the coordination-dividend experiment (2026-10-23, cfm-v2). FOUR
+  // configs, one per phase, each with its own FULL budget bucket (the
+  // CreditGovernor splits maxBudget across arms — one strategy per config
+  // keeps collective buckets whole; July's topup lesson). Dispatch order:
+  // calibration (gate) → singles → consensus → critique-repair.
+  'a07-calibration': (opts) =>
+    buildA07Calibration(opts as Parameters<typeof buildA07Calibration>[0]),
+  'a07-singles': (opts) =>
+    buildA07Singles(opts as Parameters<typeof buildA07Singles>[0]),
+  'a07-consensus': (opts) =>
+    buildA07Consensus(opts as Parameters<typeof buildA07Consensus>[0]),
+  'a07-critique-repair': (opts) =>
+    buildA07CritiqueRepair(opts as Parameters<typeof buildA07CritiqueRepair>[0]),
 };
 
 /**

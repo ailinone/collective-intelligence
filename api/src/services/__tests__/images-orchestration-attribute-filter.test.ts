@@ -9,7 +9,7 @@
 
 /**
  * ImagesOrchestrationService — attribute-aware candidate pre-filter (Task 10,
- * LOTE AZ 2026-09-23).
+ * 2026-09-23).
  *
  * Wires the generic `canSatisfyCapabilityAttributes` dispatcher into
  * `resolveImageCatalog`, mirroring `video-orchestration-service.ts`'s

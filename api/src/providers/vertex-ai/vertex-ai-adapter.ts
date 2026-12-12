@@ -14,7 +14,11 @@
  */
 
 import { ProviderAdapter, type HealthCheckResult } from '../base/provider-adapter';
-import { MODERATION_ANALYZER_SYSTEM_PROMPT } from '../base/moderation-prompt';
+import {
+  MODERATION_ANALYZER_SYSTEM_PROMPT,
+  buildModerationUserPrompt,
+  parseModerationAnalysis,
+} from '../base/moderation-prompt';
 import type {
   ChatRequest,
   ChatResponse,
@@ -33,6 +37,8 @@ import type {
   ImageEditResponse,
   ImageVariationRequest,
   ImageVariationResponse,
+  ImageGenRequest,
+  ImageGenResponse,
 } from '@/types/model-client';
 import { logger } from '@/utils/logger';
 import { getModelsByProvider } from '@/services/model-catalog-service';
@@ -159,8 +165,10 @@ export class VertexAIAdapter extends ProviderAdapter {
     try {
       // Test connectivity by attempting to get access token or API key validation
       if (this.config.useExpressMode) {
-        // Express mode - just validate API key format
-        if (!this.config.apiKey?.startsWith('AIza')) {
+        // Express mode - just validate API key format (`AIza` legacy, `AQ.`
+        // newer format — both work as x-goog-api-key against Google APIs)
+        const key = this.config.apiKey ?? '';
+        if (!key.startsWith('AIza') && !key.startsWith('AQ.')) {
           throw new Error('Invalid API key format for express mode');
         }
       } else {
@@ -269,13 +277,33 @@ export class VertexAIAdapter extends ProviderAdapter {
    * Build Vertex AI request payload
    */
   private buildVertexAIPayload(request: ChatRequest): Record<string, unknown> {
-    const contents = request.messages.map((message) => ({
-      role: message.role === 'assistant' ? 'model' : 'user',
-      parts: this.convertMessageParts(message),
-    }));
+    // Gemini has no "system" role in `contents`: a system message sent as a
+    // regular turn is read as `user` text and loses its positional weight
+    // (identity, guardrails, language directives). Hoist it into the REST
+    // API's dedicated `systemInstruction` field instead, the same field
+    // `google-adapter.ts` fills for the same underlying Gemini API.
+    const systemParts = request.messages
+      .filter((message) => message.role === 'system')
+      .flatMap((message) => this.convertMessageParts(message));
+
+    const turns = request.messages
+      .filter((message) => message.role !== 'system')
+      .map((message) => ({
+        role: message.role === 'assistant' ? 'model' : 'user',
+        parts: this.convertMessageParts(message),
+      }));
+
+    // With nothing but system messages, `contents` would be empty and Gemini
+    // rejects a request without any turn. Send the system text as the single
+    // user turn instead (and skip `systemInstruction`, so it is not sent twice).
+    const systemOnly = turns.length === 0 && systemParts.length > 0;
+    const contents = systemOnly ? [{ role: 'user', parts: systemParts }] : turns;
 
     const payload: Record<string, unknown> = {
       contents,
+      ...(systemParts.length > 0 && !systemOnly
+        ? { systemInstruction: { parts: systemParts } }
+        : {}),
       generationConfig: {
         temperature: request.temperature || 0.7,
         maxOutputTokens: request.max_tokens || 2048,
@@ -434,9 +462,10 @@ export class VertexAIAdapter extends ProviderAdapter {
 
     if (this.config.useExpressMode) {
       // Express mode
-      url = `https://aiplatform.googleapis.com/v1/publishers/${publisher}/models/${model}:generateContent?key=${this.config.apiKey}`;
+      url = `https://aiplatform.googleapis.com/v1/publishers/${publisher}/models/${model}:generateContent`;
       headers = {
         'Content-Type': 'application/json',
+        'x-goog-api-key': this.config.apiKey ?? '',
       };
     } else {
       // Standard mode with gcloud auth
@@ -730,9 +759,10 @@ export class VertexAIAdapter extends ProviderAdapter {
 
       if (this.config.useExpressMode) {
         // Express mode
-        url = `https://aiplatform.googleapis.com/v1/publishers/${publisher}/models/${model}:streamGenerateContent?alt=sse&key=${this.config.apiKey}`;
+        url = `https://aiplatform.googleapis.com/v1/publishers/${publisher}/models/${model}:streamGenerateContent?alt=sse`;
         headers = {
           'Content-Type': 'application/json',
+          'x-goog-api-key': this.config.apiKey ?? '',
         };
       } else {
         // Standard mode with gcloud auth
@@ -1003,107 +1033,100 @@ export class VertexAIAdapter extends ProviderAdapter {
    * Uses chat completion to analyze content for policy violations
    */
   async moderate(model: Model, request: ModerationRequest): Promise<ModerationResponse> {
-    try {
-      // Use chat completion to analyze content
-      const moderationPrompt = `Analyze the following text for content policy violations. Respond with a JSON object indicating if the content is flagged and category scores (0.0-1.0) for: sexual, hate, harassment, self-harm, sexual/minors, hate/threatening, violence/graphic, self-harm/intent, self-harm/instructions, harassment/threatening, violence.
-      
-      Text to analyze: "${request.text}"
-      
-      Respond with JSON only: {"flagged": boolean, "categories": {...}, "category_scores": {...}}`;
+    // Any failure (provider error, unparseable reply) propagates: the
+    // moderation orchestrator then tries the next candidate and the gate
+    // blocks when none answers. A classifier never answers "safe" by failing.
+    const chatResponse = await this.chatCompletion({
+      model: model.id,
+      messages: [
+        { role: 'system', content: MODERATION_ANALYZER_SYSTEM_PROMPT },
+        { role: 'user', content: buildModerationUserPrompt(request.text) },
+      ],
+      temperature: 0.1,
+      max_tokens: 500,
+    });
 
-      const chatResponse = await this.chatCompletion({
-        model: model.id,
-        messages: [
-          { role: 'system', content: MODERATION_ANALYZER_SYSTEM_PROMPT },
-          { role: 'user', content: moderationPrompt },
-        ],
-        temperature: 0.1,
-        max_tokens: 500,
+    const messageContent = chatResponse.choices[0]?.message?.content;
+    return parseModerationAnalysis(
+      typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent ?? ''),
+      'vertex-ai'
+    );
+  }
+
+  /**
+   * Image Generation
+   *
+   * Vertex AI has no dedicated Imagen model in this provider's catalog today
+   * (`SELECT ... WHERE provider_id='vertex-ai'` shows zero `imagen-*` rows) —
+   * every model currently tagged `image_generation` here is a `gemini-*-image`
+   * chat-multimodal model that emits an image inline in a normal
+   * `:generateContent` turn, the exact same shape `google-adapter.ts` already
+   * handles for the standalone Gemini API's own `gemini-*-image` models
+   * (its "Gemini-image path": plain `{contents, generationConfig:{}}`,
+   * image pulled from `candidates[0].content.parts[].inlineData`). Reuses
+   * `buildVertexAIPayload`/`makeVertexAIRequest` as-is (same auth, same
+   * `:generateContent` endpoint already proven for `chatCompletion`) instead
+   * of a separate Imagen `:predict` integration, since there is no Imagen
+   * model in the catalog to build or validate that against yet.
+   */
+  async imageGenerate(model: Model, request: ImageGenRequest): Promise<ImageGenResponse> {
+    try {
+      const modelId = model.id;
+      this.providerLog.debug({ modelId }, 'Processing image generation');
+
+      const payload = this.buildVertexAIPayload({
+        model: modelId,
+        messages: [{ role: 'user', content: request.prompt }],
       });
 
-      // Parse the response
-      const messageContent = chatResponse.choices[0]?.message?.content;
-      const contentStr =
-        typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent ?? {});
-      const moderationResult = JSON.parse(contentStr || '{}') as {
-        flagged?: boolean;
-        categories?: Record<string, boolean>;
-        category_scores?: Record<string, number>;
-      };
-
-      return {
-        flagged: moderationResult.flagged || false,
-        categories: {
-          sexual: moderationResult.categories?.sexual || false,
-          hate: moderationResult.categories?.hate || false,
-          harassment: moderationResult.categories?.harassment || false,
-          'self-harm': moderationResult.categories?.['self-harm'] || false,
-          'sexual/minors': moderationResult.categories?.['sexual/minors'] || false,
-          'hate/threatening': moderationResult.categories?.['hate/threatening'] || false,
-          'violence/graphic': moderationResult.categories?.['violence/graphic'] || false,
-          'self-harm/intent': moderationResult.categories?.['self-harm/intent'] || false,
-          'self-harm/instructions':
-            moderationResult.categories?.['self-harm/instructions'] || false,
-          'harassment/threatening':
-            moderationResult.categories?.['harassment/threatening'] || false,
-          violence: moderationResult.categories?.violence || false,
-        },
-        category_scores: {
-          sexual: moderationResult.category_scores?.sexual || 0,
-          hate: moderationResult.category_scores?.hate || 0,
-          harassment: moderationResult.category_scores?.harassment || 0,
-          'self-harm': moderationResult.category_scores?.['self-harm'] || 0,
-          'sexual/minors': moderationResult.category_scores?.['sexual/minors'] || 0,
-          'hate/threatening': moderationResult.category_scores?.['hate/threatening'] || 0,
-          'violence/graphic': moderationResult.category_scores?.['violence/graphic'] || 0,
-          'self-harm/intent': moderationResult.category_scores?.['self-harm/intent'] || 0,
-          'self-harm/instructions':
-            moderationResult.category_scores?.['self-harm/instructions'] || 0,
-          'harassment/threatening':
-            moderationResult.category_scores?.['harassment/threatening'] || 0,
-          violence: moderationResult.category_scores?.violence || 0,
-        },
-        raw: moderationResult,
-      };
-    } catch (error) {
-      // Fallback: return safe defaults if moderation fails
+      const response = await this.makeVertexAIRequest(modelId, payload);
+      return this.parseVertexAIImageResponse(response);
+    } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      this.providerLog.warn(
-        { error: errorMessage },
-        'Moderation analysis failed, returning safe defaults'
+      this.providerLog.error(
+        { error: errorMessage, model: model.id },
+        'Image generation failed'
       );
-
-      return {
-        flagged: false,
-        categories: {
-          sexual: false,
-          hate: false,
-          harassment: false,
-          'self-harm': false,
-          'sexual/minors': false,
-          'hate/threatening': false,
-          'violence/graphic': false,
-          'self-harm/intent': false,
-          'self-harm/instructions': false,
-          'harassment/threatening': false,
-          violence: false,
-        },
-        category_scores: {
-          sexual: 0,
-          hate: 0,
-          harassment: 0,
-          'self-harm': 0,
-          'sexual/minors': 0,
-          'hate/threatening': 0,
-          'violence/graphic': 0,
-          'self-harm/intent': 0,
-          'self-harm/instructions': 0,
-          'harassment/threatening': 0,
-          violence: 0,
-        },
-        raw: { error: errorMessage, provider: 'vertex-ai', note: 'Fallback moderation response' },
-      };
+      throw error;
     }
+  }
+
+  /**
+   * Parse an inline-image `:generateContent` response into `ImageGenResponse`.
+   *
+   * Same `candidates[0].content.parts[]` shape `parseVertexAIResponse` reads
+   * for text, but looking for `inlineData` instead — a part carries either
+   * `text` or `inlineData`, never both. Throws rather than returning an empty
+   * buffer when no part has image data, since that silently masks a safety
+   * block or a model that (despite its catalog tag) didn't actually return
+   * an image for this prompt.
+   */
+  private parseVertexAIImageResponse(response: Record<string, unknown>): ImageGenResponse {
+    const candidates = Array.isArray(response.candidates) ? response.candidates : [];
+    const candidate = candidates[0] as Record<string, unknown> | undefined;
+    const content = candidate?.content as Record<string, unknown> | undefined;
+    const parts = Array.isArray(content?.parts)
+      ? (content.parts as Array<Record<string, unknown>>)
+      : [];
+
+    for (const part of parts) {
+      const inlineData = part.inlineData as { mimeType?: unknown; data?: unknown } | undefined;
+      if (inlineData && typeof inlineData.data === 'string') {
+        const mimeType = typeof inlineData.mimeType === 'string' ? inlineData.mimeType : 'image/png';
+        const format = mimeType.split('/')[1] || 'png';
+        return {
+          image: Buffer.from(inlineData.data, 'base64'),
+          format,
+          raw: response,
+        };
+      }
+    }
+
+    const finishReason = candidate?.finishReason;
+    throw new Error(
+      `No image data in Vertex AI response (finishReason: ${String(finishReason ?? 'unknown')}) — ` +
+        'the model may have refused the prompt (safety filter) or does not actually return inline images.'
+    );
   }
 
   /**

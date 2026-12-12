@@ -147,7 +147,7 @@ describe('GroqAdapter — getExtraChatPayloadFields hook', () => {
   });
 
   it('falls back to the canonical cross-provider reasoning_effort when the request carries no Groq-specific field', () => {
-    // The canonical ChatRequest.reasoning_effort field (LOTE AZ,
+    // The canonical ChatRequest.reasoning_effort field (
     // @/utils/reasoning-effort) lives at the top level, exactly where the
     // "flat fields" path above already looks — this is really the same
     // field, confirmed explicitly so the canonical contract stays covered

@@ -9,11 +9,11 @@
 
 /**
  * Unit tests — LLAMA_API_KEY resolves from the `meta-key` GCP secret
- * candidate (LOTE AM, 2026-09-08).
+ * candidate (2026-09-08).
  *
  * ## Why this test exists
  *
- * LOTE AK (2026-09-04) absorbed the duplicate `meta` catalog row into
+ * A catalog consolidation pass (2026-09-04) absorbed the duplicate `meta` catalog row into
  * `llama` (see `providers.catalog.ts` providerId 'llama': `aliases:
  * ['llama-api', 'meta', 'meta-ai']`) because both rows described the same
  * service and `meta` pointed at the wrong (docs, not API) host. That merge

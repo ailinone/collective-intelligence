@@ -11,7 +11,7 @@
  * Invariant: every multipart/form-data route must bypass Fastify's JSON body
  * validator.
  *
- * Live-traffic finding (LOTE AN). Fastify compiles the route's `schema.body`
+ * Live-traffic finding. Fastify compiles the route's `schema.body`
  * into an Ajv validator that runs BEFORE the body parser. `@fastify/multipart`
  * is registered in stream mode (`src/server.ts`), so its parser calls `done()`
  * without a value and `request.body` stays `undefined`. A route that declares

@@ -9,6 +9,15 @@
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { config } from '@/config';
+import { trackChatUsage } from '@/services/billing-usage-tracker';
+import { paidRouteGuard, settlePaidRequest } from '@/services/paid-route-admission';
+import { tokensFromChars } from '@/services/paid-route-estimates';
+import {
+  CAPABILITY_ASSUMED_COMPLETION_TOKENS,
+  classifyCapabilityCost,
+  estimateCapabilityWork,
+  extractCapabilityUsage,
+} from '@/routes/capabilities/capability-paid-estimate';
 import { logger } from '@/utils/logger';
 import {
   authenticate as authenticateRequest,
@@ -26,9 +35,15 @@ import {
   resolveMediaPlanRouting,
   resolveEffectiveMediaPlannerEnabled,
 } from '@/core/orchestration/strategies/media-planner-gate';
-import { buildMediaCritics } from '@/core/orchestration/strategies/media-critics-factory';
+import {
+  buildMediaCritics,
+  QUALITY_JUDGING_DISABLED_REASON,
+} from '@/core/orchestration/strategies/media-critics-factory';
 import { buildDocumentCritics } from '@/core/orchestration/strategies/document-critics-factory';
 import { DocumentReviewStrategy } from '@/core/orchestration/strategies/document-review-strategy';
+import { createMediaFileInvoker } from '@/core/orchestration/strategies/media-file-invoker';
+import { PLANNER_UNIVERSAL_GENERATION_CAPABILITIES } from '@/core/orchestration/strategies/media-planner-types';
+import { getOrchestrationEngine } from '@/core/orchestration/orchestration-engine';
 import { withExecutionSystemPrompt } from '@/core/orchestration/execution-system-prompt';
 import { AudioOrchestrationService } from '@/services/audio-orchestration-service';
 import { MusicOrchestrationService } from '@/services/music-orchestration-service';
@@ -70,7 +85,7 @@ import { executeRouteWithRetry } from '@/utils/route-retry';
 import {
   isExternalEffectCategory,
   toolRegistry,
-  CHAT_AUTO_EXECUTE_BLOCKED_TOOLS,
+  resolveTenantAgentToolNames,
 } from '@/core/tools/tool-registry';
 import type { ToolExecutionContext } from '@/services/advanced-tool-execution-service';
 import { getToolsBaseDir } from '@/utils/tools-workspace-guard';
@@ -85,10 +100,12 @@ import {
   CodeExecutionDisabledError,
   CodeExecutionValidationError,
 } from '@/core/sandbox/code-execution';
+import { evaluateCollectiveStrategyGate } from '@/core/coordination/collective-strategy-gate';
+import { moderationGuard } from '@/services/inference-moderation-gate';
 
 const log = logger.child({ module: 'capabilities-routes' });
 
-// Exported for MediaPlannerStrategy (LOTE AT, Part 2): its capability
+// Exported for MediaPlannerStrategy: its capability
 // dispatcher is typed against these so a real `executeCapabilityByPlan`
 // call (bound to a live FastifyRequest at the route layer, see the
 // `/v1/capabilities/media-plan/execute` route below) can be injected
@@ -152,12 +169,12 @@ const SEARCH_CAPABILITIES = new Set<ModelCapability>([
 /**
  * Capabilities the sandbox-workflow mode may serve.
  *
- * `computer_use`, `agents` and `mcp` were members until LOTE AP. That made
+ * `computer_use`, `agents` and `mcp` were once members. That made
  * `POST /v1/capabilities/computer_use/execute` run whatever `code` field the
  * caller supplied through `CodeExecutionService` — a capability meaning
  * "control a GUI" executing arbitrary code, on `LocalProcessSandbox`
  * (child_process.spawn on the API host) whenever no isolated backend is
- * configured. They stay OUT of this set permanently: as of LOTE AV they have
+ * configured. They stay OUT of this set permanently: they have
  * their own real executor, `executeAgenticSandboxMode` (mode
  * `'agentic_sandbox'`, built on the isolated Docker sandbox in
  * `core/sandbox/container-sandbox.ts`), which is deliberately a different
@@ -176,7 +193,7 @@ const CODE_CAPABILITIES = new Set<ModelCapability>([
 ]);
 
 /**
- * Capabilities served by `executeAgenticSandboxMode` (ADR-024, LOTE AV).
+ * Capabilities served by `executeAgenticSandboxMode` (ADR-024).
  * Each is individually gated by its own default-off flag
  * (`sandbox-policy.ts`); the dispatch branch and the isolated Docker sandbox
  * are shared, but a flag being off makes only THAT capability unavailable.
@@ -252,7 +269,8 @@ const REALTIME_STREAM_ONLY = new Set<ModelCapability>([
 ]);
 
 /**
- * LOTE AP. All three declared `executionPath: ['native_adapter', ...]` in the
+ * These branches were added because all three declared
+ * `executionPath: ['native_adapter', ...]` in the
  * capability registry but had no branch here, so every request threw
  * `No native adapter executor available` before falling through to chat
  * orchestration. They now execute through the real `adapter.vision()` path.
@@ -265,7 +283,7 @@ const VISION_CAPABILITIES = new Set<ModelCapability>([
 ]);
 
 /**
- * LOTE AP. Fidelity-only image operations. Kept apart from `image_editing`
+ * Fidelity-only image operations. Kept apart from `image_editing`
  * because a generative editor asked to upscale returns a different picture —
  * see `ImagesOrchestrationService.enhanceImage`.
  */
@@ -1524,7 +1542,7 @@ async function executeSandboxWorkflowMode(
 
 /**
  * `computer_use` / `agents` / `mcp` via the isolated Docker sandbox
- * (ADR-024, LOTE AV). Deliberately separate from `executeSandboxWorkflowMode`
+ * (ADR-024). Deliberately separate from `executeSandboxWorkflowMode`
  * above — that mode is `CodeExecutionService` (E2B/Daytona/LocalProcessSandbox)
  * for `CODE_CAPABILITIES` and is untouched by this function.
  *
@@ -1684,18 +1702,11 @@ async function executeAgenticSandboxMode(
   // tenant-facing tool-execution surface in this file enforces — resolved to
   // each tool's canonical registry name first, so a blocked tool's alias
   // (e.g. grep_search's `grep_tool`/`grep`) cannot slip through either.
-  const requestedTools = asStringArray(body.allowed_tools).filter((name) => {
-    const reg = toolRegistry.get(name);
-    if (!reg) return false;
-    if (CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(name) || CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(reg.name)) {
-      return false;
-    }
-    return true;
-  });
-  const allowedTools =
-    requestedTools.length > 0
-      ? requestedTools
-      : toolRegistry.listStrategyTools().filter((t) => t.category === 'code').map((t) => t.name);
+  // S0-07: both the requested list AND the default set (the client omitting
+  // `allowed_tools`) now go through the tenant allowlist
+  // (`resolveTenantAgentToolNames`); the default used to be every strategy-safe
+  // `code` tool, including search_replace and heal_file.
+  const allowedTools = resolveTenantAgentToolNames(asStringArray(body.allowed_tools));
   const run = await runBoundedAgent({
     messages,
     invoke: createDynamicAgentInvoker(requestId, userContext),
@@ -1716,6 +1727,7 @@ async function executeAgenticSandboxMode(
     data: {
       content: run.finalContent,
       stopReason: run.stopReason,
+      citations: run.citations,
       steps: run.steps,
       runId: run.runId,
     },
@@ -1847,6 +1859,21 @@ async function executeOrchestrationMode(
     asNumber(orchestrationBody.quality_target) ?? envelope.execution?.qualityTarget;
   const strategy = asString(orchestrationBody.strategy) ?? envelope.execution?.strategy;
 
+  // SOTA wave 3 — per-family runtime gate, third execution surface (after
+  // /v1/chat/completions and /v1/responses): a client-set strategy must fail
+  // closed BEFORE the engine dispatches, same env default-OFF + per-org
+  // canary contract as the other routes.
+  const strategyGate = await evaluateCollectiveStrategyGate(userContext.organizationId, { strategy });
+  if (strategyGate.applied && !strategyGate.allowed) {
+    throw buildCapabilityError(
+      capability,
+      strategyGate.body.message,
+      { family: strategyGate.family },
+      strategyGate.body.code,
+      strategyGate.status
+    );
+  }
+
   const result = await capabilityExecutionService.executeWithCapabilities(messages, {
     requiredCapabilities: getModelCapabilitiesForCapability(capability),
     organizationId: userContext.organizationId,
@@ -1917,7 +1944,7 @@ async function executeProxyMode(
 }
 
 // Exported (unmodified body) for MediaPlannerStrategy's non-generation
-// action dispatch (LOTE AT, Part 2) — see the `/v1/capabilities/media-plan/
+// action dispatch — see the `/v1/capabilities/media-plan/
 // execute` route below, which is the only caller outside this file's own
 // dispatch handler and binds `envelope`/`request`/`requestId`/`services` via
 // closure exactly as that handler already does.
@@ -2047,6 +2074,25 @@ export async function executeCapabilityByPlan(
 }
 
 export async function registerCapabilitiesRoutes(server: FastifyInstance): Promise<void> {
+  const paidExecute = paidRouteGuard({
+    endpoint: '/v1/capabilities/:capability/execute',
+    family: 'capabilities',
+    estimate: (request) =>
+      estimateCapabilityWork(
+        normalizeCapabilityName((request.params as { capability?: string }).capability ?? ''),
+        request.body
+      ),
+    strategy: (request) =>
+      request.body && typeof request.body === 'object'
+        ? asString((request.body as Record<string, unknown>).strategy)
+        : undefined,
+  });
+  // The media planner picks its generators at run time: no catalog price up
+  // front, so the call is bounded by the client's max_cost.
+  const paidMediaPlan = paidRouteGuard({
+    endpoint: '/v1/capabilities/media-plan/execute',
+    family: 'capabilities',
+  });
   const audioService = new AudioOrchestrationService();
   const musicService = new MusicOrchestrationService();
   const imageService = new ImagesOrchestrationService();
@@ -2055,7 +2101,7 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
   const searchService = new SearchOrchestrationService();
   const moderationService = new ModerationsOrchestrationService();
   const codeExecutionService = new CodeExecutionService();
-  // LOTE AP: vision family (vision / captioning / VQA) and PDF understanding.
+  // Vision family (vision / captioning / VQA) and PDF understanding.
   const visionService = getVisionOrchestrationService();
   const pdfService = new PDFService();
 
@@ -2072,7 +2118,10 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        moderationGuard({ route: 'capabilities' }),
+        paidExecute.preHandler,
       ],
+      onResponse: paidExecute.onResponse,
     },
     async (request, reply) => {
       const capabilityInput = request.params.capability;
@@ -2116,7 +2165,7 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
           } satisfies CapabilityExecutionPlan);
 
         if (!dynamicPlan.supportsExecute) {
-          // As of ADR-024/LOTE AV, `computer_use`/`agents`/`mcp` all declare
+          // Under ADR-024, `computer_use`/`agents`/`mcp` all declare
           // `supportsExecute: true` (they have a real executor,
           // `executeAgenticSandboxMode`, gated per-capability by their own
           // default-off flag) and so never reach this branch. What remains
@@ -2154,11 +2203,33 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
             requestId,
             log,
             isIdempotent: true,
+            paidAsyncSubmit: true,
             maxAttempts: 3,
             baseDelayMs: 200,
             maxDelayMs: 1200,
           }
         );
+
+        // Charge what ran: the executor's own cost when it reports one, else the
+        // catalog price of the tokens it reports (an LLM answer that reports
+        // none is priced on the request and an assumed answer length), else the
+        // catalog estimate or the client's max_cost (see paid-route-admission).
+        // Delegated capabilities were billed by the route they proxied to.
+        const reported = extractCapabilityUsage(execution.result.data);
+        await settlePaidRequest(request, {
+          costUsd: reported.costUsd,
+          usage:
+            reported.usage ??
+            (classifyCapabilityCost(normalizedCapability) === 'llm'
+              ? {
+                  promptTokens: tokensFromChars(JSON.stringify(body).length),
+                  completionTokens: CAPABILITY_ASSUMED_COMPLETION_TOKENS,
+                }
+              : undefined),
+          model: execution.result.resolvedModel,
+          // A proxied route records its own usage event.
+          recordUsage: classifyCapabilityCost(normalizedCapability) !== 'delegated',
+        });
 
         const durationMs = Date.now() - start;
         return reply.send(
@@ -2209,6 +2280,8 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
   server.post<{ Params: { capability: string }; Body: CapabilityRequestBody }>(
     '/v1/capabilities/:capability/stream',
     {
+      // Paid gate (boot invariant, paid-route-gate-invariant.ts): forwards to POST /v1/chat/completions, which holds and settles.
+      config: { paidGate: 'delegated' },
       schema: {
         tags: ['Capabilities'],
         description:
@@ -2493,7 +2566,7 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
     }
   );
 
-  // LOTE AT (Part 2) — MediaPlannerStrategy entry point. The ENTIRE pathway
+  // MediaPlannerStrategy entry point. The ENTIRE pathway
   // is behind `config.mediaPlanner.enabled` (MEDIA_PLANNER_ENABLED, default
   // false) checked at the earliest possible point via
   // `resolveMediaPlanRouting` — with the flag off, this handler always
@@ -2506,14 +2579,17 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
       schema: {
         tags: ['Capabilities'],
         description:
-          'LOTE AT (Part 2, gated behind MEDIA_PLANNER_ENABLED, default off): agentic media-composition planner. A cheap heuristic (no LLM call) decides whether a request is multi-capability or attribute-constrained enough to warrant the bounded planner loop; most requests are refused with media_planner_not_applicable rather than executed here — see the direct `/v1/capabilities/:capability/execute` route for the normal single-capability path.',
+          'Agentic media-composition planner (gated behind MEDIA_PLANNER_ENABLED, default off). A cheap heuristic (no LLM call) decides whether a request is multi-capability or attribute-constrained enough to warrant the bounded planner loop; most requests are refused with media_planner_not_applicable rather than executed here — see the direct `/v1/capabilities/:capability/execute` route for the normal single-capability path.',
       },
       preHandler: [
         authenticateRequest,
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        moderationGuard({ route: 'capabilities' }),
+        paidMediaPlan.preHandler,
       ],
+      onResponse: paidMediaPlan.onResponse,
     },
     async (request, reply) => {
       const requestId = request.id;
@@ -2598,6 +2674,15 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
         qualityJudgingUnavailableReason = built.qualityJudgingUnavailableReason;
         imageEditJudge = built.imageEditJudge;
         documentCritics = builtDocument.critics;
+      } else {
+        // Flag off: no critic runs, so record why (see the constant's doc).
+        // info, not warn: this runs on every request, and the reason is
+        // already in the result metadata.
+        qualityJudgingUnavailableReason = QUALITY_JUDGING_DISABLED_REASON;
+        log.info(
+          { requestId },
+          'media-plan/execute: judgeEnabled is false, generated media candidates are not quality judged'
+        );
       }
 
       const strategy = new MediaPlannerStrategy({
@@ -2614,7 +2699,7 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
             vision: visionService,
             pdf: pdfService,
           }),
-        // `mediaConsensusExecutor`: LOTE AT Part 1 (media-consensus-strategy)
+        // `mediaConsensusExecutor`: media-consensus-strategy
         // merged 2026-09-06 (PR #443), so `generate` actions now really
         // generate N candidates via the same video/image services this
         // route already constructs above, instead of degrading to an
@@ -2622,6 +2707,13 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
         mediaConsensusExecutor: new MediaConsensusStrategy({
           videoService,
           imagesService: imageService,
+          audioService,
+          musicService,
+          fileInvoker: createMediaFileInvoker((chatRequest, userContext) =>
+            getOrchestrationEngine()
+              .execute(chatRequest, userContext.organizationId ?? '', userContext.userId)
+              .then((result) => result.finalResponse)
+          ),
           critics,
           qualityJudgingUnavailableReason,
         }),
@@ -2639,6 +2731,9 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
         // keeps its existing, tested `no_document_critics_configured`
         // degrade path (extraction-only, no fabricated review).
         documentReviewExecutor: new DocumentReviewStrategy({ critics: documentCritics }),
+        allowedGenerationCapabilities: config.mediaPlanner.universalGeneration
+          ? PLANNER_UNIVERSAL_GENERATION_CAPABILITIES
+          : undefined,
       });
 
       const preparedChatRequest = withExecutionSystemPrompt(chatRequest, {
@@ -2646,6 +2741,32 @@ export async function registerCapabilitiesRoutes(server: FastifyInstance): Promi
         isCollectiveStrategy: true,
       });
       const result = await strategy.execute(preparedChatRequest, orchestrationContext);
+      // The planner's media stages report a fixed $0, so the strategy total is
+      // usually unknown: it is then billed at the max_cost the client authorised.
+      await settlePaidRequest(request, {
+        costUsd: result.totalCost,
+        strategy: 'media-planner',
+        recordUsage: !config.mediaPlanner.metering,
+      });
+      // F4 (MEDIA_PLAN_METERING): this REST route historically had ZERO
+      // metering. Analytics-only by design — `recordQuotaUsage`/`debitChatRequest`
+      // (accounting:'full') would make a historically-free route start
+      // rejecting/quota-consuming with no reserve; upgrading to `full` is a
+      // separately-schedulable rollout decision (see UsageAccountingMode doc
+      // in billing-usage-tracker.ts). Flag off: nothing is recorded, exactly
+      // as before.
+      if (config.mediaPlanner.metering) {
+        await trackChatUsage({
+          organizationId: orchestrationContext.organizationId,
+          userId: orchestrationContext.userId,
+          requestId,
+          request: chatRequest,
+          result,
+          cacheHit: false,
+          strategyOverride: 'media-planner',
+          accounting: 'analytics-only',
+        });
+      }
       return reply.send(result);
     }
   );

@@ -194,16 +194,15 @@ export class GoogleFineTuningClient {
   }
 
   private buildUrl(path: string): string {
-    const cleanPath = path.replace(/^\/+/, '');
-    const separator = cleanPath.includes('?') ? '&' : '?';
-    return `${this.baseUrl}/${cleanPath}${separator}key=${encodeURIComponent(this.apiKey)}`;
+    return `${this.baseUrl}/${path.replace(/^\/+/, '')}`;
   }
 
   private async request<T>(path: string, init: { method: string; body?: unknown }): Promise<T> {
     const url = this.buildUrl(path);
     const response = await this.fetchImpl(url, {
       method: init.method,
-      headers: { 'Content-Type': 'application/json' },
+      // The key goes in a header, never in the URL (R1-36).
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
 

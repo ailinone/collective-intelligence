@@ -11,7 +11,7 @@
 # ~80-200ms per sentence on CPU (3.5-7x faster than PyTorch)
 # 200 languages via Flores-200 codes
 # NO PyTorch dependency — lightweight image (~1.5GB vs ~3.5GB)
-FROM python:3.11-slim AS builder
+FROM python:3.11-slim@sha256:61e01f72680f86a5279ad510818ab7b2ee9f049822589d4e34e33e044360356c AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl patchelf && \
@@ -33,12 +33,20 @@ RUN CTLIB=$(python -c "import ctranslate2; import os; print(os.path.dirname(ctra
 # Verify CTranslate2 works
 RUN python -c "import ctranslate2; print(f'CTranslate2 {ctranslate2.__version__} OK')"
 
-# Download pre-converted int8 model from HuggingFace at build time
-# This avoids first-request latency of ~30s for model download at runtime
+# Download pre-converted int8 model from HuggingFace at build time, at a fixed
+# commit, and verify the weights against the sha256 the Hub records for that
+# commit (Git LFS oid). A moved or tampered file fails the build.
+ARG NLLB_MODEL_REVISION=302d78f00e6fdb50a1064059df7c392b735e9d05
 RUN python -c "\
 from huggingface_hub import snapshot_download; \
-path = snapshot_download('JustFrederik/nllb-200-distilled-600M-ct2-int8', local_dir='/models/nllb-200-distilled-600M-ct2-int8'); \
-print(f'Model downloaded to: {path}')"
+path = snapshot_download('JustFrederik/nllb-200-distilled-600M-ct2-int8', revision='${NLLB_MODEL_REVISION}', local_dir='/models/nllb-200-distilled-600M-ct2-int8'); \
+print(f'Model downloaded to: {path}')" && \
+    cd /models/nllb-200-distilled-600M-ct2-int8 && \
+    printf '%s  %s\n' \
+      ed1beaf75134de7505315a5223162f56acff397eff6b50638a500d3936fe707b model.bin \
+      14bb8dfb35c0ffdea7bc01e56cea38b9e3d5efcdcb9c251d6b40538e1aab555a sentencepiece.bpe.model \
+      e316b82de11d0f951f370943b3c438311629547285129b0b81dadabd01bca665 tokenizer.json \
+    | sha256sum -c -
 
 # The CT2 model dir already includes sentencepiece.bpe.model + tokenizer config
 # No separate tokenizer download needed.
@@ -50,7 +58,7 @@ t = ctranslate2.Translator('/models/nllb-200-distilled-600M-ct2-int8', device='c
 print(f'Model verified: {t.device} int8')"
 
 # ── Production stage ──────────────────────────────────
-FROM python:3.11-slim
+FROM python:3.11-slim@sha256:61e01f72680f86a5279ad510818ab7b2ee9f049822589d4e34e33e044360356c
 
 RUN apt-get update && apt-get install -y --no-install-recommends curl && \
     rm -rf /var/lib/apt/lists/*
@@ -69,14 +77,22 @@ RUN pip install --no-cache-dir \
 
 COPY nllb-server-ct2.py /app/server.py
 
+# Unprivileged runtime user; the model files stay root-owned and read-only.
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin nllb
+USER 10001
+
 # Override model dir to use pre-downloaded model
 ENV CT2_MODEL_DIR=/models/nllb-200-distilled-600M-ct2-int8
 ENV CT2_INTER_THREADS=4
 ENV CT2_INTRA_THREADS=4
 ENV PORT=8087
+# Writable cache location for the unprivileged user (no home directory).
+ENV HF_HOME=/tmp/hf-home
 
 # Tokenizer loads from CT2_MODEL_DIR (same dir has sentencepiece + config)
 
 EXPOSE 8087
-HEALTHCHECK --interval=30s --timeout=10s --retries=3 CMD curl -sf http://localhost:8087/health || exit 1
+# /health answers 503 while the model is not loaded, so a failed load is a red
+# healthcheck. The start period covers the warm-up translation.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 CMD curl -sf http://localhost:8087/health || exit 1
 CMD ["python", "/app/server.py"]

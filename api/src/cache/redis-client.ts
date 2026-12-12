@@ -17,6 +17,45 @@ import { config } from '@/config';
 import { logger } from '@/utils/logger';
 
 /**
+ * `direct` clients issue short request/response commands from request paths
+ * (cache, rate limits, idempotency). They must fail fast when Redis is down so
+ * callers can fall back or answer 503 instead of hanging.
+ *
+ * `blocking` clients are handed to BullMQ (blocking reads that legitimately
+ * wait for seconds) or hold pub/sub subscriptions. They must keep unbounded
+ * retries and no command timeout, and BullMQ rejects any finite
+ * `maxRetriesPerRequest` on them.
+ */
+type RedisClientKind = 'direct' | 'blocking';
+
+interface RedisFailFastSettings {
+  enabled: boolean;
+  commandTimeoutMs: number;
+  maxRetriesPerRequest: number;
+  connectTimeoutMs: number;
+}
+
+function positiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
+/**
+ * Fail-fast knobs for `direct` clients, read when each client is created.
+ * REDIS_FAIL_FAST=false restores the previous behavior (queue commands without
+ * a timeout until Redis returns).
+ */
+function readFailFastSettings(): RedisFailFastSettings {
+  return {
+    enabled: process.env.REDIS_FAIL_FAST !== 'false',
+    commandTimeoutMs: positiveIntEnv(process.env.REDIS_COMMAND_TIMEOUT_MS, 500),
+    maxRetriesPerRequest: positiveIntEnv(process.env.REDIS_MAX_RETRIES_PER_REQUEST, 1),
+    connectTimeoutMs: positiveIntEnv(process.env.REDIS_CONNECT_TIMEOUT_MS, 3000),
+  };
+}
+
+/**
  * Redis client singleton
  */
 class RedisClientManager {
@@ -32,7 +71,7 @@ class RedisClientManager {
    */
   getClient(): Redis {
     if (!this.client) {
-      this.client = this.createClient(config.redis, 'local');
+      this.client = this.createClient(config.redis, 'local', 'direct');
     }
     return this.client;
   }
@@ -48,7 +87,8 @@ class RedisClientManager {
           ...config.redis,
           db: 1, // Different database for global cache
         },
-        'global'
+        'global',
+        'direct'
       );
     }
     return this.globalClient;
@@ -63,7 +103,7 @@ class RedisClientManager {
    */
   getQueueClient(): Redis {
     if (!this.queueClient) {
-      this.queueClient = this.createClient(config.redisQueue, 'queue');
+      this.queueClient = this.createClient(config.redisQueue, 'queue', 'direct');
     }
     return this.queueClient;
   }
@@ -72,7 +112,9 @@ class RedisClientManager {
    * Create dedicated Redis client, on the money-path (`config.redisQueue`)
    * connection — every current caller (BullMQ queues/workers, scheduled
    * jobs, the DLQ manager, batch worker, health-sync pub/sub) is queue/
-   * coordination traffic, not evictable cache/rate-limit state.
+   * coordination traffic, not evictable cache/rate-limit state. These are
+   * `blocking` clients: unbounded reconnects, no command timeout (BullMQ's
+   * blocking reads and pub/sub need that).
    */
   createIsolatedClient(name: string, overrides: Partial<typeof config.redisQueue> = {}): Redis {
     const client = this.createClient(
@@ -80,7 +122,8 @@ class RedisClientManager {
         ...config.redisQueue,
         ...overrides,
       },
-      name
+      name,
+      'blocking'
     );
     this.managedClients.set(client, name);
     client.once('end', () => {
@@ -105,7 +148,11 @@ class RedisClientManager {
   /**
    * Create Redis client
    */
-  private createClient(redisConfig: typeof config.redis, name: string): Redis {
+  private createClient(
+    redisConfig: typeof config.redis,
+    name: string,
+    kind: RedisClientKind = 'blocking'
+  ): Redis {
     if (redisConfig.clusterEnabled) {
       // Fail fast rather than silently creating a single-node client while
       // claiming cluster mode is active (the prior behavior): BullMQ's key
@@ -148,6 +195,18 @@ class RedisClientManager {
       lazyConnect: true, // Use lazy connect to prevent immediate connection attempts
     };
 
+    const failFast = kind === 'direct' ? readFailFastSettings() : null;
+    if (failFast?.enabled) {
+      // Finite retries and a command timeout so a Redis outage rejects within
+      // milliseconds instead of leaving callers awaiting forever. The offline
+      // queue stays on until the first successful connection (lazyConnect's
+      // first command would otherwise be rejected before the socket is up) and
+      // is switched off afterwards; see the 'ready' handler below.
+      baseOptions.maxRetriesPerRequest = failFast.maxRetriesPerRequest;
+      baseOptions.commandTimeout = failFast.commandTimeoutMs;
+      baseOptions.connectTimeout = failFast.connectTimeoutMs;
+    }
+
     let options: RedisOptions;
     if (redisConfig.sentinelEnabled && redisConfig.sentinels && redisConfig.sentinels.length > 0) {
       this.log.info(
@@ -169,6 +228,13 @@ class RedisClientManager {
 
     const client = new Redis(options);
     this.setupEventHandlers(client, name);
+    if (failFast?.enabled) {
+      // Once the connection has been up, commands issued while it is down are
+      // rejected immediately instead of waiting in the offline queue.
+      client.on('ready', () => {
+        client.options.enableOfflineQueue = false;
+      });
+    }
     return client;
   }
 

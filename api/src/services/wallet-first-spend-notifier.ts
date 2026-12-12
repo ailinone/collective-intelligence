@@ -26,7 +26,7 @@
  */
 
 import { prisma, Prisma } from '@/database/client';
-import { getBillingActorHeaders } from '@/services/billing-actor-token';
+import { getBillingActorHeaders, invalidateBillingActorToken } from '@/services/billing-actor-token';
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'wallet-first-spend-notifier' });
@@ -79,6 +79,15 @@ export async function emitFirstSpendEvent(
     signal: AbortSignal.timeout(NOTIFY_TIMEOUT_MS),
   });
   if (!response.ok) {
+    // A 401/403 with the Bearer attached means the minted actor token was
+    // rejected (stale against a rotated audience/allowlist/JWKS). This
+    // surface is one-shot per org — without invalidating the cached token
+    // here, the SAME stale token would 403 every future first-spend event
+    // forever (P2, wallet review 2026-10-23). Drop it so the next emission
+    // re-mints; the current award still waits for billing's pending sweep.
+    if (response.status === 401 || response.status === 403) {
+      invalidateBillingActorToken();
+    }
     // At-least-once, not exactly-once: a failed emission only DELAYS the
     // referrer's award until the next first spend... which never comes for
     // this org. Log at warning so a systematically broken endpoint surfaces;

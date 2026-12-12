@@ -15,17 +15,14 @@ import { describeEval } from 'vitest-evals';
 import {
     getEvalApiBaseUrl,
     getEvalAuthToken,
-    isLiveMode,
-    mockChatCompletionResponse,
-    mockLLMResponse,
+    liveOnly,
+    requireLiveMode,
 } from './setup';
 
 const CHAT_COMPLETIONS_URL = `${getEvalApiBaseUrl()}/v1/chat/completions`;
 
 async function liveSmokeTask(input: string): Promise<string> {
-    if (!isLiveMode()) {
-        return JSON.stringify(mockChatCompletionResponse(mockLLMResponse(input)));
-    }
+    requireLiveMode();
 
     const response = await fetch(CHAT_COMPLETIONS_URL, {
         method: 'POST',
@@ -45,6 +42,7 @@ async function liveSmokeTask(input: string): Promise<string> {
 }
 
 describeEval('Live Smoke - Chat Completion Contract', {
+    skipIf: liveOnly,
     data: async () => [
         { input: 'Reply with one short greeting.' },
         { input: 'What is 2 + 2?' },

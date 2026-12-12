@@ -1,0 +1,60 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Prometheus alert rules for learning under surveillance (R4-11).
+#
+# Not loaded by default: add /etc/prometheus/rules/learning-surveillance-alerts.yml to rule_files
+# in prometheus.production.yml and mount this file next to infra-alerts.yml to turn them on.
+# Validated by structure only in this repository (src/jobs/__tests__/learning-surveillance-alerts.test.ts);
+# run `promtool check rules` on it before loading.
+groups:
+  - name: learning-surveillance
+    rules:
+      # The selected strategy or the task-type mix moved (PSI > 0.25, or KS p < 0.001) between the
+      # last 24 h and the 7 days before.
+      - alert: LearningDistributionShift
+        expr: sum by (kind) (increase(ci_learning_surveillance_alerts_total{kind=~"decision_shift|input_shift|decision_confidence_shift|triage_confidence_shift"}[2h])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Learning distribution shift: {{ $labels.kind }}"
+          description: "The hourly surveillance found a significant shift; see ci_learning_distribution_shift and the 'Learning distribution shift' log event for the task type."
+
+      # The judge failed its anchor set: wrong ordering, a moved score distribution, a changed
+      # model id, or no score at all. Scored learning is suspect until a person looks.
+      - alert: JudgeAnchorCheckFailed
+        expr: sum by (kind) (increase(ci_learning_surveillance_alerts_total{kind=~"judge_.*"}[7h])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Judge anchor check failed: {{ $labels.kind }}"
+          description: "The judge disagrees with its pinned anchor scores or cannot order trivial anchors. If the judge was changed on purpose, re-pin by deleting the Redis key learning:judge-anchors:pinned:anchors-v1."
+
+      # A privileged RBAC change that the audit cannot attribute, or one made by someone without a
+      # privileged role, or a permission attached to a role.
+      - alert: RbacAuditCriticalFinding
+        expr: sum by (kind) (increase(ci_rbac_audit_findings_total{severity="critical"}[7h])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RBAC audit: {{ $labels.kind }}"
+          description: "The scheduled RBAC audit found a privileged change to review; the security audit log has the rbac_audit.* event with the organization and user."
+
+      # The audit stopped running (every 6 h; 26 h allows for missed runs).
+      - alert: RbacAuditStale
+        expr: time() - max(ci_rbac_audit_last_run_timestamp_seconds) > 93600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The RBAC audit has not completed for over 26 hours"
+          description: "Check that RBAC_AUDIT_ENABLED is not false and that the scheduled-tasks worker is running."

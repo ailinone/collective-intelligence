@@ -62,7 +62,10 @@ import type {
   CompositeEfficiency,
   ConfidenceInterval,
 } from './experiment-types';
+import { logger } from '@/utils/logger';
 import { getSuiteCoverage } from './experiment-suite';
+
+const log = logger.child({ component: 'experiment-report' });
 
 // ─── Minimum Samples ───────────────────────────────────────────────────────
 
@@ -102,7 +105,33 @@ export function generateReport(
   const frozenStrategyErrors = frozenResults.filter(
     (r) => !r.success && (!r.responseSummary || !PROVIDER_ERROR_PATTERNS.test(r.responseSummary))
   );
-  const successfulResults = frozenResults.filter((r) => r.success && r.qualityScore !== null);
+  // ─── Policy-validity exclusion (governance) ─────────────────────────────
+  // Rows whose persisted policyValidation recorded the trajectory INVALID
+  // against the arm's policy measure CONTAMINATION (e.g. a pinned baseline
+  // silently served by a different provider), not strategy quality. They are
+  // excluded from every quality aggregate below, with explicit accounting —
+  // and if NOTHING valid remains, the report aborts rather than publishing
+  // an aggregate that would look like signal while being pure noise.
+  const measuredResults = frozenResults.filter((r) => r.success && r.qualityScore !== null);
+  const policyInvalidResults = measuredResults.filter((r) => r.policyInvalid === true);
+  const successfulResults = measuredResults.filter((r) => r.policyInvalid !== true);
+  if (policyInvalidResults.length > 0) {
+    log.warn(
+      {
+        policyInvalid: policyInvalidResults.length,
+        valid: successfulResults.length,
+        violationKinds: [
+          ...new Set(policyInvalidResults.flatMap((r) => r.policyViolationKinds ?? [])),
+        ],
+      },
+      `Policy-invalid measured cells EXCLUDED from aggregate: ${policyInvalidResults.length} invalid / ${successfulResults.length} valid`
+    );
+  }
+  if (successfulResults.length === 0 && policyInvalidResults.length > 0) {
+    throw new Error(
+      `Experiment aggregate aborted: all ${policyInvalidResults.length} measured cells are policy-invalid (0 valid) — this is contamination, not signal. Inspect structuredMetadata.policyValidation for per-cell causes.`
+    );
+  }
 
   // Exclusion stats: tracked for parity with the report's transparency goals.
   // Computed but not currently surfaced in the report struct — kept in code

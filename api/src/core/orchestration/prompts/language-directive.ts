@@ -60,3 +60,21 @@ export function mirrorLanguageFromSample(userSample: string | undefined): string
     '(the language of "My request" above), and do not repeat or quote my request.\n\n'
   );
 }
+
+/**
+ * Scope-limited PT/EN heuristic — NOT a general language identifier — used to
+ * pick between the pt/en variants of short user-facing sentences built by the
+ * orchestration engine (media/file-generation success messages). Matches the
+ * two languages ailin.chat's primary audience uses; falls back to English
+ * for anything else — the same "detect a strong signal, don't fully
+ * classify" tradeoff MULTILINGUAL_RE in capability-inference.ts documents
+ * for the same class of problem. Consolidated here (2026-10-24 i18n audit
+ * P2 #9) so language policy lives in ONE module — this one — instead of a
+ * private copy inside the engine.
+ */
+export const PORTUGUESE_MARKER_RE =
+  /[ãõâêîôûáéíóúàçÃÕÂÊÎÔÛÁÉÍÓÚÀÇ]|\b(gere|crie|criar|cria|faça|fazer|arquivo|documento|imagem|vídeo|áudio|para baixar|baixável|por favor)\b/i;
+
+export function isLikelyPortuguese(text: string): boolean {
+  return PORTUGUESE_MARKER_RE.test(text);
+}

@@ -90,9 +90,10 @@ $PG_DOCKER "SELECT source, COUNT(*) FROM model_capability_assertions WHERE super
 
 echo
 echo "[6/6] verification — ontology search via Caminho-C singleton..."
-KEY=$(cat .bootstrap-key.tmp 2>/dev/null || echo "MISSING_KEY")
-if [ "$KEY" = "MISSING_KEY" ]; then
-  echo "  WARN: no .bootstrap-key.tmp; skipping HTTP verification"
+# hcra-create-bootstrap-key.ts writes the key as JSON to CREDENTIALS_OUTPUT_FILE.
+KEY=$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(process.env.CREDENTIALS_OUTPUT_FILE, 'utf8')).apiKey)" 2>/dev/null || echo "MISSING_KEY")
+if [ "$KEY" = "MISSING_KEY" ] || [ -z "$KEY" ]; then
+  echo "  WARN: no bootstrap key in \$CREDENTIALS_OUTPUT_FILE; skipping HTTP verification"
 else
   for term in "vision" "reranking" "safety" "long_context"; do
     HTTP=$(curl -sS -o /tmp/cap-search.json -w "%{http_code}" \

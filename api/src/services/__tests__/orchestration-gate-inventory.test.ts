@@ -10,6 +10,13 @@
 /**
  * Pin tests for orchestration admission-gate COVERAGE.
  *
+ * S0-04 STATE (2026-11-27): every expensive entrypoint is admitted through one
+ * of the classes in `RouteAdmission`, the known-gap list is EMPTY and asserted
+ * empty, and `PAID_ENDPOINTS` enumerates each expensive endpoint with its wired
+ * `paidRouteGuard`. A new expensive route without the guard breaks this file.
+ *
+ * The pins below were written when most of these routes were open doors; the
+ * history that follows explains how the scanner works, and is still accurate.
  * These are source-text assertions, not behavioural ones, and that is the
  * point. The bug this whole workstream exists to fix was not a broken gate — it
  * was a gate that simply was not called from several routes, silently, for an
@@ -49,7 +56,7 @@
  * REMAINING BLIND SPOT, STATED PLAINLY: reachability follows STATIC IMPORTS. A
  * route that hands work to a queue and has the provider call happen in a worker
  * process is not connected by an import edge and will not be found. Those are
- * enumerated by hand in KNOWN_UNGATED_VIA_QUEUE. The worker modules themselves
+ * enumerated by hand in KNOWN_VIA_QUEUE. The worker modules themselves
  * ARE pinned by the non-route scan, so a NEW worker that executes inference
  * still fails this file — it is the route-to-worker association that is manual.
  */
@@ -120,88 +127,230 @@ const GATED_ENDPOINTS: ReadonlyArray<{ endpoint: string; file: string }> = [
 ];
 
 /**
- * EVERY route file that can reach a provider execution primitive — directly, or
- * through a module it imports. This is the real inventory of doors, and it is
- * asserted EXACTLY (scan result must equal this list), so a new one cannot
- * appear without editing this file.
+ * How a route file that can reach a provider is admitted, metered and billed.
  *
- * `gated` is asserted against the source too, so a route cannot be listed as
- * gated without actually calling the helper, and a currently-ungated route that
- * gains a gate forces its entry to be updated.
+ *  - `shared-gate`   calls `evaluateOrchestrationGate` itself and keeps its own
+ *                    wallet hold + `trackChatUsage` (responses, thinking).
+ *  - `paid-guard`    every expensive endpoint in it is registered with
+ *                    `paidRouteGuard` (`paid-route-admission.ts`): tenant context,
+ *                    orchestration gate (enforce by default), wallet hold, settle
+ *                    on the provenance cost, release on failure. Listed endpoint by
+ *                    endpoint in PAID_ENDPOINTS below.
+ *  - `own-admission` the chat entrypoint, which has its OWN gate + wallet + usage
+ *                    recording (another workstream: S0-05/S0-06).
+ *  - `admitted-by-caller` registers no route: a module another route file calls
+ *                    after that file's own admission (named in the note).
+ *  - `exempt`        reaches no paid execution (introspection) or is reachable by
+ *                    platform administrators only. Each carries its reason.
  *
- * The `ungated` entries are the honest scope statement for this change: it gates
- * 3 endpoints across 2 files, and the door count is larger than that. They are
- * NOT fixed here — see the PR body for why each is deferred rather than rushed.
+ * Asserted EXACTLY (the scan result must equal this list), so a new route that
+ * runs inference — or imports a service that does — cannot appear without being
+ * classified here, and `KNOWN_GAPS` below must stay EMPTY.
  */
+type RouteAdmission = 'shared-gate' | 'paid-guard' | 'own-admission' | 'admitted-by-caller' | 'exempt';
+
 const ROUTE_FILES_REACHING_PROVIDERS: ReadonlyArray<{
   file: string;
-  gated: boolean;
+  admission: RouteAdmission;
   note: string;
 }> = [
   {
     file: 'chat/chat-routes.ts',
-    gated: false,
-    note: 'NOT wired to the shared helper, and deliberately so. /v1/chat/completions keeps its own inline quota+governance block (:797-858) and is already enforcing; it is the reference implementation this helper was extracted FROM, not a consumer of it. Its two sibling handlers that did use the helper (/intelligent, /analyze-requirements) were deleted by #271, so this file no longer references the gate at all.',
+    admission: 'own-admission',
+    note: '/v1/chat/completions keeps its own inline quota + governance block, wallet hold (gateChatRequest) and trackChatUsage. It is the reference implementation the shared helper was extracted FROM. Its billing paths are owned by S0-05/S0-06.',
+  },
+  {
+    file: 'chat/chat-streaming-handler.ts',
+    admission: 'admitted-by-caller',
+    note: 'The streaming half of /v1/chat/completions, called only by chat-routes.ts after its admission (quota, governance, moderation, wallet hold); settles through the chat execution envelope.',
   },
   {
     file: 'extended-thinking/extended-thinking-routes.ts',
-    gated: true,
-    note: 'extended-thinking + ultra-thinking. Already metered before this change; gate is purely additive.',
+    admission: 'shared-gate',
+    note: 'extended-thinking + ultra-thinking. Metered and wallet-gated; the shared gate is additive.',
   },
   {
     file: 'responses/responses-routes.ts',
-    gated: true,
-    note: 'POST /v1/responses. GET/DELETE in the same file are read-only.',
+    admission: 'shared-gate',
+    note: 'POST /v1/responses. Shared gate + wallet hold + trackChatUsage; tenant context and the free-tier key refusal were added by S0-04. GET/DELETE in the same file are read-only.',
   },
   {
     file: 'audio/audio-routes.ts',
-    gated: false,
-    note: 'UNGATED. /v1/audio/speech|transcriptions|translations -> audio-orchestration-service -> adapter.textToSpeech/speechToText. Plain authenticate, no metering.',
+    admission: 'paid-guard',
+    note: '/v1/audio/speech|transcriptions|translations. Speech holds by input characters; the multipart routes admit from the handler once the upload size is known.',
   },
   {
     file: 'capabilities/capabilities-routes.ts',
-    gated: false,
-    note: 'UNGATED. Reaches capability-execution-service and all five modality orchestration services.',
+    admission: 'paid-guard',
+    note: '/v1/capabilities/:capability/execute and /media-plan/execute. Hold sized by capability class; capabilities that proxy to a billing route are delegated to it. /stream forwards to /v1/chat/completions.',
   },
   {
     file: 'collective-intelligence/ci-routes.ts',
-    gated: false,
-    note: 'UNGATED, HIGHEST AMPLIFICATION. /v1/workflows/create|execute -> agentic-workflow-engine calls adapter.chatCompletion once per workflow step, N under caller control, bypassing OrchestrationEngine entirely (so also outside the engine-internal recordQuotaUsage). Computes totalCost, returns it, never bills it.',
+    admission: 'paid-guard',
+    note: '/v1/workflows/create|execute. Execute admits from the handler after the server-side limits check; the engine meters every provider call.',
   },
   {
     file: 'images/images-routes.ts',
-    gated: false,
-    note: 'UNGATED. /v1/images/generations|edits|variations -> images-orchestration-service -> adapter.imageGenerate/imageEdit/imageVariation.',
+    admission: 'paid-guard',
+    note: '/v1/images/generations|edits|variations. Generations holds from the validated body; edits/variations admit from the handler once n is parsed.',
   },
   {
     file: 'moderations/moderations-routes.ts',
-    gated: false,
-    note: 'UNGATED. /v1/moderations -> moderations-orchestration-service issues ONE provider call PER INPUT via Promise.all, with no cap on input array length.',
+    admission: 'paid-guard',
+    note: '/v1/moderations issues one provider call PER INPUT; the hold scales with the array, which is capped in the schema.',
   },
   {
     file: 'orchestration/orchestration-routes.ts',
-    gated: false,
-    note: 'BENIGN. Imports getOrchestrationEngine but only calls engine.getAvailableStrategies() — introspection, no execution. Pinned so the import alone does not read as an unexplained gap.',
+    admission: 'exempt',
+    note: 'BENIGN. Imports getOrchestrationEngine but only calls engine.getAvailableStrategies() — introspection, no execution.',
   },
   {
     file: 'pdf/pdf-routes.ts',
-    gated: false,
-    note: 'UNGATED. POST /v1/pdf/analyze -> pdf-service -> engine.execute at max_tokens 4000 inside a candidate retry loop of up to PDF_MAX_CANDIDATES (default 3). Same engine and same alias resolution as the routes this change does gate.',
+    admission: 'paid-guard',
+    note: 'POST /v1/pdf/analyze. Admits from the handler once the upload is read; OCR pages and the analysis call are billed at what ran.',
   },
   {
     file: 'search/search-routes.ts',
-    gated: false,
-    note: 'UNGATED. /v1/search and /v1/grounding/extract -> search-orchestration-service -> adapter.webSearch AND adapter.chatCompletion — real LLM inference behind an endpoint named "search".',
+    admission: 'paid-guard',
+    note: '/v1/search and /v1/grounding/extract: real LLM inference behind an endpoint named "search".',
   },
   {
     file: 'tools/tools-routes.ts',
-    gated: false,
-    note: 'UNGATED but MITIGATED: the whole plugin scope carries authenticate + requireRole(admin,owner) + a 120-capacity/2-per-second route rate limit. Reaches the same capability-execution-service that capabilities-routes does.',
+    admission: 'exempt',
+    note: 'ADMIN ONLY: the whole plugin scope carries authenticate + requireRole(admin,owner) + a 120-capacity/2-per-second route rate limit; not reachable by a tenant.',
   },
   {
     file: 'videos/videos-routes.ts',
-    gated: false,
-    note: 'UNGATED. /v1/videos/generations -> video-orchestration-service -> adapter.videoGenerate. Per-second video billing is the most expensive unit in the catalogue.',
+    admission: 'paid-guard',
+    note: 'POST /v1/videos/generations. Hold = clips x seconds at the video ceiling; settled on the provider-reported cost.',
+  },
+  {
+    file: 'videos/video-jobs-routes.ts',
+    admission: 'paid-guard',
+    note: 'POST /v1/videos (asynchronous job). The hold is handed off to the job, renewed while it runs and settled or released when it ends; GET status and cancel spend nothing.',
+  },
+];
+
+/**
+ * Known unguarded paid entrypoints. MUST BE EMPTY: S0-04's acceptance criterion
+ * is that no module reaches a provider primitive outside the single admission
+ * point. A temporary exception would be listed here with owner and date, and this
+ * assertion would then fail loudly until it is removed.
+ */
+const KNOWN_GAPS: ReadonlyArray<{ file: string; owner: string; reason: string }> = [];
+
+/**
+ * EVERY expensive endpoint, with the file it lives in. Each must be registered
+ * there AND carry a `paidRouteGuard({ endpoint })` whose hooks are wired
+ * (`.preHandler` or `.admit(`, plus `onResponse: <guard>.onResponse`). The set of
+ * `paidRouteGuard` endpoints in `routes/` must EQUAL this list, so a guard cannot
+ * be added without being listed and a listed route cannot lose its guard.
+ */
+const PAID_ENDPOINTS: ReadonlyArray<{ file: string; method: 'post'; path: string }> = [
+  { file: 'videos/videos-routes.ts', method: 'post', path: '/v1/videos/generations' },
+  { file: 'videos/video-jobs-routes.ts', method: 'post', path: '/v1/videos' },
+  { file: 'images/images-routes.ts', method: 'post', path: '/v1/images/generations' },
+  { file: 'images/images-routes.ts', method: 'post', path: '/v1/images/edits' },
+  { file: 'images/images-routes.ts', method: 'post', path: '/v1/images/variations' },
+  { file: 'audio/audio-routes.ts', method: 'post', path: '/v1/audio/speech' },
+  { file: 'audio/audio-routes.ts', method: 'post', path: '/v1/audio/transcriptions' },
+  { file: 'audio/audio-routes.ts', method: 'post', path: '/v1/audio/translations' },
+  { file: 'pdf/pdf-routes.ts', method: 'post', path: '/v1/pdf/analyze' },
+  { file: 'translation/translation-routes.ts', method: 'post', path: '/v1/translation/session' },
+  { file: 'embeddings/embeddings-routes.ts', method: 'post', path: '/v1/embeddings' },
+  { file: 'embeddings/embeddings-routes.ts', method: 'post', path: '/v1/embeddings/create' },
+  { file: 'fine-tuning/fine-tuning-routes.ts', method: 'post', path: '/v1/fine_tuning/jobs' },
+  { file: 'moderations/moderations-routes.ts', method: 'post', path: '/v1/moderations' },
+  { file: 'search/search-routes.ts', method: 'post', path: '/v1/search' },
+  { file: 'search/search-routes.ts', method: 'post', path: '/v1/grounding/extract' },
+  { file: 'rerank/rerank-routes.ts', method: 'post', path: '/v1/rerank' },
+  { file: 'rerank/rerank-routes.ts', method: 'post', path: '/v1/retrieval' },
+  { file: 'collective-intelligence/ci-routes.ts', method: 'post', path: '/v1/workflows/create' },
+  { file: 'collective-intelligence/ci-routes.ts', method: 'post', path: '/v1/workflows/execute' },
+  {
+    file: 'capabilities/capabilities-routes.ts',
+    method: 'post',
+    path: '/v1/capabilities/:capability/execute',
+  },
+  {
+    file: 'capabilities/capabilities-routes.ts',
+    method: 'post',
+    path: '/v1/capabilities/media-plan/execute',
+  },
+  { file: 'threads/threads-routes.ts', method: 'post', path: '/v1/threads/:thread_id/runs' },
+  {
+    file: 'threads/threads-routes.ts',
+    method: 'post',
+    path: '/v1/threads/:thread_id/runs/:run_id/submit_tool_outputs',
+  },
+  { file: 'agents/agents-routes.ts', method: 'post', path: '/v1/agents/:agentId/runs' },
+  { file: 'agents/agent-approval-routes.ts', method: 'post', path: '/v1/agents/runs/:runId/approvals/:approvalId' },
+];
+
+/**
+ * Files wholly dedicated to a paid family: every state-changing registration in
+ * them must be a PAID_ENDPOINT or appear here with the reason it spends nothing.
+ * A new POST/PUT/PATCH/DELETE in one of these files without a guard fails.
+ */
+const DEDICATED_PAID_FILES: ReadonlyArray<string> = [
+  'videos/videos-routes.ts',
+  'videos/video-jobs-routes.ts',
+  'images/images-routes.ts',
+  'audio/audio-routes.ts',
+  'pdf/pdf-routes.ts',
+  'translation/translation-routes.ts',
+  'embeddings/embeddings-routes.ts',
+  'fine-tuning/fine-tuning-routes.ts',
+  'moderations/moderations-routes.ts',
+  'search/search-routes.ts',
+  'rerank/rerank-routes.ts',
+];
+
+const FREE_REGISTRATIONS_IN_DEDICATED_FILES: ReadonlyArray<{ file: string; path: string; reason: string }> = [
+  {
+    file: 'videos/video-jobs-routes.ts',
+    path: '/v1/videos/:video_id/cancel',
+    reason: 'POST: records a cancel on the job; spends nothing (the job settles or releases its own hold)',
+  },
+  {
+    file: 'translation/translation-routes.ts',
+    path: '/v1/translation/session/:id',
+    reason: 'DELETE: tears a session down; spends nothing',
+  },
+  {
+    file: 'translation/translation-routes.ts',
+    path: '/v1/translation/text',
+    reason: 'self-hosted NLLB-200: no third-party provider call',
+  },
+  {
+    file: 'translation/translation-routes.ts',
+    path: '/v1/translation/batch',
+    reason: 'self-hosted NLLB-200: no third-party provider call',
+  },
+  {
+    file: 'translation/translation-routes.ts',
+    path: '/v1/translation/detect',
+    reason: 'self-hosted language detection: no third-party provider call',
+  },
+  {
+    file: 'fine-tuning/fine-tuning-routes.ts',
+    path: '/v1/fine_tuning/jobs/:job_id/cancel',
+    reason: 'cancels a job: stops spend',
+  },
+  {
+    file: 'fine-tuning/fine-tuning-routes.ts',
+    path: '/v1/fine_tuning/jobs/:job_id',
+    reason: 'DELETE: removes a job record; spends nothing',
+  },
+  {
+    file: 'moderations/moderations-routes.ts',
+    path: '/v1/moderations/policies',
+    reason: 'org policy CRUD: database only',
+  },
+  {
+    file: 'moderations/moderations-routes.ts',
+    path: '/v1/moderations/policies/:id',
+    reason: 'org policy CRUD: database only',
   },
 ];
 
@@ -219,6 +368,10 @@ const PINNED_NON_ROUTE_EXECUTION_MODULES: ReadonlyArray<string> = [
   'services/capability-execution-service.ts',
   'services/chat-request-processor.ts',
   'services/images-orchestration-service.ts',
+  // V3-0005 (remediation wave 1): new execution module this PR adds - it
+  // issues provider-billed moderation calls outside routes/, so it belongs
+  // in this pin (kept in sorted position).
+  'services/inline-moderation-service.ts',
   // Found only once the raw-adapter patterns stopped depending on the receiver
   // being named `adapter`: it issues real `providerAdapter.chatCompletion(…)`
   // and `.chatCompletionStream(…)` probes. No route imports it (only
@@ -231,8 +384,13 @@ const PINNED_NON_ROUTE_EXECUTION_MODULES: ReadonlyArray<string> = [
   'services/provider-failover-service.ts',
   'services/search-orchestration-service.ts',
   'services/tool-execution-service.ts',
+  // R3-20: the native video path of video_understanding. One execution call
+  // with the whole clip, through the capability execution service, only to
+  // providers whose adapter reads video; reached only through
+  // video-understanding-service.ts below, so it is gated by the same route.
+  'services/video-native-understanding.ts',
   'services/video-orchestration-service.ts',
-  // LOTE AP. Serves video_understanding / video_to_text / video_transcription
+  // Serves video_understanding / video_to_text / video_transcription
   // by demuxing the upload and fanning the two signals into pipelines that
   // BILL: the audio track goes to audio-orchestration-service (one STT call),
   // and each sampled frame goes to capability-execution-service (one vision
@@ -251,22 +409,41 @@ const PINNED_NON_ROUTE_EXECUTION_MODULES: ReadonlyArray<string> = [
 /**
  * Routes whose provider call happens across a QUEUE hop, so no import edge
  * connects them and the reachability scan cannot see them. Enumerated by hand;
- * asserted to exist, to still be ungated, and to still be invisible to the scan
- * (if one ever becomes visible, it belongs in the list above instead).
+ * each must still be invisible to the scan (if one ever becomes visible, it
+ * belongs in the list above instead), and each is asserted to be admitted.
+ *
+ * Admission happens in the ROUTE (tenant, gate, wallet hold); the hold travels
+ * in the job and the WORKER settles it (`QUEUE_WORKER_SETTLEMENT` below).
  */
-const KNOWN_UNGATED_VIA_QUEUE: ReadonlyArray<{ file: string; note: string }> = [
+const KNOWN_VIA_QUEUE: ReadonlyArray<{
+  file: string;
+  admission: 'paid-guard' | 'metered-by-processor';
+  note: string;
+}> = [
   {
     file: 'batches/batches-routes.ts',
-    note: 'Ungated but METERED: enqueues to batch-worker/chat-request-worker, which run processChatRequest, and that meters at chat-request-processor.ts. The accounting hole does not apply here.',
+    admission: 'metered-by-processor',
+    note: 'Enqueues to batch-worker/chat-request-worker, which run processChatRequest, and that meters at chat-request-processor.ts. The recharge-on-retry problem is S1-05.',
   },
   {
     file: 'threads/threads-routes.ts',
-    note: 'UNGATED AND UNMETERED. POST /v1/threads/:id/runs and /submit_tool_outputs enqueue to thread-run-worker, which calls orchestrationEngine.execute with client-supplied tools attached. Zero hits for trackChatUsage/checkQuota/recordQuotaUsage in that worker.',
+    admission: 'paid-guard',
+    note: 'POST /v1/threads/:id/runs and /submit_tool_outputs admit, then hand the hold to thread-run-worker, which settles it on the engine cost.',
   },
   {
     file: 'fine-tuning/fine-tuning-routes.ts',
-    note: 'Ungated. Reaches provider fine-tuning APIs through fine-tuning-service, not the orchestration engine; billed by the provider on the job, not per inference.',
+    admission: 'paid-guard',
+    note: 'Job creation fails closed until FINE_TUNING_JOB_FLAT_CHARGE_USD is set; the flat charge is held and debited at creation.',
   },
+];
+
+/** Queue workers and what must stay in them for the hold the route reserved to end in a charge or a release. */
+const QUEUE_WORKER_SETTLEMENT: ReadonlyArray<{ file: string; mustContain: ReadonlyArray<string> }> = [
+  { file: 'workers/thread-run-worker.ts', mustContain: ['settlePaidHandOff(', 'releasePaidHandOff('] },
+  // R3-02: the agent worker settles through agent-run-durability.ts, which bills a resumed run
+  // once with the usage of every attempt (and settles or releases a run the reaper abandons).
+  { file: 'workers/agent-run-worker.ts', mustContain: ['settleRunBilling('] },
+  { file: 'workers/agent-run-durability.ts', mustContain: ['settlePaidHandOff(', 'releasePaidHandOff('] },
 ];
 
 /**
@@ -507,17 +684,54 @@ describe('orchestration gate coverage (pin)', () => {
     expect(found).toEqual(pinned);
   });
 
-  it('pins the gated/ungated status of each of those route files', () => {
+  it('pins the admission class of each of those route files', () => {
     for (const entry of ROUTE_FILES_REACHING_PROVIDERS) {
       const source = readRoute(entry.file);
       expect(source.length, `${entry.file} not found under routes/`).toBeGreaterThan(0);
-      expect(
-        source.includes('evaluateOrchestrationGate'),
-        entry.gated
-          ? `${entry.file} is pinned as gated but does not call evaluateOrchestrationGate`
-          : `${entry.file} is now gated — flip its \`gated\` flag and add its endpoints to GATED_ENDPOINTS`
-      ).toBe(entry.gated);
+      const callsSharedGate = source.includes('evaluateOrchestrationGate');
+      const usesPaidGuard = source.includes('paidRouteGuard(');
+      switch (entry.admission) {
+        case 'shared-gate':
+          expect(callsSharedGate, `${entry.file} must call evaluateOrchestrationGate`).toBe(true);
+          break;
+        case 'paid-guard':
+          expect(usesPaidGuard, `${entry.file} must register its paid routes with paidRouteGuard`).toBe(
+            true
+          );
+          break;
+        case 'own-admission':
+          expect(source.includes('gateChatRequest'), `${entry.file} lost its own wallet gate`).toBe(
+            true
+          );
+          break;
+        case 'admitted-by-caller': {
+          // Registers nothing itself, and its caller (chat-routes.ts) keeps the
+          // admission and calls it only after the wallet gate.
+          expect(source, `${entry.file} must not register routes`).not.toMatch(
+            /\.(post|get|put|patch|delete|route)\(\s*['"]\//
+          );
+          const caller = readRoute('chat/chat-routes.ts');
+          const gateAt = caller.indexOf('await gateChatRequest(');
+          const callAt = caller.indexOf('return handleStreamingRequest(');
+          expect(gateAt, 'chat-routes.ts lost its wallet gate').toBeGreaterThan(-1);
+          expect(callAt, `${entry.file} is called before the wallet gate`).toBeGreaterThan(gateAt);
+          break;
+        }
+        case 'exempt':
+          expect(entry.note.length, `${entry.file} is exempt without a reason`).toBeGreaterThan(20);
+          break;
+      }
     }
+  });
+
+  it('has no known gap: every paid entrypoint goes through the single admission point', () => {
+    // S0-04 acceptance: the exception list is empty.
+    expect(KNOWN_GAPS).toEqual([]);
+    const unadmitted = ROUTE_FILES_REACHING_PROVIDERS.filter(
+      (entry) => entry.admission === 'exempt'
+    ).map((entry) => entry.file);
+    // The only exemptions are introspection and an admin-only plugin scope.
+    expect(unadmitted.sort()).toEqual(['orchestration/orchestration-routes.ts', 'tools/tools-routes.ts']);
   });
 
   it('pins EVERY execution module outside routes/ (the indirect class)', () => {
@@ -538,20 +752,179 @@ describe('orchestration gate coverage (pin)', () => {
     expect(found.sort()).toEqual([...PINNED_NON_ROUTE_EXECUTION_MODULES].sort());
   });
 
-  it('pins the queue-hop routes the import scan cannot see', () => {
+  it('pins the queue-hop routes the import scan cannot see, and their admission', () => {
     const visible = new Set(routeFilesReachingProviders());
-    for (const entry of KNOWN_UNGATED_VIA_QUEUE) {
+    for (const entry of KNOWN_VIA_QUEUE) {
       const source = readRoute(entry.file);
       expect(source.length, `${entry.file} not found under routes/`).toBeGreaterThan(0);
-      expect(
-        source.includes('evaluateOrchestrationGate'),
-        `${entry.file} is now gated — move it into ROUTE_FILES_REACHING_PROVIDERS/GATED_ENDPOINTS`
-      ).toBe(false);
       expect(
         visible.has(entry.file),
         `${entry.file} is now reachable by import — move it into ROUTE_FILES_REACHING_PROVIDERS`
       ).toBe(false);
+      if (entry.admission === 'paid-guard') {
+        expect(source.includes('paidRouteGuard('), `${entry.file} lost its paid guard`).toBe(true);
+      }
     }
+  });
+
+  it.each(QUEUE_WORKER_SETTLEMENT)(
+    '$file settles or releases the hold the route reserved',
+    ({ file, mustContain }) => {
+      const source = SOURCES.get(file) ?? '';
+      expect(source.length, `${file} not found`).toBeGreaterThan(0);
+      for (const needle of mustContain) {
+        expect(source.includes(needle), `${file} no longer contains ${needle}`).toBe(true);
+      }
+    }
+  );
+});
+
+/**
+ * THE INVENTORY OF EXPENSIVE ENDPOINTS. Each one is registered, carries a
+ * `paidRouteGuard` for exactly its path, and has the guard's hooks wired. Because
+ * the guard set must EQUAL this list, a new expensive route cannot ship without
+ * the guard, and a guard cannot be dropped without this file noticing.
+ */
+const GUARD_DECLARATION =
+  /const\s+(\w+)\s*=\s*paidRouteGuard\(\{\s*endpoint:\s*'([^']+)'/g;
+const REGISTRATION = /server\.(post|put|patch|delete)\s*(?:<[\s\S]*?>)?\s*\(\s*'([^']+)'/g;
+
+export function guardDeclarations(source: string): Array<{ variable: string; endpoint: string }> {
+  return [...source.matchAll(GUARD_DECLARATION)].map((m) => ({
+    variable: m[1]!,
+    endpoint: m[2]!,
+  }));
+}
+
+export function stateChangingRegistrations(source: string): Array<{ method: string; path: string }> {
+  return [...source.matchAll(REGISTRATION)].map((m) => ({ method: m[1]!, path: m[2]! }));
+}
+
+/**
+ * Route source with whole-line comments removed but block comments left alone.
+ * `stripComments` also removes `/* ... *\/` spans, and a glob such as `'/v1/x/*'`
+ * inside a string would open one that swallows real code up to the next `*\/`;
+ * the wiring checks below must never be blinded that way.
+ */
+function readRouteCode(relPath: string): string {
+  const file = path.join(ROUTES_DIR, relPath);
+  if (!existsSync(file)) return '';
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .filter((line) => {
+      const trimmed = line.trim();
+      return !(trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'));
+    })
+    .join('\n');
+}
+
+describe('paid endpoint inventory', () => {
+  it.each(PAID_ENDPOINTS)('$method $path in $file is registered with a wired paid guard', ({
+    file,
+    path: routePath,
+  }) => {
+    const source = readRouteCode(file);
+    expect(source.length, `${file} not found under routes/`).toBeGreaterThan(0);
+
+    expect(
+      stateChangingRegistrations(source).some((r) => r.path === routePath),
+      `${file} no longer registers ${routePath}`
+    ).toBe(true);
+
+    const declaration = guardDeclarations(source).find((d) => d.endpoint === routePath);
+    expect(declaration, `${routePath} has no paidRouteGuard({ endpoint: '${routePath}' })`).toBeDefined();
+
+    const guard = declaration!.variable;
+    // Admission is wired either as a preHandler (body known up front) or from the
+    // handler (`admit`, multipart / resolved-definition routes); never both missing.
+    expect(
+      source.includes(`${guard}.preHandler`) || source.includes(`${guard}.admit(`),
+      `${routePath}: the guard is declared but neither ${guard}.preHandler nor ${guard}.admit( is used`
+    ).toBe(true);
+    // The safety net that bills a success nobody settled and releases a failure.
+    expect(
+      source.includes(`onResponse: ${guard}.onResponse`),
+      `${routePath}: onResponse: ${guard}.onResponse is not wired`
+    ).toBe(true);
+  });
+
+  it('the set of paid guards in routes/ equals the inventory', () => {
+    const declared: string[] = [];
+    for (const rel of SOURCES.keys()) {
+      if (!rel.startsWith('routes/')) continue;
+      for (const { endpoint } of guardDeclarations(readRouteCode(rel.slice('routes/'.length)))) {
+        declared.push(endpoint);
+      }
+    }
+    expect(declared.sort()).toEqual(PAID_ENDPOINTS.map((e) => e.path).sort());
+  });
+
+  it('a dedicated paid file has no unguarded state-changing route', () => {
+    const allowed = new Set(
+      FREE_REGISTRATIONS_IN_DEDICATED_FILES.map((e) => `${e.file}::${e.path}`)
+    );
+    const guarded = new Set(PAID_ENDPOINTS.map((e) => `${e.file}::${e.path}`));
+    const unguarded: string[] = [];
+    for (const file of DEDICATED_PAID_FILES) {
+      for (const { method, path: routePath } of stateChangingRegistrations(readRouteCode(file))) {
+        const key = `${file}::${routePath}`;
+        if (!guarded.has(key) && !allowed.has(key)) unguarded.push(`${method.toUpperCase()} ${routePath} (${file})`);
+      }
+    }
+    expect(unguarded).toEqual([]);
+  });
+
+  it('the realtime socket admits, caps and settles through the session billing module', () => {
+    const source = readRouteCode('realtime/realtime-routes.ts');
+    for (const needle of [
+      'createRealtimeSessionBilling(',
+      'billing.ensureAdmitted(',
+      'billing.markUpstreamLive(',
+      'billing.close()',
+    ]) {
+      expect(source.includes(needle), `realtime-routes.ts lost ${needle}`).toBe(true);
+    }
+  });
+
+  it('every guard is exercised with a tenant requirement: no route can be admitted without an organization', () => {
+    const admission = SOURCES.get('services/paid-route-admission.ts') ?? '';
+    expect(admission).toContain("'tenant_context_required'");
+    expect(admission).toMatch(/if \(!input\.organizationId\)/);
+  });
+});
+
+describe('paid-endpoint-inventory-selftest', () => {
+  it('finds guard declarations and state-changing registrations', () => {
+    const synthetic = `
+      const paidX = paidRouteGuard({
+        endpoint: '/v1/zz/x',
+        family: 'images',
+      });
+      server.post<{ Body: Foo }>(
+        '/v1/zz/x',
+        { onResponse: paidX.onResponse },
+        handler
+      );
+      server.get('/v1/zz/read', handler);
+      server.delete('/v1/zz/x/:id', handler);
+    `;
+    expect(guardDeclarations(synthetic)).toEqual([{ variable: 'paidX', endpoint: '/v1/zz/x' }]);
+    expect(stateChangingRegistrations(synthetic)).toEqual([
+      { method: 'post', path: '/v1/zz/x' },
+      { method: 'delete', path: '/v1/zz/x/:id' },
+    ]);
+  });
+
+  it('would flag a new unguarded POST in a dedicated file', () => {
+    const synthetic = `
+      server.post('/v1/videos/generations', {}, h);
+      server.post('/v1/videos/brand-new-expensive-thing', {}, h);
+    `;
+    const guarded = new Set(['/v1/videos/generations']);
+    const unguarded = stateChangingRegistrations(synthetic)
+      .map((r) => r.path)
+      .filter((p) => !guarded.has(p));
+    expect(unguarded).toEqual(['/v1/videos/brand-new-expensive-thing']);
   });
 });
 

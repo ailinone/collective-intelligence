@@ -23,6 +23,7 @@
  */
 
 import { Counter, Histogram, Gauge, Registry, register } from 'prom-client';
+import type { CostSource } from '@/services/cost-normalization-service';
 
 // Use existing registry or create new one
 let registry: Registry;
@@ -104,10 +105,126 @@ export const modelSubstitutionTotal = createCounter({
   registers: [registry],
 });
 
+/**
+ * Degradation of the adaptive router's intended sub-strategy (Fase 0):
+ * the request was served by a fallback because the intended strategy was
+ * blocked (family gate, auto policy) or the sibling was not found.
+ */
+export const adaptiveDegradationTotal = createCounter({
+  name: 'ci_adaptive_degradation_total',
+  help: 'Total adaptive delegations degraded to a fallback strategy',
+  labelNames: ['intended_strategy', 'reason'],
+  registers: [registry],
+});
+
+/**
+ * ci#937: sibling branches of a parallel workflow step that were still in
+ * flight when a first branch failed and got aborted. Before this existed,
+ * those siblings ran to completion server-side — invisible in the run
+ * result — and executeStep's retry re-spawned the whole fan-out per attempt
+ * on top of the orphans.
+ */
+export const workflowOrphanBranchTotal = createCounter({
+  name: 'ci_workflow_orphan_branch_total',
+  help: 'Parallel-step sibling branches aborted while in flight after a first branch failure',
+  labelNames: ['step_id'],
+  registers: [registry],
+});
+
+/**
+ * Strategy-admission rejections at the `evaluateAdmission` choke point
+ * (core/orchestration/strategy-admission.ts). `reason_label` is a bounded
+ * taxonomy; `admissionReasonLabel` in that file is its source of truth.
+ */
+export const admissionRejectedTotal = createCounter({
+  name: 'ci_admission_rejected_total',
+  help: 'Strategy admission rejections at the evaluateAdmission choke point, by bounded reason',
+  labelNames: ['strategy', 'reason_label'],
+  registers: [registry],
+});
+
+/**
+ * Requests still running when the shutdown drain ended and that were cut by the
+ * deploy (core/resilience/shutdown-coordinator.ts). `kind`: `sse_stream` got a
+ * terminal retryable event, `http_request` got a 503 with Retry-After, `dropped`
+ * had no way to be told. Expected to stay at zero across deploys.
+ */
+export const shutdownAbortedRequestsTotal = createCounter({
+  name: 'ci_shutdown_aborted_requests_total',
+  help: 'In-flight requests terminated by a graceful shutdown after the drain timeout, by kind',
+  labelNames: ['kind'],
+  registers: [registry],
+});
+
+/** Requests currently in flight on this replica (arrival to connection close). */
+export const shutdownInflightRequests = createGauge({
+  name: 'ci_inflight_requests',
+  help: 'HTTP requests currently in flight on this replica',
+  registers: [registry],
+});
+
+/**
+ * Execution depth guard blocks (GAP-053). Incremented when execute() refuses
+ * entry because recursion depth or deadline is exhausted. `reason` is bounded:
+ * `depth_exceeded` or `deadline_exhausted`.
+ */
+export const executionDepthGuardBlockTotal = createCounter({
+  name: 'ci_execution_depth_guard_block_total',
+  help: 'execute() entry blocked by depth or deadline guard (GAP-053)',
+  labelNames: ['reason'],
+  registers: [registry],
+});
+
+/**
+ * Output-side identity leak guard detections
+ * (core/orchestration/prompts/identity-leak-guard-response.ts). `path` is where
+ * in the response the leak was found, `tier` is which self-identification
+ * anchor fired, `mode` is the IDENTITY_LEAK_GUARD_MODE in force (`shadow`
+ * detections never alter the response). Never incremented in mode `off`.
+ */
+export const identityLeakGuardTotal = createCounter({
+  name: 'ci_identity_leak_guard_total',
+  help: 'Provider/model identity leaks detected in assistant output, by response path, anchor tier and guard mode',
+  labelNames: ['path', 'tier', 'mode'],
+  registers: [registry],
+});
+
+/**
+ * Number of (strategy, complexity) cells with a calibrated COGS-ceiling p95
+ * (jobs/cogs-calibration-job.ts, table cogs_calibration). Set at the end of
+ * every job run; a gauge, not a counter — the daily run REPLACES the table's
+ * 7d window. 0 / unset ⇒ every request keeps the static per-family fallback.
+ */
+export const cogsCeilingCalibrationSamples = createGauge({
+  name: 'ci_cogs_ceiling_calibration_samples',
+  help: 'Number of (strategy, complexity) cells with a calibrated COGS ceiling p95',
+  registers: [registry],
+});
+
 export const strategyExecutionTotal = createCounter({
   name: 'ci_strategy_execution_total',
   help: 'Total number of strategy executions',
   labelNames: ['strategy', 'task_type', 'status'],
+  registers: [registry],
+});
+
+export const strategyInvokeOffersTotal = createCounter({
+  name: 'ci_strategy_invoke_offers_total',
+  help: 'strategy_invoke tool definitions offered server-side to a model request (flag-gated, pre-quorum)',
+  registers: [registry],
+});
+
+export const strategyInvokeExecutionsTotal = createCounter({
+  name: 'ci_strategy_invoke_executions_total',
+  help: 'strategy_invoke nested executions by invoked strategy and outcome (quorum-authorized)',
+  labelNames: ['strategy', 'status'],
+  registers: [registry],
+});
+
+export const admissionBypassTotal = createCounter({
+  name: 'ci_admission_bypass_total',
+  help: 'Strategy executions that bypassed the contextual admission choke point via a deliberate composition path',
+  labelNames: ['strategy', 'path'],
   registers: [registry],
 });
 
@@ -218,6 +335,158 @@ export function recordStreamingStrategyRecovery(params: {
   outcome: 'recovered' | 'degraded';
 }): void {
   streamingStrategyRecoveryTotal.inc({ strategy: params.strategy, outcome: params.outcome });
+}
+
+/**
+ * Streaming client-disconnect rate (2026-11-05).
+ *
+ * Product policy (ci#751, 2026-10-04): when a streaming client disconnects
+ * before completion it is NOT debited and its wallet hold is released. That is
+ * a deliberate fail-safe, but it means a client could abort on purpose to avoid
+ * paying for tokens already generated. Whether that matters is an empirical
+ * question, and until now it could not be answered: the abort was only a
+ * structured log line, container logs are lost on every deploy, and no series
+ * existed. These two counters make the rate observable:
+ *
+ *   ci_chat_stream_started_total{path,strategy}
+ *     every streaming request that began executing. The denominator
+ *     (`streamingTimeToFirstByte` cannot serve: a request aborted before its
+ *     first chunk is never observed there).
+ *   ci_chat_stream_client_abort_total{path,strategy,phase}
+ *     streams ended by a client disconnect. phase='mid_stream' is the case
+ *     that matters for billing (bytes already produced, nothing debited);
+ *     phase='before_first_chunk' produced nothing and is harmless.
+ *
+ * Deliberately NO organization or user label: billing organizations are
+ * per-end-user and unbounded, which would blow up Prometheus cardinality.
+ * The per-organization breakdown stays in the `*_stream_client_abort` log
+ * events (they carry organizationId). `strategy` is always the resolved
+ * execution strategy (a bounded enum) or 'auto', never the raw request value.
+ *
+ * Observability only: no billing, hold or response behavior depends on these.
+ */
+export type ChatStreamPath = 'collective' | 'single';
+export type ChatStreamAbortPhase = 'before_first_chunk' | 'mid_stream';
+
+export const chatStreamStartedTotal = createCounter({
+  name: 'ci_chat_stream_started_total',
+  help: 'Streaming chat requests that began executing, by execution path and strategy',
+  labelNames: ['path', 'strategy'],
+  registers: [registry],
+});
+
+export const chatStreamClientAbortTotal = createCounter({
+  name: 'ci_chat_stream_client_abort_total',
+  help: 'Streaming chat requests ended by a client disconnect (not debited, hold released)',
+  labelNames: ['path', 'strategy', 'phase'],
+  registers: [registry],
+});
+
+export function recordChatStreamStarted(params: {
+  path: ChatStreamPath;
+  strategy?: string | null;
+}): void {
+  chatStreamStartedTotal.inc({ path: params.path, strategy: params.strategy || 'auto' });
+}
+
+export function recordChatStreamClientAbort(params: {
+  path: ChatStreamPath;
+  strategy?: string | null;
+  phase: ChatStreamAbortPhase;
+}): void {
+  chatStreamClientAbortTotal.inc({
+    path: params.path,
+    strategy: params.strategy || 'auto',
+    phase: params.phase,
+  });
+}
+
+/**
+ * Streams that ended WITHOUT provider-reported usage (2026-11). Such a
+ * stream is recorded and debited at zero tokens, so this is the residual
+ * revenue gap after the adapters started requesting/forwarding usage
+ * (OpenAI stream_options.include_usage, Anthropic message_start/delta,
+ * Gemini usageMetadata). `provider` is the adapter name (bounded by the
+ * catalog) or 'unknown' on the collective path, where the engine fans out.
+ */
+export const chatStreamUsageMissingTotal = createCounter({
+  name: 'ci_chat_stream_usage_missing_total',
+  help: 'Streaming chat requests that ended without provider-reported usage (recorded and debited at zero tokens)',
+  labelNames: ['path', 'provider'],
+  registers: [registry],
+});
+
+export function recordChatStreamUsageMissing(params: {
+  path: ChatStreamPath;
+  provider?: string | null;
+}): void {
+  chatStreamUsageMissingTotal.inc({ path: params.path, provider: params.provider || 'unknown' });
+}
+
+/**
+ * Rollout of the single-model stream into the engine (R1-03): the same stream
+ * reached from the route (`execution_path="route"`) or from
+ * `OrchestrationEngine.executeStream` (`execution_path="engine"`), see
+ * core/orchestration/streaming/single-stream-rollout.ts. Promotion compares,
+ * per entry: TTFB (p50/p95 of the histogram), the outcome mix and the size of
+ * what reached the client. Bounded labels only.
+ */
+export type SingleStreamExecutionPathLabel = 'route' | 'engine';
+export type SingleStreamOutcome =
+  | 'completed'
+  | 'output_veto'
+  | 'anonymous_tripwire'
+  | 'empty_stream'
+  | 'failed'
+  | 'aborted';
+
+export const chatSingleStreamTtfb = createHistogram({
+  name: 'ci_chat_single_stream_ttfb_ms',
+  help: 'Single-model stream: request start to first chunk written, in milliseconds, by entry',
+  labelNames: ['execution_path', 'result'],
+  buckets: [100, 250, 500, 1000, 2000, 3000, 5000, 8000, 15000, 30000],
+  registers: [registry],
+});
+
+export const chatSingleStreamOutcomeTotal = createCounter({
+  name: 'ci_chat_single_stream_outcome_total',
+  help: 'Single-model streams by entry and how they ended',
+  labelNames: ['execution_path', 'outcome'],
+  registers: [registry],
+});
+
+export const chatSingleStreamOutputChars = createHistogram({
+  name: 'ci_chat_single_stream_output_chars',
+  help: 'Single-model stream: characters delivered to the client (content and tool calls), by entry',
+  labelNames: ['execution_path'],
+  buckets: [0, 1, 50, 200, 1000, 4000, 16000, 64000],
+  registers: [registry],
+});
+
+export function recordSingleStreamFirstChunk(params: {
+  executionPath: SingleStreamExecutionPathLabel;
+  result: 'success' | 'error';
+  elapsedMs: number;
+}): void {
+  chatSingleStreamTtfb.observe(
+    { execution_path: params.executionPath, result: params.result },
+    params.elapsedMs
+  );
+}
+
+export function recordSingleStreamOutcome(params: {
+  executionPath: SingleStreamExecutionPathLabel;
+  outcome: SingleStreamOutcome;
+  deliveredChars: number;
+}): void {
+  chatSingleStreamOutcomeTotal.inc({
+    execution_path: params.executionPath,
+    outcome: params.outcome,
+  });
+  chatSingleStreamOutputChars.observe(
+    { execution_path: params.executionPath },
+    params.deliveredChars
+  );
 }
 
 // ============================================
@@ -480,6 +749,42 @@ export function recordStrategyExecution(params: {
 }
 
 /**
+ * Record the flag-gated server-side offer of the `strategy_invoke` tool
+ * definition. Offer ≠ execution: the offer only makes the tool visible to the
+ * model; execution still requires quorum and is counted separately.
+ */
+export function recordStrategyInvokeOffer(): void {
+  strategyInvokeOffersTotal.inc();
+}
+
+/**
+ * Record a `strategy_invoke` nested execution outcome (delegation ledger
+ * status: completed | degraded | deadline_exhausted | failed).
+ */
+export function recordStrategyInvokeExecution(params: {
+  strategy: string;
+  status: 'completed' | 'degraded' | 'deadline_exhausted' | 'failed';
+}): void {
+  strategyInvokeExecutionsTotal.inc({ strategy: params.strategy, status: params.status });
+}
+
+/**
+ * Record a strategy execution that entered WITHOUT contextual admission
+ * (A4-07): one of the deliberate composition paths — an explicit
+ * `request.strategy` or a `strategy_invoke` nested delegation. (The third
+ * former bypass, the realtime feedback loop's archive escalation, was
+ * migrated INTO the evaluateAdmission choke point and is no longer counted
+ * here.) Deliberate ≠ unobserved: each path is labeled so
+ * admission-vs-bypass volume is auditable in prod.
+ */
+export function recordAdmissionBypass(params: {
+  strategy: string;
+  path: 'explicit_request' | 'strategy_invoke';
+}): void {
+  admissionBypassTotal.inc({ strategy: params.strategy, path: params.path });
+}
+
+/**
  * Record model selection metrics.
  *
  * `model`, `taskType` and `selectionReason` (the bounded decision source, e.g.
@@ -693,6 +998,52 @@ export const providerDiscoveredModelsTotal = createGauge({
   registers: [registry],
 });
 
+/**
+ * Zero-priced catalog rows the pricing-integrity classify sweep judged
+ * 'unknown' (not self-hosted, no free evidence), by provider — the DB-side
+ * half of the catalog-effective-cost provenance taxonomy (2026-10 pricing
+ * backfill). Deliberately a COUNTER, not a gauge: the sweep is
+ * self-draining (a row tagged 'unknown' never re-enters its candidate
+ * set), so a per-run absolute gauge would decay to 0 and hold stale
+ * non-zero values for any provider not seen in the latest run unless
+ * explicitly zeroed with cross-run state. Monotonic counts per provider
+ * alert cleanly on `increase()`; the CURRENT stock of unknown rows is now
+ * directly observable via `ci_pricing_unknown_stock` (gauge below), which
+ * also drains — making this counter purely the historical classification
+ * rate.
+ *
+ * KNOWN DISPLAY GAP (investigated 2026-10-29, do not reopen): with
+ * labelNames set, prom-client only exports this family once the FIRST
+ * child exists (first `.inc({provider})`). The sweep is self-draining, so
+ * after every worker process replacement there can be long stretches with
+ * zero new 'unknown' classifications — the family vanishes from /metrics
+ * and all its series go stale in Prometheus (seen 2026-10-29 13:19Z: 74
+ * provider series stale after a deploy, pipeline itself healthy). Absence
+ * means "no new classifications since the last restart", not breakage.
+ */
+export const pricingUnknownClassifiedTotal = createCounter({
+  name: 'ci_pricing_unknown_classified_total',
+  help: 'Zero-priced catalog rows classified as pricing-unknown by the pricing-integrity sweep, by provider (monotonic; alert on increase())',
+  labelNames: ['provider'],
+  registers: [registry],
+});
+
+/**
+ * CURRENT stock of active rows tagged pricingSource='unknown', by provider —
+ * refreshed (after reset) on BOTH exits of classifyCatalogPricing, including
+ * the found===0 early return (stock drained to zero is exactly the signal
+ * worth observing, and without the refresh there the gauge would freeze at
+ * its last non-zero value). Unlike the monotonic counter above, this drains:
+ * the reprice hook in updateExistingModel clears the tag when a real price
+ * lands, so a falling stock means backfill/cleanup is working.
+ */
+export const pricingUnknownStock = createGauge({
+  name: 'ci_pricing_unknown_stock',
+  help: 'Active catalog rows currently tagged pricingSource=unknown, by provider (reset+set each sweep, both exits)',
+  labelNames: ['provider'],
+  registers: [registry],
+});
+
 // ============================================
 // Distributed Bulkhead Metrics (scale-to-100k Phase 2)
 // ============================================
@@ -731,7 +1082,7 @@ export const bulkheadMode = createGauge({
 });
 
 /**
- * Inbound admission control (Track 1 §2.1, CAPACITY-SCALING-PLAN-10K-USERS.md).
+ * Inbound admission control.
  *
  * Unlike `bulkheadActiveLeases` above (fleet-wide, Redis-leased, OUTBOUND
  * provider concurrency), these three are deliberately PER-PROCESS — there is
@@ -1071,6 +1422,24 @@ export const benchmarkBudgetUsedUsd = createGauge({
   registers: [registry],
 });
 
+// ============================================
+// Reward Hacking Mitigation Metrics (C3 A.3)
+// ============================================
+
+/**
+ * Rounds on which the reward-hacking alarm was active and the mitigation
+ * (orchestration-engine.ts) acted on it. `action` is `confidence_degraded`
+ * when REWARD_HACKING_MITIGATION=enforce lowered the round's confidence below
+ * the learning gate, and `shadow` when mode `shadow` only observed what
+ * enforce would have done. Nothing is recorded in mode `off`.
+ */
+export const rewardHackingMitigationTotal = createCounter({
+  name: 'ci_reward_hacking_mitigation_total',
+  help: 'Rounds where the reward-hacking alarm was active, by strategy and action (shadow = observed only, confidence_degraded = enforced)',
+  labelNames: ['strategy', 'action'],
+  registers: [registry],
+});
+
 // Success-Story Rollback Metrics (OI-03)
 export const banditRollbacksTotal = createCounter({
   name: 'ci_bandit_rollbacks_total',
@@ -1241,6 +1610,19 @@ export const paretoDominatedCount = createGauge({
   name: 'ci_pareto_dominated_count',
   help: 'Total dominated strategies across all niches',
   labelNames: [],
+  registers: [registry],
+});
+
+/**
+ * Counts archive and pareto candidates skipped because prefer_speed=true and
+ * the candidate's maxCostMultiplier >= 3.0 (the latency-heaviness threshold).
+ * A skip is a fallthrough — the bandit still runs; this is a soft signal, not
+ * a hard block. `source` ∈ {'archive', 'pareto'}.
+ */
+export const selectionPreferSpeedSkipTotal = createCounter({
+  name: 'ci_selection_prefer_speed_skip_total',
+  help: 'Archive/pareto candidates skipped due to prefer_speed + heavy cost multiplier (>= 3.0x)',
+  labelNames: ['source'],
   registers: [registry],
 });
 
@@ -1416,6 +1798,14 @@ export function recordBenchmarkRun(params: {
   }
 }
 
+/** Record a reward-hacking mitigation outcome (see `rewardHackingMitigationTotal`). */
+export function recordRewardHackingMitigation(params: {
+  strategy: string;
+  action: 'shadow' | 'confidence_degraded';
+}): void {
+  rewardHackingMitigationTotal.inc({ strategy: params.strategy, action: params.action });
+}
+
 /**
  * Record metrics for a single benchmark task execution.
  */
@@ -1503,6 +1893,141 @@ export function recordProviderPromptCacheUsage(params: {
   }
   if (typeof missTokens === 'number' && missTokens > 0) {
     providerPromptCacheTokensTotal.inc({ provider, outcome: 'miss' }, missTokens);
+  }
+}
+
+// ============================================
+// Modality (media) cost visibility
+// ============================================
+
+/**
+ * Closed set of modality labels shared by the three counters below. Keeping it a
+ * union (not a free string) is what bounds the label cardinality: a new
+ * modality has to be added here on purpose. `unknown` is the default for a
+ * `computeModalityCost` caller that has not declared one.
+ */
+export type ModalityLabel =
+  | 'image'
+  | 'video'
+  | 'audio_tts'
+  | 'audio_stt'
+  | 'music'
+  | 'search'
+  | 'moderation'
+  | 'rerank'
+  | 'vision'
+  | 'unknown';
+
+/** What a `ci_modality_units_total` quantity is counted in. */
+export type ModalityUnit = 'image' | 'video_second' | 'audio_second' | 'character' | 'request';
+
+/** Chat code paths that complete a media generation but fix the charged value at zero. */
+export type MediaUnbilledPath = 'triage_media_stage' | 'chat_video_early';
+
+export interface ModalityUnitQuantity {
+  unit: ModalityUnit;
+  quantity: number;
+}
+
+/**
+ * Completed modality executions by where their cost came from. Image, video,
+ * audio and music responses carry no cost and no token usage, so these resolve
+ * to `cost_source="missing"`: `ailin_dev_llm_cost_usd_total` only moves for a
+ * cost above zero and therefore says nothing about their volume.
+ */
+export const modalityCallsTotal = createCounter({
+  name: 'ci_modality_calls_total',
+  help: 'Completed modality executions (image, video, audio, music, search, moderation, rerank), by cost source',
+  labelNames: ['modality', 'provider', 'cost_source'],
+  registers: [registry],
+});
+
+/**
+ * Units REQUESTED from the provider on a completed modality execution. These
+ * are the quantities the request asked for (images `n`, requested video or
+ * music seconds, TTS input characters, transcribed seconds when the adapter
+ * reports them), NOT what the provider billed: providers may round, apply
+ * minimum charges, or deliver a different length. Use it to size volume per
+ * provider and to reconcile against an invoice, not as a ledger.
+ */
+export const modalityUnitsTotal = createCounter({
+  name: 'ci_modality_units_total',
+  help: 'Units requested from the provider on completed modality executions (requested, not necessarily billed)',
+  labelNames: ['modality', 'provider', 'unit'],
+  registers: [registry],
+});
+
+/**
+ * Media generations that completed on a chat path whose charged value is fixed
+ * at zero in code (`cost: 0` / `totalCostOverride: 0`). Non-zero means the
+ * customer received paid media without being charged.
+ */
+export const mediaUnbilledTotal = createCounter({
+  name: 'ci_media_unbilled_total',
+  help: 'Media generations completed on a chat path whose charged value is fixed at zero by the code',
+  labelNames: ['path', 'modality'],
+  registers: [registry],
+});
+
+/**
+ * Pre-flip readiness counter for the TENANT-CONTEXT ESCAPE on
+ * `/v1/responses` (2026-11-06 audit, responses-routes.ts preHandler
+ * comment): that route's `preHandler` is `authenticateRequest` alone — no
+ * `requireTenantContext` — so a principal whose token resolves to an empty
+ * `organizationId` is let through unconditionally. Adding the gate would
+ * start 401ing whatever this counter shows is non-zero. Purely
+ * observational: no behavior change, counts the condition that already
+ * exists today.
+ */
+export const orgLessPrincipalTotal = createCounter({
+  name: 'ci_org_less_principal_total',
+  help: 'Requests on routes without requireTenantContext whose principal resolved to an empty organizationId',
+  labelNames: ['route'],
+  registers: [registry],
+});
+
+export function recordModalityCall(params: {
+  modality: ModalityLabel;
+  provider: string;
+  costSource: CostSource;
+}): void {
+  modalityCallsTotal.inc({
+    modality: params.modality,
+    provider: params.provider || 'unknown',
+    cost_source: params.costSource,
+  });
+}
+
+/**
+ * Quantities that are not finite or not above zero are skipped: a counter must
+ * never receive a negative increment, and a zero or NaN would only add noise.
+ */
+export function recordModalityUnits(params: {
+  modality: ModalityLabel;
+  provider: string;
+  units: ReadonlyArray<ModalityUnitQuantity>;
+}): void {
+  for (const { unit, quantity } of params.units) {
+    if (typeof quantity !== 'number' || !Number.isFinite(quantity) || quantity <= 0) continue;
+    modalityUnitsTotal.inc(
+      { modality: params.modality, provider: params.provider || 'unknown', unit },
+      quantity
+    );
+  }
+}
+
+/**
+ * Never throws: it runs on request paths that already produced the paid
+ * artifact, and a metrics failure must not turn that into an error.
+ */
+export function recordMediaUnbilled(params: {
+  path: MediaUnbilledPath;
+  modality: ModalityLabel;
+}): void {
+  try {
+    mediaUnbilledTotal.inc({ path: params.path, modality: params.modality });
+  } catch {
+    // best-effort metric
   }
 }
 

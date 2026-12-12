@@ -37,8 +37,9 @@
 #     auth.ts); only /health and /health/ready are open there. It is scraped
 #     only over this stack's internal-only `default` Swarm overlay network.
 #   - This file is bind-mounted from the host of the node that runs
-#     ci_prometheus (the dedicated ci node). The pipeline does not copy it
-#     there, so an edit here must also be synced to that node.
+#     ci_prometheus (the dedicated ci node). The deploy workflow copies it, and
+#     the other files under api/monitoring that this stack mounts, there on
+#     every deploy (see the scp/cp blocks in flexible-cicd.yml).
 global:
   scrape_interval: 30s
   evaluation_interval: 30s
@@ -54,14 +55,15 @@ alerting:
     - static_configs:
         - targets: ['alertmanager:9093']
 
-# No Prometheus-native rule_files are loaded here. The platform's alert
-# rules (api/grafana/ci-alert-rules.yml) are provisioned directly into
-# Grafana's own alerting engine instead — see the ci-grafana service's
-# provisioning volumes. api/monitoring/prometheus-alerts.yaml is a stale
-# dev-only rule set (wrong job names, Cloud Run-oriented) and was
-# deliberately not adapted/reused here; revisit if Prometheus-native rules
-# are wanted later.
-rule_files: []
+# Infra probe alerts (public endpoint down, exporter down, certificate expiry) are
+# Prometheus-native and go to the Alertmanager above: api/monitoring/infra-alerts.yml,
+# mounted at /etc/prometheus/rules/ (unit tests: infra-alerts.test.yml).
+# The platform's own application rules (api/grafana/ci-alert-rules.yml) are provisioned
+# directly into Grafana's alerting engine instead — see the ci-grafana service's
+# provisioning volumes. api/monitoring/prometheus-alerts.yaml is a stale dev-only rule
+# set (wrong job names, Cloud Run-oriented) and was deliberately not adapted/reused here.
+rule_files:
+  - /etc/prometheus/rules/infra-alerts.yml
 
 scrape_configs:
   # ci-api — OpenTelemetry/prom-client metrics (request rates, latency,
@@ -73,10 +75,17 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /run/secrets/prometheus-scrape-token
-    static_configs:
-      - targets: ['api:3000']
-        labels:
-          service: 'ci-api'
+    # One target per task (R1-47): `tasks.api` resolves to every replica on this overlay,
+    # so `count(up{job=...})` is the number of replicas and one dead replica shows.
+    # The service VIP (`api:3000`) answered for all of them as a single series.
+    dns_sd_configs:
+      - names: ['tasks.api']
+        type: A
+        port: 3000
+        refresh_interval: 30s
+    relabel_configs:
+      - target_label: service
+        replacement: 'ci-api'
 
   # ci-api — prompt-layer metrics (slots, variants, augmentation, judges,
   # selector, triage). Same auth gate, separate endpoint by design (see
@@ -89,10 +98,17 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /run/secrets/prometheus-scrape-token
-    static_configs:
-      - targets: ['api:3000']
-        labels:
-          service: 'ci-api'
+    # One target per task (R1-47): `tasks.api` resolves to every replica on this overlay,
+    # so `count(up{job=...})` is the number of replicas and one dead replica shows.
+    # The service VIP (`api:3000`) answered for all of them as a single series.
+    dns_sd_configs:
+      - names: ['tasks.api']
+        type: A
+        port: 3000
+        refresh_interval: 30s
+    relabel_configs:
+      - target_label: service
+        replacement: 'ci-api'
 
   # ci-worker — BullMQ job-processing metrics (queue depth, job duration,
   # etc.) exposed on its own dedicated metrics port, behind the same bearer
@@ -104,12 +120,152 @@ scrape_configs:
     authorization:
       type: Bearer
       credentials_file: /run/secrets/prometheus-scrape-token
+    # One target per task (R1-47): `tasks.worker` resolves to every replica on this overlay,
+    # so `count(up{job=...})` is the number of replicas and one dead replica shows.
+    # The service VIP (`worker:9465`) answered for all of them as a single series.
+    dns_sd_configs:
+      - names: ['tasks.worker']
+        type: A
+        port: 9465
+        refresh_interval: 30s
+    relabel_configs:
+      - target_label: service
+        replacement: 'ci-worker'
+
+  # Exporters (R1-47), over the internal overlay, no auth (no port is published).
+  # postgres_exporter reads db as app_user; alerts: Postgres* in infra-alerts.yml.
+  - job_name: 'postgres_exporter'
+    scrape_interval: 30s
     static_configs:
-      - targets: ['worker:9465']
+      - targets: ['postgres-exporter:9187']
         labels:
-          service: 'ci-worker'
+          service: 'db'
+
+  # One redis_exporter, two instances: the target is passed per scrape (multi-target mode,
+  # metrics_path /scrape). Same addresses as blackbox_redis.
+  - job_name: 'redis_exporter'
+    metrics_path: /scrape
+    scrape_interval: 30s
+    static_configs:
+      - targets: ['redis://redis:6379']
+        labels: {redis: 'queue'}
+      - targets: ['redis://redis-cache:6379']
+        labels: {redis: 'cache'}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: redis-exporter:9121
+
+  # node_exporter runs on every node (global service): one target per node.
+  - job_name: 'node_exporter'
+    scrape_interval: 30s
+    dns_sd_configs:
+      - names: ['tasks.node-exporter']
+        type: A
+        port: 9100
+        refresh_interval: 60s
 
   # Prometheus self-monitoring.
   - job_name: 'prometheus'
     static_configs:
       - targets: ['localhost:9090']
+
+  # Alertmanager, over the internal overlay (no published port, no auth: see its service in
+  # docker-compose.production.yml). Feeds AlertmanagerDown and AlertmanagerNotificationsFailing
+  # in infra-alerts.yml.
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:9093']
+        labels:
+          service: 'alertmanager'
+
+  # db-backup — the scheduler of the db dumps. It serves a small text file (a busybox httpd
+  # on 9101, overlay network only, nothing published) with the time of the last successful
+  # backup cycle, whether the dumps are shipped off the node, and the free space of the node
+  # disk that holds the database volume (see the db-backup command in
+  # docker-compose.production.yml). Alerts: DbBackup* and DbNodeDisk* in infra-alerts.yml.
+  # busybox answers .txt files as text/plain without a version parameter, so the protocol is
+  # named here instead of relying on the Content-Type (Prometheus 3 refuses to guess).
+  - job_name: 'db_backup'
+    metrics_path: /metrics.txt
+    scheme: http
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    fallback_scrape_protocol: PrometheusText0.0.4
+    static_configs:
+      - targets: ['db-backup:9101']
+        labels:
+          service: 'db-backup'
+
+  # Redis, seen from outside: the blackbox exporter sends PING over TCP and expects +PONG
+  # (module tcp_redis_ping in blackbox.yml). There is no Redis exporter in this stack and the
+  # instances have no password. The queue instance is addressed by its stack-qualified name
+  # redis because the bare `redis` is ambiguous on the networks shared with the gateway
+  # stack (see the REDIS_QUEUE_URL note in docker-compose.production.yml). Alerts: Redis* in
+  # infra-alerts.yml.
+  - job_name: 'blackbox_redis'
+    metrics_path: /probe
+    params:
+      module: [tcp_redis_ping]
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    static_configs:
+      - targets: ['redis:6379']
+        labels: {redis: 'queue'}
+      - targets: ['redis-cache:6379']
+        labels: {redis: 'cache'}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # Public endpoints, probed from this node (a different machine from the main swarm node)
+  # through the blackbox exporter. To watch another endpoint, add its URL to `targets`
+  # (it must answer 2xx to a plain GET) and give it a `product` label.
+  - job_name: 'blackbox_http'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    static_configs:
+      - targets: ['https://ailin.id/health']
+        labels: {product: 'id'}
+      - targets: ['https://api.ailin.id/auth/api/health/basic']
+        labels: {product: 'id'}
+      - targets: ['https://ailin.id/signin']
+        labels: {product: 'id'}
+      - targets: ['https://api.ailin.studio/health']
+        labels: {product: 'studio'}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # studio web upstream: POST that must NOT come back 5xx (404 is the healthy answer).
+  # See the http_web_upstream_post module in blackbox.yml for why.
+  - job_name: 'blackbox_http_web_upstream'
+    metrics_path: /probe
+    params:
+      module: [http_web_upstream_post]
+    scrape_interval: 30s
+    scrape_timeout: 15s
+    static_configs:
+      - targets: ['https://ailin.studio/console/api/public/account-check']
+        labels: {product: 'studio'}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115

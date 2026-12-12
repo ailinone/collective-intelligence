@@ -243,10 +243,10 @@ export interface VideoGenInvokeOptions {
   duration?: number;
   aspectRatio?: string;
   size?: string;
-  /** LOTE AS (2026-09-06): structural resolution request (e.g. '4K') —
+  /** Added 2026-09-06: structural resolution request (e.g. '4K') —
    *  see VideoGenerationOptions.resolution for the full contract. */
   resolution?: string;
-  /** LOTE AS (2026-09-06): request a native vendor-generated soundtrack —
+  /** Added 2026-09-06: request a native vendor-generated soundtrack —
    *  see VideoGenerationOptions.generateAudio for the full contract. */
   generateAudio?: boolean;
   n?: number;
@@ -323,9 +323,9 @@ interface VideoGenerateServiceOptions {
   duration?: number;
   aspectRatio?: string;
   size?: string;
-  /** LOTE AS (2026-09-06) — see VideoGenerationOptions.resolution. */
+  /** Added 2026-09-06 — see VideoGenerationOptions.resolution. */
   resolution?: string;
-  /** LOTE AS (2026-09-06) — see VideoGenerationOptions.generateAudio.
+  /** Added 2026-09-06 — see VideoGenerationOptions.generateAudio.
    *  `createCapabilityInvoker`'s `generateVideo` folds the legacy
    *  `VideoGenInvokeOptions.audioRequested` alias into this field before
    *  the call, so this is the ONLY audio-request channel the real service
@@ -547,7 +547,7 @@ export function createCapabilityInvoker(deps: {
         size: options.size,
         resolution: options.resolution,
         // Bug fix (2026-09-09): `generateAudio` (VideoGenerationOptions' real,
-        // consumed field — LOTE AS "fix dead options bag" commit) and
+        // consumed field — an earlier same-day "fix dead options bag" commit) and
         // `audioRequested` (this interface's OWN separate field, added by a
         // LATER same-day commit that didn't know `generateAudio` already
         // existed) are two names for the identical concept. `audioRequested`

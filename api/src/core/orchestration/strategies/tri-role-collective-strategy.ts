@@ -43,10 +43,10 @@
  *   CI_TRI_ROLE_MAX_TURNS         (default 5; hard upper bound 10)
  *   CI_TRI_ROLE_MAX_COST_USD      (default 0.30)
  *   CI_TRI_ROLE_MAX_LATENCY_MS    (default 60000)
- *   CI_TRI_ROLE_AUDITOR_THRESHOLD (default "accept" — accept-bias when
- *                                  verdict is ambiguous; alternative
- *                                  "revise" makes the strategy more
- *                                  conservative).
+ *   CI_TRI_ROLE_AUDITOR_THRESHOLD (default "revise" — fail-closed when
+ *                                  verdict is ambiguous; explicitly set
+ *                                  "accept" only for controlled experiments
+ *                                  — rollback lever preserved, see I5/A09).
  */
 
 import { BaseStrategy, type StrategyMetadata } from '../base-strategy';
@@ -61,6 +61,8 @@ import type {
 } from '@/types';
 import { resolvePreferredExecutor, withPreferredFirst } from './preferred-model-helper';
 import { sanitizeForPromptContext } from '@/core/coordination/collective-prompt-safety';
+import { renderPeerOutputs } from '../peer-output-blocks';
+import { buildTaskPreservingMessages, isTaskContextEnabled } from '../task-context';
 import { estimateRoundCost } from '@/core/coordination/collective-cost-guardrail';
 import { CollectiveTrace } from '@/core/coordination/collective-trace';
 import { recordCollectiveTrace } from '@/core/coordination/coordination-metrics';
@@ -90,9 +92,18 @@ interface TriRoleConfig {
   ambiguityResolution: 'accept' | 'revise';
 }
 
-function readTriRoleConfig(): TriRoleConfig {
+/**
+ * Read the tri-role configuration from env. Exported for tests.
+ *
+ * Security hardening (A09/I5): the ambiguity default is now "revise" — when
+ * the auditor verdict is genuinely ambiguous, the strategy conservatively
+ * loops back to the Solver instead of accepting. Only an explicit
+ * CI_TRI_ROLE_AUDITOR_THRESHOLD=accept restores the accept-bias (rollback);
+ * any malformed value also fails closed to "revise".
+ */
+export function readTriRoleConfig(): TriRoleConfig {
   const env = (key: string, fallback: string): string => process.env[key] ?? fallback;
-  const ambiguity = env('CI_TRI_ROLE_AUDITOR_THRESHOLD', 'accept');
+  const ambiguity = env('CI_TRI_ROLE_AUDITOR_THRESHOLD', 'revise');
   return {
     maxTurns: Math.max(
       3,
@@ -100,7 +111,7 @@ function readTriRoleConfig(): TriRoleConfig {
     ),
     maxCostUsd: parseFloat(env('CI_TRI_ROLE_MAX_COST_USD', '0.30')),
     maxLatencyMs: parseInt(env('CI_TRI_ROLE_MAX_LATENCY_MS', '60000'), 10),
-    ambiguityResolution: ambiguity === 'revise' ? 'revise' : 'accept',
+    ambiguityResolution: ambiguity === 'accept' ? 'accept' : 'revise',
   };
 }
 
@@ -139,9 +150,12 @@ const ACCEPT_PATTERN = /\bACCEPT(?:ED)?\b/i;
 const REVISE_PATTERN = /\bREVISE\b|\bREJECT(?:ED)?\b|\bREQUEST_CHANGES\b/i;
 
 /**
- * Parse the auditor's response into a verdict. Tolerant: looks for
- * ACCEPT or REVISE/REJECT tokens anywhere in the text. When both
- * appear (or neither), `ambiguityResolution` decides.
+ * Parse the auditor's response into a verdict. HYBRID (reconciliation
+ * decision, A14 rec. 1): a `VERDICT: X` first-line header is authoritative —
+ * justification prose mentioning the opposite token can never flip it —
+ * with the wave1 tolerant token fallback (anywhere in the text) preserved
+ * for legacy providers that don't emit the header. When both or neither
+ * token appears (and no header), `ambiguityResolution` decides.
  *
  * Exported for testability — the strategy uses it internally.
  */
@@ -154,12 +168,27 @@ export function parseAuditorVerdict(
   }
 
   const text = rawResponse.trim();
+  // The prompt contracts the FIRST LINE as the authority-bearing verdict.
+  // Justification can mention both ACCEPT and REVISE; its prose must not
+  // flip the verdict. Keep the tolerant token fallback for legacy providers.
+  const firstLine = text.split(/\r?\n/, 1)[0].trim();
+  const explicitVerdict = firstLine.match(
+    /^VERDICT\s*:\s*(ACCEPT(?:ED)?|REVISE|REJECT(?:ED)?|REQUEST_CHANGES)\s*$/i
+  );
   const hasAccept = ACCEPT_PATTERN.test(text);
   const hasRevise = REVISE_PATTERN.test(text);
 
   // Sanitize the feedback so it can be safely re-embedded in the next
   // Solver turn's system prompt without acting as injection.
   const feedback = sanitizeForPromptContext(text, 1500);
+
+  if (explicitVerdict) {
+    return {
+      status: ACCEPT_PATTERN.test(explicitVerdict[1]) ? 'accept' : 'revise',
+      feedback,
+      inferred: false,
+    };
+  }
 
   if (hasAccept && !hasRevise) {
     return { status: 'accept', feedback, inferred: false };
@@ -312,7 +341,80 @@ const AUDITOR_INSTRUCTIONS = [
   'If ACCEPT, briefly note why the answer is sufficient.',
 ].join('\n');
 
+/**
+ * Role prompts carry the client's task intact (task-context.ts): the client's
+ * system prompt, the whole conversation with its newlines and indentation, and
+ * the media parts. The plan and the solver's answer are peer material, quoted
+ * as data in <voter_output> blocks that keep their structure; the previous
+ * builders (kept as the `COLLECTIVE_TASK_CONTEXT=off` path) collapsed every
+ * newline and cut the request at 4000 characters, so the solver and the
+ * auditor worked on a different artifact than the one the client sent.
+ */
 function buildPlannerRequest(originalRequest: ChatRequest): ChatRequest {
+  if (!isTaskContextEnabled()) return legacyBuildPlannerRequest(originalRequest);
+  const { messages } = buildTaskPreservingMessages({
+    request: originalRequest,
+    roleSystemPrompt: PLANNER_INSTRUCTIONS,
+    instruction: 'Produce the plan now.',
+  });
+  return { ...originalRequest, messages, temperature: 0.3, max_tokens: 800 };
+}
+
+function buildSolverRequest(
+  originalRequest: ChatRequest,
+  transcript: ReadonlyArray<TurnRecord>
+): ChatRequest {
+  if (!isTaskContextEnabled()) return legacyBuildSolverRequest(originalRequest, transcript);
+  const planner = transcript.find((t) => t.role === 'planner');
+  const lastAuditor = [...transcript].reverse().find((t) => t.role === 'auditor');
+  const peers = [];
+  if (planner) peers.push({ label: 'planner', content: planner.responseText });
+  const plan = planner
+    ? renderPeerOutputs(peers, () => planner.responseText)
+    : '(no plan available)';
+  const feedback =
+    lastAuditor?.verdict?.status === 'revise'
+      ? `\n\nThe Auditor previously requested revision. Their feedback:\n${lastAuditor.verdict.feedback}\n\nIncorporate the feedback in this revised answer.`
+      : '';
+  const { messages } = buildTaskPreservingMessages({
+    request: originalRequest,
+    roleSystemPrompt: SOLVER_INSTRUCTIONS_BASE,
+    instruction: `Plan:\n${plan}${feedback}\n\nProduce the answer now.`,
+  });
+  return {
+    ...originalRequest,
+    messages,
+    temperature: originalRequest.temperature ?? 0.5,
+    max_tokens: originalRequest.max_tokens ?? 2048,
+  };
+}
+
+function buildAuditorRequest(
+  originalRequest: ChatRequest,
+  transcript: ReadonlyArray<TurnRecord>
+): ChatRequest {
+  if (!isTaskContextEnabled()) return legacyBuildAuditorRequest(originalRequest, transcript);
+  const planner = transcript.find((t) => t.role === 'planner');
+  const lastSolver = [...transcript].reverse().find((t) => t.role === 'solver');
+  const material = [
+    { label: 'planner', content: planner ? planner.responseText : '(no plan available)' },
+    { label: 'solver', content: lastSolver ? lastSolver.responseText : '(no answer yet)' },
+  ];
+  const rendered = renderPeerOutputs(
+    material,
+    () => `Plan:\n${material[0].content}\n\nSolver's answer:\n${material[1].content}`
+  );
+  const { messages } = buildTaskPreservingMessages({
+    request: originalRequest,
+    roleSystemPrompt: AUDITOR_INSTRUCTIONS,
+    instruction:
+      `The first block below is the Planner's plan; the second is the Solver's answer, verbatim.\n\n${rendered}\n\n` +
+      'Provide your verdict now.',
+  });
+  return { ...originalRequest, messages, temperature: 0.2, max_tokens: 400 };
+}
+
+function legacyBuildPlannerRequest(originalRequest: ChatRequest): ChatRequest {
   const userText = extractLatestUserText(originalRequest);
   return {
     ...originalRequest,
@@ -328,7 +430,7 @@ function buildPlannerRequest(originalRequest: ChatRequest): ChatRequest {
   };
 }
 
-function buildSolverRequest(
+function legacyBuildSolverRequest(
   originalRequest: ChatRequest,
   transcript: ReadonlyArray<TurnRecord>
 ): ChatRequest {
@@ -360,7 +462,7 @@ function buildSolverRequest(
   };
 }
 
-function buildAuditorRequest(
+function legacyBuildAuditorRequest(
   originalRequest: ChatRequest,
   transcript: ReadonlyArray<TurnRecord>
 ): ChatRequest {
@@ -658,7 +760,12 @@ export class TriRoleCollectiveStrategy extends BaseStrategy {
         }
 
         const turnStart = Date.now();
-        const execution = await this.executeModel(adapter, model, turnRequest, role);
+        const execution = await this.executeModel(adapter, model, turnRequest, role, undefined, {
+          index: 0,
+          total: 1,
+          round: turn,
+          context,
+        });
         executions.push(execution);
         totalCostUsd += execution.cost;
 

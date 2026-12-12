@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * One-call bootstrap for CLI scripts (Lote 5 — D1).
+ * One-call bootstrap for CLI scripts (phase 5 — D1).
  *
  * The server's startup (`src/index.ts`) wires 4 phases that must run in
  * sequence: (1) secrets manager init, (2) secrets → env, (3) provider

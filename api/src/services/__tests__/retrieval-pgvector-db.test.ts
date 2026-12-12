@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Retrieval — REAL pgvector integration (LOTE AP, 2026-09-05).
+ * Retrieval — REAL pgvector integration (2026-09-05).
  *
  * The unit suite mocks `VectorStoreIngestService.search`, which proves the
  * two-stage composition but proves nothing about the thing the capability

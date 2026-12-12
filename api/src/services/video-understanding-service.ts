@@ -61,6 +61,13 @@ import {
   type MediaProbeResult,
 } from '@/services/media/ffmpeg-media-toolkit';
 import type { OrchestrationContext } from '@/types';
+import { getProviderRegistry } from '@/providers/provider-registry';
+import {
+  nativeVideoEnabled,
+  runNativeVideoUnderstanding,
+  splitNativeVideoProviders,
+  type NativeVideoProviders,
+} from '@/services/video-native-understanding';
 
 const log = logger.child({ service: 'video-understanding' });
 
@@ -138,6 +145,8 @@ export interface VideoAnalysisResult {
   readonly summaryProvider?: string;
   readonly warnings: readonly string[];
   readonly durationMs: number;
+  /** `native_video`: the model read the whole clip; otherwise sampled frames plus the transcript. */
+  readonly analysisPath?: 'native_video' | 'frames_and_transcript';
 }
 
 /**
@@ -236,18 +245,42 @@ function extractResponseText(response: unknown): string {
   return '';
 }
 
+/** The providers registered in this process, split by native video input. */
+function registeredNativeVideoProviders(): NativeVideoProviders {
+  let adapters: ReturnType<ReturnType<typeof getProviderRegistry>['getAll']>;
+  try {
+    adapters = getProviderRegistry().getAll();
+  } catch {
+    // No registry yet (early boot, isolated tests): nothing reads video natively.
+    return { native: [], others: [] };
+  }
+  return splitNativeVideoProviders({
+    list: () =>
+      adapters.map((adapter) => ({
+        name: adapter.getName(),
+        nativeVideo:
+          typeof adapter.supportsNativeVideoInput === 'function' &&
+          adapter.supportsNativeVideoInput(),
+      })),
+  });
+}
+
 // ─── Service ────────────────────────────────────────────────────────────
 
 export class VideoUnderstandingService {
   private readonly audioService: AudioOrchestrationService;
   private readonly getExecutionService: () => CapabilityExecutionService;
 
+  private readonly nativeVideoProviders: () => NativeVideoProviders;
+
   constructor(
     audioService: AudioOrchestrationService = new AudioOrchestrationService(),
-    getExecutionService: () => CapabilityExecutionService = getCapabilityExecutionService
+    getExecutionService: () => CapabilityExecutionService = getCapabilityExecutionService,
+    nativeVideoProviders: () => NativeVideoProviders = registeredNativeVideoProviders
   ) {
     this.audioService = audioService;
     this.getExecutionService = getExecutionService;
+    this.nativeVideoProviders = nativeVideoProviders;
   }
 
   /** Non-throwing readiness report for the capability health surface. */
@@ -282,9 +315,12 @@ export class VideoUnderstandingService {
       );
     }
 
+    const samplingMode: FrameSamplingMode = options.frameSampling?.mode ?? 'interval';
+    const native = await this.nativeAnalysis(options, probe, samplingMode, warnings, startedAt);
+    if (native) return native;
+
     const wantsFrames =
       probe.hasVideo && (mode === 'understanding' || options.includeVisualContext === true);
-    const samplingMode: FrameSamplingMode = options.frameSampling?.mode ?? 'interval';
 
     const [transcript, frames] = await Promise.all([
       probe.hasAudio
@@ -328,16 +364,7 @@ export class VideoUnderstandingService {
 
     const result: VideoAnalysisResult = {
       mode,
-      media: {
-        durationSec: probe.durationSec,
-        formatName: probe.formatName,
-        hasVideoStream: probe.hasVideo,
-        hasAudioStream: probe.hasAudio,
-        videoCodec: firstCodec(probe, 'video'),
-        audioCodec: firstCodec(probe, 'audio'),
-        framesSampled: frames.length,
-        frameSamplingMode: samplingMode,
-      },
+      media: this.mediaSummary(probe, frames.length, samplingMode),
       transcript,
       frames,
       summary,
@@ -345,6 +372,7 @@ export class VideoUnderstandingService {
       summaryProvider,
       warnings,
       durationMs: Date.now() - startedAt,
+      analysisPath: 'frames_and_transcript',
     };
 
     log.info(
@@ -360,6 +388,80 @@ export class VideoUnderstandingService {
     );
 
     return result;
+  }
+
+  private mediaSummary(
+    probe: MediaProbeResult,
+    framesSampled: number,
+    samplingMode: FrameSamplingMode
+  ): VideoMediaSummary {
+    return {
+      durationSec: probe.durationSec,
+      formatName: probe.formatName,
+      hasVideoStream: probe.hasVideo,
+      hasAudioStream: probe.hasAudio,
+      videoCodec: firstCodec(probe, 'video'),
+      audioCodec: firstCodec(probe, 'audio'),
+      framesSampled,
+      frameSamplingMode: samplingMode,
+    };
+  }
+
+  /** The analysis from the whole clip, when the native path applies and answers; else null. */
+  private async nativeAnalysis(
+    options: VideoAnalysisOptions,
+    probe: MediaProbeResult,
+    samplingMode: FrameSamplingMode,
+    warnings: string[],
+    startedAt: number
+  ): Promise<VideoAnalysisResult | null> {
+    if (options.mode !== 'understanding' || !probe.hasVideo) return null;
+    const native = await this.tryNativeVideo(options, warnings);
+    if (!native) return null;
+    return {
+      mode: options.mode,
+      media: this.mediaSummary(probe, 0, samplingMode),
+      frames: [],
+      summary: native.text,
+      summaryModelUsed: native.modelUsed,
+      summaryProvider: native.provider,
+      warnings,
+      durationMs: Date.now() - startedAt,
+      analysisPath: 'native_video',
+    };
+  }
+
+  /**
+   * The whole clip to a model that reads video, when one is configured. A
+   * failure is recorded in `warnings` and the frame pipeline runs instead.
+   */
+  private async tryNativeVideo(
+    options: VideoAnalysisOptions,
+    warnings: string[]
+  ): Promise<{ text: string; modelUsed?: string; provider: string } | null> {
+    if (!nativeVideoEnabled()) return null;
+    const providers = this.nativeVideoProviders();
+    // Nothing configured reads video: the frame pipeline is the only path, not a degradation.
+    if (providers.native.length === 0) return null;
+    try {
+      const outcome = await runNativeVideoUnderstanding(
+        {
+          videoBuffer: options.videoBuffer,
+          filename: options.filename,
+          prompt: options.prompt,
+          organizationId: options.userContext.organizationId,
+          userId: options.userContext.userId,
+          strategy: options.strategy,
+        },
+        { execution: this.getExecutionService(), providers }
+      );
+      if (outcome.ok) return outcome;
+      warnings.push(`Native video input was not used (${outcome.reason}); sampled frames instead.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      warnings.push(`Native video input failed (${message}); sampled frames instead.`);
+    }
+    return null;
   }
 
   // ── Stage 1: probe ────────────────────────────────────────────────────
@@ -429,7 +531,10 @@ export class VideoUnderstandingService {
       }
       const message = error instanceof Error ? error.message : String(error);
       warnings.push(`Audio track could not be transcribed: ${message}`);
-      log.warn({ requestId: options.requestId, error: message }, 'Video audio transcription failed');
+      log.warn(
+        { requestId: options.requestId, error: message },
+        'Video audio transcription failed'
+      );
       return undefined;
     }
   }

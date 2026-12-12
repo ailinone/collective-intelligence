@@ -49,11 +49,49 @@ import type { EvaluationResult } from '../evaluation/strategy-output-evaluator';
  */
 const SYNTHESIS_FALLBACK_MARGIN = Number(process.env.CONSENSUS_SYNTHESIS_FALLBACK_MARGIN) || 0.05;
 
+/**
+ * SOTA wave 4.3 — slide the blind fallback tolerance using the pairwise
+ * judge signal (candidateA = synthesis, candidateB = best individual):
+ *   - pairwise prefers the individual ('b') with strength m → BOTH signals
+ *     agree the individual is better → lower the barrier:
+ *     `default × (1 − m)` (m=1 → fall back on any pointwise deficit;
+ *     m≈0 → no information → keep the default).
+ *   - pairwise prefers the synthesis ('a') with strength m → signals
+ *     DISAGREE with the pointwise deficit → noise → protect the
+ *     collective product: `default + m`.
+ *   - tie or unavailable → no signal → the blind default, unchanged.
+ * Clamped to [0, 1] on both ends.
+ */
+export function resolveInformedFallbackMargin(
+  pairwise:
+    | {
+        readonly status: 'available' | 'unavailable';
+        readonly preferred?: 'a' | 'b' | 'tie';
+        readonly margin?: number;
+      }
+    | undefined,
+  defaultMargin: number
+): number {
+  if (!pairwise || pairwise.status !== 'available' || pairwise.margin === undefined) {
+    return defaultMargin;
+  }
+  const m = Math.min(1, Math.max(0, pairwise.margin));
+  if (pairwise.preferred === 'a') return Math.min(1, defaultMargin + m);
+  if (pairwise.preferred === 'b') return Math.max(0, defaultMargin * (1 - m));
+  return defaultMargin;
+}
+
 export interface FinalSelectionInput {
   readonly synthesisAvailable: boolean;
   readonly synthesisEvaluation?: EvaluationResult;
   readonly bestIndividualScore: number | undefined;
   readonly bestIndividualModelId: string;
+  /**
+   * SOTA wave 4.3 — judge-derived fallback tolerance from
+   * `resolveInformedFallbackMargin`. Undefined (or non-finite) = blind
+   * default margin, bit-identical to the pre-wave behavior.
+   */
+  readonly informedFallbackMargin?: number;
 }
 
 export interface FinalSelectionResult {
@@ -68,6 +106,12 @@ export interface FinalSelectionResult {
   readonly finalScore?: number;
   readonly deltaVsBestIndividual?: number;
   readonly comparable: boolean;
+  /**
+   * Only present when an informed margin actually drove the decision —
+   * absent (undefined) keeps legacy results unchanged for consumers and
+   * tests.
+   */
+  readonly marginSource?: 'pairwise_informed';
 }
 
 export function selectFinal(input: FinalSelectionInput): FinalSelectionResult {
@@ -107,7 +151,19 @@ export function selectFinal(input: FinalSelectionInput): FinalSelectionResult {
   }
 
   const delta = synthScore - bestScore;
-  if (delta < -SYNTHESIS_FALLBACK_MARGIN) {
+  // SOTA wave 4.3: informed margin when the pairwise judge ran; blind
+  // default otherwise (exact legacy behavior).
+  const informed = input.informedFallbackMargin;
+  const margin =
+    typeof informed === 'number' && Number.isFinite(informed)
+      ? Math.min(1, Math.max(0, informed))
+      : SYNTHESIS_FALLBACK_MARGIN;
+  const marginSource =
+    typeof informed === 'number' && Number.isFinite(informed)
+      ? ({ marginSource: 'pairwise_informed' } as const)
+      : {};
+
+  if (delta < -margin) {
     return {
       source: 'best_individual',
       fallbackTriggered: true,
@@ -115,6 +171,7 @@ export function selectFinal(input: FinalSelectionInput): FinalSelectionResult {
       finalScore: bestScore,
       deltaVsBestIndividual: delta,
       comparable: true,
+      ...marginSource,
     };
   }
 
@@ -124,5 +181,6 @@ export function selectFinal(input: FinalSelectionInput): FinalSelectionResult {
     finalScore: synthScore,
     deltaVsBestIndividual: delta,
     comparable: true,
+    ...marginSource,
   };
 }

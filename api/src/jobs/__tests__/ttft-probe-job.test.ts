@@ -159,3 +159,103 @@ describe('runTtftProbeNow', () => {
     expect(chatCompletionMock).not.toHaveBeenCalled();
   });
 });
+
+describe('runTtftProbeNow model denylist (ci#934)', () => {
+  beforeEach(() => {
+    resetTtftTrackerForTesting();
+    chatCompletionMock.mockClear();
+    vi.mocked(getAllCatalogModels).mockReset();
+    delete process.env.CI_TTFT_PROBE_MODEL_DENYLIST;
+  });
+
+  afterEach(() => delete process.env.CI_TTFT_PROBE_MODEL_DENYLIST);
+
+  it('never probes special extraction endpoints (built-in */extract denylist)', async () => {
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({ id: 'scaledown/extract', provider: 'openrouter' }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.skipped).toBe('no_untracked_candidates');
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+    // Excluded ≠ failed: no demotion stat, no error-path knowledge recorded.
+    expect(getTtftTracker().attemptCount('openrouter', 'scaledown/extract')).toBe(0);
+    expect(result.failed).toBe(0);
+  });
+
+  it('probes normal routes alongside denylisted ones (denylist is per-route)', async () => {
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({ id: 'scaledown/extract', provider: 'openrouter' }),
+      makeModel({ id: 'm-good', provider: 'prov-g' }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.probed).toBe(1);
+    expect(result.succeeded).toBe(1);
+    expect(getTtftTracker().sampleCount('prov-g', 'm-good')).toBe(1);
+    expect(getTtftTracker().attemptCount('openrouter', 'scaledown/extract')).toBe(0);
+  });
+
+  it('honors CI_TTFT_PROBE_MODEL_DENYLIST entries merged with the defaults', async () => {
+    process.env.CI_TTFT_PROBE_MODEL_DENYLIST = 'prov-x/m-special, prov-y/*';
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({ id: 'm-special', provider: 'prov-x' }),
+      makeModel({ id: 'anything', provider: 'prov-y' }),
+      makeModel({ id: 'm-open', provider: 'prov-z' }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.probed).toBe(1);
+    expect(getTtftTracker().sampleCount('prov-z', 'm-open')).toBe(1);
+    expect(getTtftTracker().attemptCount('prov-x', 'm-special')).toBe(0);
+    expect(getTtftTracker().attemptCount('prov-y', 'anything')).toBe(0);
+  });
+
+  it('denylist matching is case-insensitive on the model id', async () => {
+    process.env.CI_TTFT_PROBE_MODEL_DENYLIST = 'ScaleDown/Extract';
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({ id: 'scaledown/extract', provider: 'openrouter' }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.skipped).toBe('no_untracked_candidates');
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('runTtftProbeNow media-generation class guard (ci#940 follow-up)', () => {
+  beforeEach(() => {
+    resetTtftTrackerForTesting();
+    chatCompletionMock.mockClear();
+    vi.mocked(getAllCatalogModels).mockReset();
+  });
+
+  it('never probes media-generation models even when tagged chat (lyria class)', async () => {
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({
+        id: 'google/lyria-3-pro-preview',
+        provider: 'openrouter',
+        capabilities: ['chat', 'audio_generation', 'tts', 'multimodal'],
+      }),
+      makeModel({ id: 'm-good', provider: 'prov-ok' }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.probed).toBe(1);
+    expect(chatCompletionMock.mock.calls[0][0].model).toBe('m-good');
+    expect(getTtftTracker().attemptCount('openrouter', 'google/lyria-3-pro-preview')).toBe(0);
+  });
+
+  it('never probes a music_generation-only tagged row (canonical union coverage)', async () => {
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({ id: 'vendor/music-gen', provider: 'prov-mus', capabilities: ['chat', 'music_generation'] }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.skipped).toBe('no_untracked_candidates');
+    expect(chatCompletionMock).not.toHaveBeenCalled();
+  });
+
+  it('probes plain chat routes that carry no media-generation capability', async () => {
+    vi.mocked(getAllCatalogModels).mockResolvedValue([
+      makeModel({ id: 'm-text', provider: 'prov-t', capabilities: ['chat', 'text_generation', 'streaming'] }),
+    ]);
+    const result = await runTtftProbeNow();
+    expect(result.probed).toBe(1);
+    expect(result.succeeded).toBe(1);
+  });
+});

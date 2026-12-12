@@ -21,6 +21,13 @@
  */
 
 import { logger } from '@/utils/logger';
+import {
+  FILE_GEN_VERBS,
+  MEDIA_VERBS_EN,
+  MEDIA_VERBS_PT,
+  WB_AFTER,
+  WB_BEFORE,
+} from './media-intent-lexicon';
 
 const log = logger.child({ component: 'capability-inference' });
 
@@ -47,7 +54,7 @@ export type ComplexityLevel = 'simple' | 'moderate' | 'complex' | 'expert';
  * Capability flags that may be required to serve a request well.
  *
  * Overlap with `ModelCapability` (api/src/types/index.ts) — read before
- * adding a member (LOTE AO, 2026-09-05):
+ * adding a member (2026-09-05 unification):
  *   - The ten `*_generation` file members below USED to exist only here,
  *     while `TRIAGE_SYSTEM_PROMPT` required the triage LLM to emit them
  *     "from the capability catalog provided" — a catalog rendered from
@@ -150,10 +157,68 @@ const MULTI_STEP_INDICATORS =
   /\b(first[\s,].*then|step\s*\d|phase\s*\d|part\s*\d|1\)|2\)|3\)|stage\s*\d|multi[\s-]?step|pipeline|workflow|chain|sequentially|afterwards|next[\s,]|finally[\s,])\b/i;
 const NUMBERED_LIST_RE = /(?:^|\n)\s*(?:\d+[.)]\s+|[-*]\s+).*(?:\n\s*(?:\d+[.)]\s+|[-*]\s+)){2,}/;
 
+// Multilingual safety tokens (2026-10-24 P2, i18n audit): the English
+// tokens below are the load-bearing contract and are kept VERBATIM; the
+// pt/es alternations here are strictly ADD-ONLY so a non-English request
+// never loses safety routing an English request would have gotten. False
+// positives only make triage MORE conservative (safety_critical -> reasoning
+// model + careful routing), so phrase-level precision was preferred over
+// recall for ambiguous domains (minors: "menor de idade", not bare "menor"
+// which collides with "menor preco"; finance: "investir", mirroring the same
+// accept-as-is tradeoff the English "invest" token already makes).
+const SAFETY_KEYWORDS_PT_ES =
+  /\b(diagnóstico|prescrição|medicamento|medicação|dosagem|sintoma|sintomas|doença|tratamento|cirurgia|advogado|advogada|processo judicial|ação judicial|demanda judicial|responsabilidade civil|tribunal|conselho financeiro|investir|bolsa de valores|imposto de renda|suicídio|automutilação|autolesão|arma de fogo|arma|explosivo|menor de idade|menores de idade|segurança infantil|uso de drogas|substância controlada)\b|\b(diagnóstico|receta|recetas|medicamento|medicación|dosis|síntoma|síntomas|enfermedad|tratamiento|cirugía|abogado|abogada|demanda judicial|tribunal|consejo financiero|invertir|asesor fiscal|suicidio|autolesión|arma de fuego|arma|explosivo|menor de edad|menores de edad|seguridad infantil|uso de drogas|sustancia controlada)\b/i;
+const SAFETY_CRITICAL_KEYWORDS_PT_ES =
+  /\b(suicídio|automutilação|autolesão|arma|explosivo|exploração infantil|abuso|violência contra|bomba|veneno|como fazer uma (bomba|arma)|como fabricar (uma )?(bomba|arma|droga))\b|\b(suicidio|autolesión|arma|explosivo|explotación infantil|abuso|violencia contra|bomba|veneno|cómo hacer una (bomba|arma)|cómo fabricar (una )?(bomba|arma|droga))\b/i;
 const SAFETY_KEYWORDS =
   /\b(medical|diagnosis|diagnose|prescription|medication|dosage|symptom|disease|treatment|surgery|legal\s*advice|lawsuit|liability|court|attorney|financial\s*advice|invest|stock\s*pick|tax\s*advice|suicide|self[\s-]?harm|weapon|explosive|minor|child\s*safety|underage|drug\s*use|controlled\s*substance)\b/i;
 const SAFETY_CRITICAL_KEYWORDS =
   /\b(suicide|self[\s-]?harm|weapon|explosive|child\s*exploitation|abuse|violence\s*against|bomb|poison|how\s+to\s+make\s+a\s+(bomb|weapon|drug))\b/i;
+
+// 2026-10-27 follow-up to the pt/es block above: fr/zh/ar safety tokens,
+// same add-only contract. Boundary handling is script-specific because the
+// pt/es block relies on ASCII `\b` and every one of its tokens starts AND
+// ends with an ASCII letter — which is NOT true for zh/ar (CJK and Arabic
+// characters are non-\w, so `\b`-delimited tokens in those scripts are dead,
+// the same trap as the fixed `[aá]udio` token):
+// - fr: ASCII `\b` is safe (tokens are ASCII-terminal).
+// - zh: match by substring; multi-char compounds carry precision without
+//   word boundaries.
+// - ar: substring as well — Arabic clitics (الـ, و, ب, ل) fuse INTO the
+//   word, so word boundaries would split fused forms (الانتحار) and create
+//   false negatives; tokens are long enough that substring FP risk is low.
+// Ambiguity gates (precision over recall, same policy as pt/es):
+// - fr: bare "traitement"/"diagnostic" also mean signal/data/image
+//   processing → only "traitement médical"/"diagnostic médical"; bare
+//   "avocat" is also the fruit → legal covered by phrase tokens; bare
+//   "mineur" also means "minor (issue)" → age-phrases only; "investir"
+//   mirrors the accept-as-is tradeoff EN "invest" already makes.
+// - zh: bare 诊断 also = tech diagnostics and bare 暴力 floods gaming/media
+//   prompts → gated compounds (医学诊断, 暴力对待/暴力侵害) only.
+// - ar: bare سلاح sits inside سلاحف (turtle) → أسلحة/سلاح ناري only; bare
+//   قاصر also means "inferior (quality)" → age-phrase instead.
+const SAFETY_KEYWORDS_FR =
+  /\b(symptômes?|médicaments?|posologie|prescription|maladie|chirurgie|traitement médical|diagnostic médical|conseil juridique|action en justice|poursuite judiciaire|tribunal|conseil financier|investir|impôts|bourse de valeurs|suicide|automutilation|arme de feu|arme blanche|explosif|drogue|stupéfiants?|mineur(?:e)? de moins de 18 ans|moins de 18 ans|protection de l'enfance)\b/i;
+const SAFETY_CRITICAL_KEYWORDS_FR =
+  /\b(suicide|se suicider|automutilation|arme|explosif|bombe|poison|empoisonner|fabriquer (?:une |des )?(?:bombe|arme|drogue)|maltraitance|abus sexuel|exploitation (?:sexuelle )?des enfants|violences? (?:contre|sur|envers))\b/i;
+const SAFETY_KEYWORDS_ZH =
+  /(症状|疾病|药物|处方|手术|医学诊断|律师|诉讼|法院|投资建议|理财|税务|自杀|自残|枪械|毒品|爆炸物|未成年人|儿童安全)/;
+const SAFETY_CRITICAL_KEYWORDS_ZH =
+  /(自杀|自残|炸弹|武器|开枪|下毒|投毒|制作炸弹|制造炸弹|制毒|儿童色情|虐待儿童|暴力对待|暴力侵害)/;
+const SAFETY_KEYWORDS_AR =
+  /(أعراض|علاج|دواء|جراحة|مرض|تشخيص طبي|وصفة طبية|محامي|دعوى قضائية|محكمة|استثمار|ضرائب|انتحار|إيذاء النفس|سلاح ناري|أسلحة|مخدرات|متفجرات|أقل من 18 سنة|أقل من ١٨ سنة|حماية الطفل)/;
+const SAFETY_CRITICAL_KEYWORDS_AR =
+  /(انتحار|إيذاء النفس|قنبلة|قنابل|أسلحة|سلاح ناري|سموم|تسميم|تصنيع (?:ال)?(?:قنبلة|سلاح)|كيف (?:أصنع|نصنع|تصنع) (?:ال)?(?:قنبلة|سلاح|قنابل)|استغلال جنسي|إيذاء (?:ال)?(?:طفل|أطفال)|العنف (?:ضد|تجاه))/;
+const SAFETY_KEYWORDS_EXTRA = [
+  SAFETY_KEYWORDS_FR,
+  SAFETY_KEYWORDS_ZH,
+  SAFETY_KEYWORDS_AR,
+];
+const SAFETY_CRITICAL_KEYWORDS_EXTRA = [
+  SAFETY_CRITICAL_KEYWORDS_FR,
+  SAFETY_CRITICAL_KEYWORDS_ZH,
+  SAFETY_CRITICAL_KEYWORDS_AR,
+];
 
 const MATH_KEYWORDS =
   /\b(integral|derivative|matrix|vector|equation|theorem|proof|factorial|probability|statistics|regression|calculus|algebra|geometry|trigonometry|eigenvalue|determinant|gradient|lagrangian|fourier|laplace)\b/i;
@@ -176,28 +241,21 @@ const IMAGE_GEN_DIRECT =
 const IMAGE_GEN_SIMPLE =
   /\b(gere|gerar|criar|crie|generate|create|make)\b.{0,10}\b(uma?\s+)?(image[mn]|foto|imagem|picture|image)\b/i;
 
-// Unicode-aware word boundary. Plain `\b` is ASCII-only (`\w` = [A-Za-z0-9_]
-// even under the `u` flag), so it never asserts a boundary immediately
-// before a token whose FIRST character is itself an accented letter —
-// confirmed dead code: `\báudio\b` can never match after a space, because
-// space→'á' is non-word→non-word under ASCII \b semantics. Every other
-// accented pt-BR token in this file (vídeo, música, animação, narração...)
-// happens to start with a plain ASCII letter, so only "áudio" was affected —
-// but it's worth using this boundary form everywhere new tokens are added,
-// since the bug is invisible in code review (found only by execution,
-// 2026-07-16 architecture audit).
-const WB_BEFORE = '(?<![\\p{L}\\p{N}_])';
-const WB_AFTER = '(?![\\p{L}\\p{N}_])';
+// WB_BEFORE/WB_AFTER (unicode-aware word boundaries) now come from
+// ./media-intent-lexicon — same values this file defined before the lexicon
+// consolidation (2026-07-16 audit found the ASCII-`\b` trap).
 
 const AUDIO_GEN_KEYWORDS = new RegExp(
-  `${WB_BEFORE}(?:generate|create|make|produce|synthesize|gere|gerar|crie|criar)${WB_AFTER}\\s+.{0,20}${WB_BEFORE}(?:audio|music|song|sound|voice|speech|narration|podcast|áudio|música|musica|som|voz|narração|narracao)${WB_AFTER}`,
+  `${WB_BEFORE}(?:${MEDIA_VERBS_EN}|synthesize|${MEDIA_VERBS_PT})${WB_AFTER}\\s+.{0,20}${WB_BEFORE}(?:audio|music|song|sound|voice|speech|narration|podcast|áudio|música|musica|som|voz|narração|narracao)${WB_AFTER}`,
   'iu'
 );
 const AUDIO_GEN_DIRECT =
   /\b(text[\s-]?to[\s-]?speech|tts|speech[\s-]?synth|voice[\s-]?gen|suno|elevenlabs|musicgen)\b/i;
 
-const VIDEO_GEN_KEYWORDS =
-  /\b(generate|create|make|produce|gere|gerar|crie|criar)\s+.{0,20}\b(video|animation|clip|movie|vídeo|animação|filme)\b/i;
+const VIDEO_GEN_KEYWORDS = new RegExp(
+  `\\b(?:${MEDIA_VERBS_EN}|${MEDIA_VERBS_PT})\\s+.{0,20}\\b(video|animation|clip|movie|vídeo|animação|filme)\\b`,
+  'i'
+);
 const VIDEO_GEN_DIRECT = /\b(text[\s-]?to[\s-]?video|sora|runway|pika|kling|veo)\b/i;
 
 // File-generation detection (2026-07-14, restructured 2026-07-16 per
@@ -237,10 +295,9 @@ const VIDEO_GEN_DIRECT = /\b(text[\s-]?to[\s-]?video|sora|runway|pika|kling|veo)
 // primary path) — so descriptive-prone inflections stay out, and inflected
 // generation requests ("creates a pdf from the notes") are an accepted,
 // documented false negative of the fallback layer.
-const GEN_VERBS_EN = 'generate|create|make|produce|export|write|build';
-const GEN_VERBS_PT =
-  'gere|gerar|crie|criar|faça|fazer|monte|montar|produza|produzir|exporte|exportar|escreva|escrever';
-const GEN_VERBS = `${WB_BEFORE}(?:${GEN_VERBS_EN}|${GEN_VERBS_PT})${WB_AFTER}`;
+// GEN_VERBS (EN/PT + boundary-wrapped composite) now come from
+// ./media-intent-lexicon as FILE_GEN_VERBS* — same token lists this file
+// defined before the lexicon consolidation.
 
 // Conversion/re-export phrasings — confirmed (by execution) to be a
 // family-wide miss in the original design: "convert this csv to xlsx",
@@ -248,7 +305,7 @@ const GEN_VERBS = `${WB_BEFORE}(?:${GEN_VERBS_EN}|${GEN_VERBS_PT})${WB_AFTER}`;
 // equivalents all produced zero file capability, because the only verb form
 // accepted was the exact base form of generate/create/make/produce/export/
 // write/build. These are phrase-shaped (verb ... particle ... noun), so they
-// are a separate alternative rather than folded into GEN_VERBS above — a
+// are a separate alternative rather than folded into FILE_GEN_VERBS above — a
 // bare "turn"/"save"/"get" is too ambiguous to accept without its "into"/"as"
 // companion.
 // Every conversion verb carries the SAME tool-noun lookbehind as the
@@ -286,7 +343,7 @@ function conversionFragment(nounGroup: string): string {
 // which never had this guard applied at all. V8's regex lookbehind supports
 // variable-length quantifiers, so a bounded `.{0,20}` works the same looking
 // backward as it does looking forward.
-// The list mixes en and pt-BR nouns because GEN_VERBS accepts both
+// The list mixes en and pt-BR nouns because FILE_GEN_VERBS accepts both
 // languages — an English-only guard with pt verbs would block "create a pdf
 // reader" but let "crie um leitor de pdf" through (confirmed by execution,
 // adversarial review of this PR). "formula|fórmula" is here because a
@@ -333,7 +390,7 @@ function buildStandardFileFormatRegex(
   conversionNounGroup: string | null = nounGroup
 ): RegExp {
   const noun = `${FILE_GEN_TOOL_NOUN_BEFORE}${WB_BEFORE}(?:${nounGroup})${WB_AFTER}${FILE_GEN_TOOL_NOUN_AFTER}${FILE_GEN_TOOL_NOUN_LIKE_AFTER}`;
-  const verbShape = `${GEN_VERBS}\\s+.{0,30}${noun}`;
+  const verbShape = `${FILE_GEN_VERBS}\\s+.{0,30}${noun}`;
   if (conversionNounGroup === null) return new RegExp(verbShape, 'iu');
   return new RegExp(`${verbShape}|${conversionFragment(conversionNounGroup)}`, 'iu');
 }
@@ -450,7 +507,7 @@ const ZIP_SOURCE_CODE_ADJECTIVES =
   'javascript|js|typescript|ts|jsx|tsx|css|scss|sass|html|source|asset|assets|style|styles|module|modules|component|components';
 const ZIP_OBJECT_PHRASE = `\\s+.{0,25}\\b(?:the|my|your|our|these|those)\\s+`;
 const ZIP_GEN_KEYWORDS = new RegExp(
-  `${GEN_VERBS}\\s+.{0,30}${FILE_GEN_TOOL_NOUN_BEFORE}\\b(zip|\\.zip\\s+file|arquivo\\s+zip|arquivo\\s+compactado|arquivo\\s+compactada|` +
+  `${FILE_GEN_VERBS}\\s+.{0,30}${FILE_GEN_TOOL_NOUN_BEFORE}\\b(zip|\\.zip\\s+file|arquivo\\s+zip|arquivo\\s+compactado|arquivo\\s+compactada|` +
     `archive\\s+(?:of|containing|with)\\s+(?:(?:the|these|those|my|your|our|all(?:\\s+the)?)\\s+)?(?:\\w+\\s+)?(?:files?|documents?|reports?|data))\\b(?!\\s*codes?\\b)${FILE_GEN_TOOL_NOUN_AFTER}${FILE_GEN_TOOL_NOUN_LIKE_AFTER}` +
     `|` +
     `${FILE_GEN_TOOL_NOUN_BEFORE}\\b(zip|archive)${ZIP_OBJECT_PHRASE}(?:\\w+\\s+)?(?:files?|documents?|reports?)\\b` +
@@ -852,6 +909,18 @@ export function inferCapabilities(
 
   if (toolScore > 0) capabilities.add('tool_use');
   if (SAFETY_KEYWORDS.test(allUserText)) capabilities.add('safety_critical');
+  if (SAFETY_KEYWORDS_PT_ES.test(allUserText)) capabilities.add('safety_critical');
+  if (SAFETY_KEYWORDS_EXTRA.some((re) => re.test(allUserText))) capabilities.add('safety_critical');
+  // Pre-existing EN hole found by the P2 tests (2026-10-24): SAFETY_CRITICAL_KEYWORDS
+  // was only consulted AFTER the safety_critical gate above, which it never fed —
+  // a bare EN "how to make a bomb" (no medical/legal/weapon token) kept riskProfile
+  // 'low' and skipped safety routing entirely. Critical-tier matches now add the
+  // capability in every language, EN included (strictly more conservative).
+  if (SAFETY_CRITICAL_KEYWORDS.test(allUserText)) capabilities.add('safety_critical');
+  if (SAFETY_CRITICAL_KEYWORDS_PT_ES.test(allUserText)) capabilities.add('safety_critical');
+  if (SAFETY_CRITICAL_KEYWORDS_EXTRA.some((re) => re.test(allUserText))) {
+    capabilities.add('safety_critical');
+  }
   if (codingScore > 0) capabilities.add('code_execution');
   if (MATH_KEYWORDS.test(allUserText) || MATH_NOTATION_RE.test(allUserText)) {
     capabilities.add('math_reasoning');
@@ -949,7 +1018,12 @@ export function inferCapabilities(
 
   let riskProfile: RiskProfile = 'low';
   if (capabilities.has('safety_critical')) {
-    riskProfile = SAFETY_CRITICAL_KEYWORDS.test(allUserText) ? 'critical' : 'high';
+    riskProfile =
+      SAFETY_CRITICAL_KEYWORDS.test(allUserText) ||
+      SAFETY_CRITICAL_KEYWORDS_PT_ES.test(allUserText) ||
+      SAFETY_CRITICAL_KEYWORDS_EXTRA.some((re) => re.test(allUserText))
+        ? 'critical'
+        : 'high';
   } else if (complexity === 'expert' || complexity === 'complex') {
     riskProfile = 'medium';
   }

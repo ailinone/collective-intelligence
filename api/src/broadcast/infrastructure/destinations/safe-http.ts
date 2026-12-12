@@ -37,9 +37,15 @@
  *   - Redirects are followed manually: each hop re-resolves + re-pins.
  *   - Max response body size is bounded.
  *
+ *   - The timeout is a total deadline: it covers the body read and every
+ *     redirect hop, not only the time to the response headers.
+ *   - Credentials (Authorization, cookies, API-key headers) are dropped when a
+ *     redirect leaves the original origin.
+ *
  * Escape hatch:
  *   `BROADCAST_EGRESS_ALLOW_PRIVATE=true` skips the IP check. Intended ONLY
- *   for local testing against a self-hosted service. NEVER set in production.
+ *   for local testing against a self-hosted service; it is honoured only when
+ *   NODE_ENV is `development` or `test` and ignored everywhere else.
  */
 
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
@@ -80,6 +86,19 @@ export class EgressBlockedError extends Error {
     } catch {
       /* metric emission must never break the guard flow */
     }
+  }
+}
+
+/**
+ * The total deadline ran out (headers, body or a redirect hop). Named `AbortError`, like the abort
+ * it replaces, so callers that treat a timeout as retryable keep doing so.
+ */
+export class EgressDeadlineError extends Error {
+  readonly reason = 'deadline_exceeded';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'AbortError';
   }
 }
 
@@ -191,6 +210,30 @@ interface ValidatedTarget {
   family: 4 | 6;
 }
 
+/** The private-network escape hatch is a local-testing aid: never honoured outside dev/test. */
+export function isPrivateEgressEscapeHonoured(env: NodeJS.ProcessEnv = process.env): boolean {
+  const runtime = (env.NODE_ENV ?? '').trim().toLowerCase();
+  return (
+    env.BROADCAST_EGRESS_ALLOW_PRIVATE === 'true' &&
+    (runtime === 'development' || runtime === 'test')
+  );
+}
+
+const CREDENTIAL_HEADER =
+  /^(authorization|proxy-authorization|cookie|x-api-key|api-key|x-goog-api-key|x-auth-token)$|(^|-)(token|secret|api-?key|signature)$/i;
+
+/** Headers kept when a redirect leaves the original origin: everything but credentials. */
+export function stripCredentialHeaders(
+  headers: Record<string, string> | undefined
+): Record<string, string> | undefined {
+  if (!headers) return headers;
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (!CREDENTIAL_HEADER.test(name)) kept[name] = value;
+  }
+  return kept;
+}
+
 async function validateUrl(rawUrl: string): Promise<ValidatedTarget> {
   let url: URL;
   try {
@@ -203,7 +246,7 @@ async function validateUrl(rawUrl: string): Promise<ValidatedTarget> {
     throw new EgressBlockedError('scheme_blocked', `scheme not allowed: ${url.protocol}`);
   }
 
-  const allowPrivate = process.env.BROADCAST_EGRESS_ALLOW_PRIVATE === 'true';
+  const allowPrivate = isPrivateEgressEscapeHonoured();
 
   // If the URL already carries a literal IP (bracketed IPv6 or dotted IPv4),
   // no DNS call is needed. This is also the path that prevents DNS from being
@@ -353,76 +396,109 @@ export async function safeFetch(
 
   let currentUrl = rawUrl;
   let redirectCount = 0;
+  const originalOrigin = safeOrigin(rawUrl);
+  let headers = init.headers;
 
-  // Bounded redirect-following loop. The body throws on
-  // `redirectCount > maxRedirects`, so `redirectCount <= maxRedirects` is
-  // a real loop condition (lint considers it non-constant).
-  while (redirectCount <= maxRedirects) {
-    const target = await validateUrl(currentUrl);
+  // One deadline for the whole call: every hop and the body read share it.
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (init.signal?.aborted) controller.abort();
+  init.signal?.addEventListener('abort', onAbort);
+  let deadlineHit = false;
+  const timer = setTimeout(() => {
+    deadlineHit = true;
+    controller.abort();
+  }, timeoutMs);
 
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    init.signal?.addEventListener('abort', onAbort);
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    const agent = buildPinnedAgent(target);
-    let response: Awaited<ReturnType<typeof undiciFetch>>;
-    try {
-      response = await undiciFetch(target.url, {
-        method: init.method ?? 'POST',
-        headers: init.headers,
-        body: init.body,
-        signal: controller.signal,
-        // `redirect: 'manual'` is the key — we control redirect policy.
-        redirect: 'manual',
-        // Pins TCP connect to the pre-validated IP. Closes DNS TOCTOU.
-        dispatcher: agent,
-      });
-    } finally {
-      clearTimeout(timer);
-      init.signal?.removeEventListener('abort', onAbort);
+  try {
+    return await followRedirects();
+  } catch (error) {
+    if (deadlineHit && !(error instanceof EgressBlockedError)) {
+      throw new EgressDeadlineError(`request to ${rawUrl} exceeded the ${timeoutMs} ms deadline`);
     }
-
-    try {
-      // 3xx with Location: follow manually after re-validating.
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get('location');
-        if (!location) {
-          // Degenerate redirect — return the status as-is.
-          return await finalizeResponse(response, redirectCount, maxResponseBytes);
-        }
-        // Drain body to release the connection before we move on.
-        try {
-          await response.body?.cancel();
-        } catch {
-          /* ignore */
-        }
-        redirectCount += 1;
-        if (redirectCount > maxRedirects) {
-          throw new EgressBlockedError(
-            'too_many_redirects',
-            `exceeded ${maxRedirects} redirects starting at ${rawUrl}`
-          );
-        }
-        currentUrl = new URL(location, target.url).toString();
-        continue;
-      }
-
-      return await finalizeResponse(response, redirectCount, maxResponseBytes);
-    } finally {
-      // Close the per-request agent. Fire-and-forget — we do not want a
-      // slow close to block the hot path.
-      void agent.close().catch(() => undefined);
-    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', onAbort);
   }
 
-  // Loop fell through without returning/throwing — should be unreachable
-  // because the redirect-count guard inside the loop is identical, but
-  // TypeScript and ESLint both want a definite termination.
-  throw new EgressBlockedError(
-    'too_many_redirects',
-    `exceeded ${maxRedirects} redirects starting at ${rawUrl}`
-  );
+  async function followRedirects(): Promise<SafeFetchResponse> {
+    // Bounded redirect-following loop. The body throws on
+    // `redirectCount > maxRedirects`, so `redirectCount <= maxRedirects` is
+    // a real loop condition (lint considers it non-constant).
+    while (redirectCount <= maxRedirects) {
+      const target = await validateUrl(currentUrl);
+
+      const agent = buildPinnedAgent(target);
+      let response: Awaited<ReturnType<typeof undiciFetch>>;
+      try {
+        response = await undiciFetch(target.url, {
+          method: init.method ?? 'POST',
+          headers,
+          body: init.body,
+          signal: controller.signal,
+          // `redirect: 'manual'` is the key — we control redirect policy.
+          redirect: 'manual',
+          // Pins TCP connect to the pre-validated IP. Closes DNS TOCTOU.
+          dispatcher: agent,
+        });
+      } catch (error) {
+        void agent.close().catch(() => undefined);
+        throw error;
+      }
+
+      try {
+        // 3xx with Location: follow manually after re-validating.
+        if (response.status >= 300 && response.status < 400) {
+          const location = response.headers.get('location');
+          if (!location) {
+            // Degenerate redirect — return the status as-is.
+            return await finalizeResponse(response, redirectCount, maxResponseBytes);
+          }
+          // Drain body to release the connection before we move on.
+          try {
+            await response.body?.cancel();
+          } catch {
+            /* ignore */
+          }
+          redirectCount += 1;
+          if (redirectCount > maxRedirects) {
+            throw new EgressBlockedError(
+              'too_many_redirects',
+              `exceeded ${maxRedirects} redirects starting at ${rawUrl}`
+            );
+          }
+          currentUrl = new URL(location, target.url).toString();
+          if (safeOrigin(currentUrl) !== originalOrigin) {
+            headers = stripCredentialHeaders(headers);
+          }
+          continue;
+        }
+
+        return await finalizeResponse(response, redirectCount, maxResponseBytes);
+      } finally {
+        // Close the per-request agent. Fire-and-forget — we do not want a
+        // slow close to block the hot path.
+        void agent.close().catch(() => undefined);
+      }
+    }
+
+    // Loop fell through without returning/throwing — should be unreachable
+    // because the redirect-count guard inside the loop is identical, but
+    // TypeScript and ESLint both want a definite termination.
+    throw new EgressBlockedError(
+      'too_many_redirects',
+      `exceeded ${maxRedirects} redirects starting at ${rawUrl}`
+    );
+  }
+}
+
+function safeOrigin(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return '';
+  }
 }
 
 async function finalizeResponse(

@@ -13,7 +13,6 @@
  * Dynamically fetches models from Google AI API.
  */
 
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { BaseProviderModelFetcher, type ProviderModel } from './provider-model-fetcher';
 import type { ModelCapability } from '@/types';
 import { logger } from '@/utils/logger';
@@ -24,12 +23,12 @@ import { logger } from '@/utils/logger';
  */
 export class GoogleModelFetcher extends BaseProviderModelFetcher {
   protected providerName = 'google';
-  private client: GoogleGenerativeAI;
+  private apiKey: string;
   private log = logger.child({ component: 'google-fetcher' });
 
   constructor(apiKey: string) {
     super();
-    this.client = new GoogleGenerativeAI(apiKey);
+    this.apiKey = apiKey;
   }
 
   async getModels(): Promise<ProviderModel[]> {
@@ -37,10 +36,7 @@ export class GoogleModelFetcher extends BaseProviderModelFetcher {
       // Google AI Studio API endpoint for listing models
       // 100% Dynamic - No hardcoded models
       const { default: fetch } = await import('node-fetch');
-      interface GoogleClient {
-        apiKey?: string;
-      }
-      const apiKey = (this.client as GoogleClient).apiKey;
+      const apiKey = this.apiKey;
 
       // Validate API key is not mock
       if (!apiKey || apiKey.includes('mock') || apiKey.includes('test-')) {
@@ -55,7 +51,6 @@ export class GoogleModelFetcher extends BaseProviderModelFetcher {
       let endpoint: string;
       try {
         const url = new URL('https://generativelanguage.googleapis.com/v1beta/models');
-        url.searchParams.set('key', apiKey);
         endpoint = url.toString();
       } catch (urlError) {
         this.log.error(
@@ -74,6 +69,7 @@ export class GoogleModelFetcher extends BaseProviderModelFetcher {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
       });
 
@@ -373,13 +369,13 @@ export class GoogleModelFetcher extends BaseProviderModelFetcher {
    */
   private static readonly PRICING_SOURCES = [
     'gemini-1.5-tier-table',
-    'gemini-2.0-tier-table',
     'gemini-2.5-tier-table',
     'gemini-3.1-tier-table',
     'gemini-3.5-tier-table',
     'gemini-pro-legacy-tier-table',
     'bison-legacy-tier-table',
     'default-fallback',
+    'unknown',
   ] as const;
 
   /**
@@ -436,12 +432,17 @@ export class GoogleModelFetcher extends BaseProviderModelFetcher {
       }
     }
 
+    // Gemini 2.0 (SO098-F03): the old row gave every 2.0 id, flash and
+    // flash-lite included, a pro price ($5/$15) and a 4M context that no 2.0
+    // model has. There is no verified 2.0 price in this file, so the price is
+    // unknown (0, tagged), which the community index may fill and selection
+    // prices conservatively, instead of a confident wrong number.
     if (name.includes('gemini-2.0')) {
       return {
-        contextWindow: 4_194_304,
-        maxOutputTokens: 16_384,
-        pricing: { inputCostPer1M: 5.0, outputCostPer1M: 15.0, currency: 'USD' },
-        pricingSource: 'gemini-2.0-tier-table',
+        contextWindow: 1_048_576,
+        maxOutputTokens: 8_192,
+        pricing: { inputCostPer1M: 0, outputCostPer1M: 0, currency: 'USD' },
+        pricingSource: 'unknown',
       };
     }
 
@@ -545,10 +546,12 @@ export class GoogleModelFetcher extends BaseProviderModelFetcher {
       'Google Gemini pricing fell through to the unverified default fallback — no confirmed ' +
         'reference price exists for this model id pattern.'
     );
+    // The old default ($0.00025/$0.0005 per 1M) was a per-1K figure in a per-1M
+    // field; an unknown price is 0 and tagged, never a near-free guess.
     return {
       contextWindow: 32_768,
       maxOutputTokens: 2_048,
-      pricing: { inputCostPer1M: 0.00025, outputCostPer1M: 0.0005, currency: 'USD' },
+      pricing: { inputCostPer1M: 0, outputCostPer1M: 0, currency: 'USD' },
       pricingSource: 'default-fallback',
     };
   }

@@ -131,7 +131,7 @@
   "notes": [
     "openrouter (58,471) by provider name aggregates HuggingFace Hub (58,079) plus the openrouter-aggregator native source (389) under one provider_id — that grouping is intentional but worth flagging in Phase 1's matrix.",
     "Skip taxonomy is encoded in catalog-loader.ts but not surfaced as structured logs at boot — Phase 1 captures skip reasons by re-walking the catalog rather than scraping logs.",
-    "All 21 failed plugins are wired in PROVIDER_SECRETS / ENV_VAR_TO_PROVIDER / LLM_PROVIDER_ENV_VARS per sublote-e1 invariant test. Failures are operational (GCP secret missing or invalid), not structural.",
+    "All 21 failed plugins are wired in PROVIDER_SECRETS / ENV_VAR_TO_PROVIDER / LLM_PROVIDER_ENV_VARS per E1 pass invariant test. Failures are operational (GCP secret missing or invalid), not structural.",
     "DB upsert layer logs 'Unknown provider, skipping' for HF Hub models whose provider_id is not in the catalog — those are model rows that get dropped at upsert time. Fine for now."
   ],
   "phase0Files": [

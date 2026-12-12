@@ -72,6 +72,10 @@ vi.mock('../../../src/database/client', () => ({
       findMany: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      // rotateApiKey moves the old key out of 'active' with a conditional updateMany and reads it
+      // back, so a concurrent revoke cannot be undone.
+      updateMany: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
     },
     apiKeyRotationLog: {
       create: vi.fn(),
@@ -482,6 +486,8 @@ describe('API Key Rotation Service', () => {
       vi.mocked(prisma.$transaction).mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) => {
         vi.mocked(prisma.apiKey.create).mockResolvedValue(mockNewKey as MockApiKey);
         vi.mocked(prisma.apiKey.update).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
+        vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+        vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
         vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
         return callback(prisma);
       });
@@ -530,6 +536,10 @@ describe('API Key Rotation Service', () => {
       };
       
       vi.mocked(prisma.apiKey.update).mockResolvedValue(mockRevokedKey as MockApiKey);
+      
+      vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+      
+      vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue(mockRevokedKey as MockApiKey);
       vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
       
       await apiKeyRotationService.revokeApiKey('key-123', 'Security incident');
@@ -570,6 +580,8 @@ describe('API Key Rotation Service', () => {
       
       vi.mocked(prisma.apiKey.findMany).mockResolvedValue(mockExpiredKeys as MockApiKey[]);
       vi.mocked(prisma.apiKey.update).mockResolvedValue({} as MockApiKey | MockRotationLog);
+      vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+      vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue({} as MockApiKey | MockRotationLog);
       vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
       
       const count = await apiKeyRotationService.revokeExpiredKeys();
@@ -624,6 +636,8 @@ describe('API Key Rotation Service', () => {
       vi.mocked(prisma.$transaction).mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) => {
         vi.mocked(prisma.apiKey.create).mockResolvedValue({ id: 'key-new' } as MockApiKey | MockRotationLog);
         vi.mocked(prisma.apiKey.update).mockResolvedValue({} as MockApiKey | MockRotationLog);
+        vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+        vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue({} as MockApiKey | MockRotationLog);
         vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
         return callback(prisma);
       });
@@ -687,6 +701,8 @@ describe('API Key Rotation Service', () => {
       vi.mocked(prisma.$transaction).mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) => {
         vi.mocked(prisma.apiKey.create).mockResolvedValue(mockNewKey as MockApiKey);
         vi.mocked(prisma.apiKey.update).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
+        vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+        vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
         vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
         return callback(prisma);
       });
@@ -749,6 +765,8 @@ describe('API Key Rotation Service', () => {
       vi.mocked(prisma.$transaction).mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) => {
         vi.mocked(prisma.apiKey.create).mockResolvedValue(mockNewKey as MockApiKey);
         vi.mocked(prisma.apiKey.update).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
+        vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+        vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
         vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
         return callback(prisma);
       });
@@ -816,6 +834,8 @@ describe('API Key Rotation Service', () => {
       vi.mocked(prisma.$transaction).mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) => {
         vi.mocked(prisma.apiKey.create).mockResolvedValue(mockNewKey as MockApiKey);
         vi.mocked(prisma.apiKey.update).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
+        vi.mocked(prisma.apiKey.updateMany).mockResolvedValue({ count: 1 });
+        vi.mocked(prisma.apiKey.findUniqueOrThrow).mockResolvedValue(mockUpdatedOldKey as MockApiKey);
         vi.mocked(prisma.apiKeyRotationLog.create).mockResolvedValue({} as MockApiKey | MockRotationLog);
         return callback(prisma);
       });

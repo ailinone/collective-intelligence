@@ -21,13 +21,20 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { logger } from '@/utils/logger';
 import { narrowAs } from '@/utils/type-guards';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { requireTenantContext } from '@/api/middleware/tenant-isolation-middleware';
+import { paidRouteGuard } from '@/services/paid-route-admission';
+import {
+  estimateTokenWork,
+  readBodyString,
+  readMaxCostUsd,
+  tokensFromChars,
+} from '@/services/paid-route-estimates';
 import { ModerationsOrchestrationService } from '@/services/moderations-orchestration-service';
 import {
   createPolicy,
@@ -56,6 +63,7 @@ const ModerationRequestSchema = z.object({
   // Optional per-tenant custom policy. When set, the policy is loaded (org-scoped)
   // and its thresholds / custom categories are layered on top of the base result.
   policy_id: z.string().min(1).optional(),
+  max_cost: z.number().min(0).optional(),
 });
 
 // Custom policy CRUD payload schemas.
@@ -105,8 +113,38 @@ function resolveOrganizationId(request: FastifyRequest): string | null {
 // Register Routes
 // ============================================
 
+/** Upper bound of inputs per moderation call: each one is a separate provider call. */
+const MAX_MODERATION_INPUTS = 256;
+
 export async function registerModerationsRoutes(server: FastifyInstance): Promise<void> {
   const moderationsService = new ModerationsOrchestrationService();
+  // The service issues one provider call PER INPUT; a named model with a
+  // catalog price is held at that price on the input tokens, anything else is
+  // bounded by the client's max_cost. Explicit settlement is not needed: the
+  // guard bills a 2xx at the hold and releases a failure.
+  const paid = paidRouteGuard({
+    endpoint: '/v1/moderations',
+    family: 'moderations',
+    estimate: (request) => {
+      const input =
+        request.body && typeof request.body === 'object'
+          ? (request.body as { input?: unknown }).input
+          : undefined;
+      const chars = (Array.isArray(input) ? input : [input]).reduce(
+        (sum: number, item: unknown) => sum + (typeof item === 'string' ? item.length : 0),
+        0
+      );
+      const model = readBodyString(request.body, 'model');
+      return estimateTokenWork({
+        // `auto` here selects a moderation model; it is not a priced product.
+        model: model === 'auto' ? undefined : model,
+        promptTokens: tokensFromChars(chars),
+        maxCompletionTokens: 0,
+        maxCostUsd: readMaxCostUsd(request.body),
+      });
+    },
+    model: (request) => readBodyString(request.body, 'model'),
+  });
 
   // ==========================================
   // POST /v1/moderations
@@ -122,6 +160,12 @@ export async function registerModerationsRoutes(server: FastifyInstance): Promis
         type: 'object',
         required: ['input'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           input: {
             anyOf: [
               {
@@ -130,6 +174,7 @@ export async function registerModerationsRoutes(server: FastifyInstance): Promis
               },
               {
                 type: 'array',
+                maxItems: MAX_MODERATION_INPUTS,
                 items: {
                   type: 'string',
                   description: 'Text string in the array',
@@ -302,7 +347,9 @@ export async function registerModerationsRoutes(server: FastifyInstance): Promis
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
       requireTenantContext(),
+      paid.preHandler,
     ],
+    onResponse: paid.onResponse,
     handler: async (request: FastifyRequest<{ Body: ModerationRequest }>, reply: FastifyReply) => {
       const requestId = request.id;
       const extendedRequest = request as ExtendedFastifyRequest;

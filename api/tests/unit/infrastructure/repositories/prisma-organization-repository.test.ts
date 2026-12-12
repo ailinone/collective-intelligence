@@ -176,7 +176,10 @@ afterAll(async () => {
   });
 
   describe('saveAggregate', () => {
-    it('replaces members not present in aggregate and upserts new ones', async () => {
+    // This used to pin the snapshot reconciliation: members missing from the aggregate were
+    // deleted. That deleted users created concurrently (OP050-F01); removal is now the point
+    // operation removeMember, and saveAggregate only inserts members it does not know.
+    it('inserts new members and never deletes members missing from the aggregate', async () => {
       const org = OrganizationEntity.create({ name: 'Aggregate Org', tier: TierLevel.PRO });
       await repository.save(org);
       await seedUser({ organizationId: org.id, email: 'legacy@test.com' });
@@ -194,8 +197,7 @@ afterAll(async () => {
       await repository.saveAggregate(aggregate);
 
       const users = await prisma.user.findMany({ where: { organizationId: org.id } });
-      expect(users).toHaveLength(1);
-      expect(users[0].email).toBe('aggregate@test.com');
+      expect(users.map((u) => u.email).sort()).toEqual(['aggregate@test.com', 'legacy@test.com']);
     });
   });
 

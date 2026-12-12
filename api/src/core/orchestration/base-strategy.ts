@@ -28,12 +28,22 @@ import type {
   ToolCall,
 } from '@/types';
 import type { ObserverFeed } from './observer/observer-types';
+import { buildObserverChunk } from './observer/observer-service';
 import { buildProviderFailureFromString } from './failures/provider-failure';
+import {
+  getCoordinationConfigFromEnv,
+  type SignalParentRef,
+} from '@/core/coordination/coordination-types';
+import { frameScreenedToolOutput } from '@/core/coordination/collective-prompt-safety';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import type { ObserverNarration } from '@/types';
+import { REQUEST_TENANT, SERVER_ATTACHED_TOOL_NAMES } from '@/types';
+import { getRequestContext } from '@/api/middleware/request-context';
 import type { ModelResponse } from '@/core/aggregation/response-aggregator';
 import { safeMetadata } from '@/types/model-metadata.schema';
 import { skipDeadCandidates, rankByRuntimeHealth } from './dead-candidate-skip';
+import { requestPoolCacheFingerprint } from './request-pool-cache-key';
+import { isValidMemoryUserId } from '@/core/memory/memory-user-id';
 // Strategy Leader removed — was a no-op pass-through (quality threshold 0.3, length-only heuristic)
 import { logger } from '@/utils/logger';
 import {
@@ -47,8 +57,12 @@ import { modelPerformanceTracker } from '@/core/selection/model-performance-trac
 import { trace, SpanStatusCode } from '@opentelemetry/api';
 import { buildAilinFallbackPrompt } from './prompts/fallback-prompt';
 import { normalizeSystemMessages } from './system-message-normalizer';
-import { deriveModelMaxOutputTokens, resolveDynamicMaxTokens } from './dynamic-output-budget';
+import { inheritExecutionSystemPrompt } from './execution-system-prompt-inheritance';
+import { sanitizePeerText } from './peer-output-blocks';
+import { deriveModelMaxOutputTokens, resolveDynamicMaxTokens, withRoleBudget } from './dynamic-output-budget';
+import { applyReplayDeterminismSeed, resolveReplayRunId } from './replay-determinism';
 import { ContextWindowExceededError } from '@/utils/custom-errors';
+import { runWithProviderThrottle } from '@/utils/provider-throttle';
 import { getProviderBandit } from '@/core/learning/provider-bandit';
 import { rankRetryCandidates, computeOperabilityRanks } from './retry-candidate-ranking';
 import { buildChatExecutionPool } from '@/core/pool/pool-builder';
@@ -56,6 +70,9 @@ import { isNonGenerativeModel } from '@/core/pool/non-generative-filter';
 import type { PoolResult } from '@/core/pool/pool-types';
 import { getExecutionFeedbackCollector } from '@/core/feedback/execution-feedback-collector';
 import { normalizeCost } from '@/services/cost-normalization-service';
+import { usageCostUsd } from '@/providers/base/token-class-cost';
+import { recordProviderCall } from '@/core/cost/provider-call-ledger';
+import { foldInternalCalls } from './internal-call-cost';
 import { guardCost } from '@/core/cost/cost-integrity-guard';
 import { extractHttpStatusFromMessage } from '@/core/operability/provider-failure-classification';
 import { degradedSynthesisTotal } from '@/observability/ci-metrics';
@@ -72,6 +89,30 @@ import {
   modelHasNativeThinking,
   resolveReasoningEffort,
 } from '@/utils/reasoning-effort';
+import { clampToolLoopIterations } from '@/config/request-limits';
+import { readMode } from '@/config/env-registry';
+
+/**
+ * 0007a — per-branch identity for centralized branch observer events
+ * (CI_COLLECTIVE_BRANCH_EVENTS_ENABLED). Strategies inside a fan-out pass this
+ * so `executeModel` emits one `model_response` event carrying
+ * `participantIndex`/`role` — never model identity. Executions that don't pass
+ * it are unaffected, single-model strategies included.
+ */
+export interface ModelBranchIdentity {
+  /** 0-based position of this execution within the round's fan-out. */
+  index: number;
+  /** Fan-out size, when known (used in the narration summary). */
+  total?: number;
+  /** Round the fan-out belongs to. */
+  round?: number;
+  /** 0007a — structural parent refs (`{round, agentId}`) for this
+   *  execution's signal, when the strategy can compute them. Forwarded on
+   *  both branch events; sanitized at the toPublicNarration chokepoint. */
+  parents?: SignalParentRef[];
+  /** Caller's OrchestrationContext (carries the observer feed). */
+  context: OrchestrationContext;
+}
 
 // Module-level cache for credit monitor to avoid repeated dynamic imports in
 // hot error path. Returns `null` when the module fails to load (e.g. circular
@@ -355,10 +396,20 @@ export abstract class BaseStrategy {
     try {
       const cacheTtlMs = Number(process.env.ELIGIBLE_POOL_CACHE_TTL_MS ?? 5000);
       const selfHosted = this.includeSelfHostedInPool();
-      const cacheKey = `${qualityThreshold.toFixed(3)}|${maxCost ?? ''}|${requiredCaps.join(',')}|${selfHosted}`;
+      // S0-09: the key must cover the tenant, every request constraint and the
+      // exact candidate set — context.models is filtered per request, so a key
+      // built only from thresholds served one request's pool to another.
+      const cacheKey =
+        cacheTtlMs > 0
+          ? requestPoolCacheFingerprint(context, {
+              qualityThreshold: qualityThreshold.toFixed(3),
+              maxCost: maxCost ?? null,
+              selfHosted,
+            })
+          : null;
       const now = Date.now();
       if (
-        cacheTtlMs > 0 &&
+        cacheKey !== null &&
         eligiblePoolCache.key === cacheKey &&
         now < eligiblePoolCache.expiresAt
       ) {
@@ -386,7 +437,7 @@ export abstract class BaseStrategy {
         );
       }
 
-      if (cacheTtlMs > 0) {
+      if (cacheKey !== null) {
         eligiblePoolCache.key = cacheKey;
         eligiblePoolCache.models = poolResult.models;
         eligiblePoolCache.expiresAt = now + cacheTtlMs;
@@ -511,8 +562,16 @@ export abstract class BaseStrategy {
   /**
    * Build an SSE progress chunk (zero-token, metadata-only).
    * Used by strategies to report multi-model phase progress to the client.
+   * `provenance` is optional: `key`+`params` let the client render a localized
+   * string (the EN `message` stays as fallback), `models` names the
+   * participants of this step so narration isn't blind to provenance.
    */
-  protected progressChunk(message: string, step: number, total: number): ChatResponse {
+  protected progressChunk(
+    message: string,
+    step: number,
+    total: number,
+    provenance?: { key?: string; params?: Record<string, string | number>; models?: string[] }
+  ): ChatResponse {
     // Progress chunks are synthetic SSE events — they don't carry full AilinMetadata.
     // The cast via unknown is intentional: progress events are consumed by the SSE
     // layer and never stored, so they don't need to satisfy the full schema.
@@ -529,7 +588,36 @@ export abstract class BaseStrategy {
           logprobs: null,
         },
       ],
-      ailin_metadata: { type: 'progress', message, step, total },
+      ailin_metadata: { type: 'progress', message, step, total, ...provenance },
+    } as ChatResponse;
+  }
+
+  /**
+   * CI-CHAT-0021 — zero-token tool-call SSE chunk (wire-v3 tool cards).
+   * Structural identity only: name/id/duration/success ride the frame,
+   * tool OUTPUT never does (it stays behind the untrusted markers in the
+   * model context). The client renders it as a "ran tool" status card.
+   */
+  protected toolCallChunk(tool: {
+    tool_name: string;
+    tool_call_id: string;
+    duration_ms: number;
+    success: boolean;
+  }): ChatResponse {
+    return {
+      id: `tool-${tool.tool_call_id}-${Date.now()}`,
+      object: 'chat.completion.chunk' as const,
+      created: Math.floor(Date.now() / 1000),
+      model: this.getMetadata().name,
+      choices: [
+        {
+          index: 0,
+          delta: { role: 'assistant' as const, content: '' },
+          finish_reason: null,
+          logprobs: null,
+        },
+      ],
+      ailin_metadata: { type: 'tool_call', ...tool },
     } as ChatResponse;
   }
 
@@ -643,7 +731,16 @@ export abstract class BaseStrategy {
     for (const cand of candidates) {
       // Frontier-parity: honor an explicit synthesis max_tokens, else request
       // THIS synthesizer model's own output capability (dynamic, per-model).
-      const pinnedSynth = this.withPinnedModel(request, cand.model);
+      // Same inheritance + system-message collapse as executeModel (2026-11): the
+      // streamed synthesizer is the stage that writes the user's final answer.
+      const inheritedSynth = inheritExecutionSystemPrompt(
+        this.withPinnedModel(request, cand.model)
+      );
+      const synthMessages = normalizeSystemMessages(inheritedSynth.messages);
+      const pinnedSynth =
+        synthMessages === inheritedSynth.messages
+          ? inheritedSynth
+          : { ...inheritedSynth, messages: synthMessages };
       const synthMaxTokens = resolveDynamicMaxTokens(pinnedSynth.max_tokens, cand.model);
       const synthRequest =
         synthMaxTokens !== undefined ? { ...pinnedSynth, max_tokens: synthMaxTokens } : pinnedSynth;
@@ -992,6 +1089,11 @@ export abstract class BaseStrategy {
     const execution: ModelExecution = {
       modelId: model.id,
       modelName: model.name,
+      // What the provider says answered (its own `model` field), kept verbatim
+      // so an as-served identity check never has to infer it from the chain.
+      ...(typeof response?.model === 'string' && response.model.length > 0
+        ? { servedModelId: response.model }
+        : {}),
       // Who actually served it. Same expression the feedback collector below
       // already used; it simply was never carried on the record that reaches
       // response-metadata assembly, which is why a cross-provider substitution
@@ -1004,6 +1106,13 @@ export abstract class BaseStrategy {
       durationMs,
       success,
       error,
+      // Estimated-cost marker (CFM_EFFECTIVE_COST, Task 4): 'unknown'
+      // provenance means the pool model's rates were rewritten to a
+      // conservative estimate upstream (effective-cost-enrichment), so this
+      // execution's cost is an estimate, not a provider price. OR-ed over
+      // modelsUsed into the persisted outcome's pricingUncertain flag.
+      // Absent for priced/genuinely_free models.
+      ...(['unknown', 'unconfirmed'].includes(model.pricingProvenance ?? '') ? { pricingUncertain: true as const } : {}),
     };
 
     // L7+L11: Fan out execution result to feedback loop and event store (fire-and-forget).
@@ -1121,7 +1230,10 @@ export abstract class BaseStrategy {
     model: Model,
     request: ChatRequest,
     role: ModelRole = 'primary',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    branch?: ModelBranchIdentity,
+    /** DI-TR-01: retry/fallback ordinal for the replay seed (0 = first try). */
+    attempt: number = 0
   ): Promise<ModelExecution> {
     const tracer = trace.getTracer('ci-orchestration');
     return tracer.startActiveSpan(
@@ -1136,7 +1248,12 @@ export abstract class BaseStrategy {
       },
       async (span) => {
         const startTime = Date.now();
-        const pinnedBase = this.withPinnedModel(request, model);
+        // Re-inherit the engine's execution system prompt (identity, guardrails,
+        // language mirror) that a strategy sub-request dropped when it replaced
+        // `messages` (2026-11; 53 sites audited, 13 with no system message at
+        // all). Carried on the request by the engine; no-op when already present
+        // or when STRATEGY_INHERIT_EXECUTION_SYSTEM_PROMPT=false.
+        const pinnedBase = inheritExecutionSystemPrompt(this.withPinnedModel(request, model));
         // Collapse multiple system messages (strategy prompt + peer-review + client
         // system) into one, so every provider adapter receives the SAME complete
         // instruction set — Anthropic (first-only) and Google (last-only) otherwise
@@ -1157,6 +1274,18 @@ export abstract class BaseStrategy {
         const pinnedRequest = derivedMaxTokens
           ? { ...normalizedBase, max_tokens: derivedMaxTokens }
           : normalizedBase;
+
+        // DI-TR-01 (CFM v3): replay determinism. Single chokepoint every
+        // strategy invocation flows through — when
+        // CFM_REPLAY_DETERMINISM=true, stamp the stable seed derived from
+        // runId|strategyId|role|attempt onto the provider payload. Flag OFF
+        // (default): returns the request untouched, nothing changes.
+        const seededRequest = applyReplayDeterminismSeed(pinnedRequest, {
+          runId: resolveReplayRunId(pinnedRequest),
+          strategyId: this.getMetadata().name,
+          role,
+          attempt,
+        });
 
         // Phase 1 control plane: near-zero skip BEFORE any HTTP call.
         // Prevents the "60s waste against known-bad provider" pattern observed
@@ -1233,15 +1362,34 @@ export abstract class BaseStrategy {
             'Executing model'
           );
 
-          const response = await adapter.chatCompletion(pinnedRequest, { signal });
+          // 0007a — centralized per-branch observer event, AT DISPATCH
+          // (CI-CHAT-0004 rule). Only executions whose caller opted in via
+          // `branch` emit, and only under CI_COLLECTIVE_BRANCH_EVENTS_ENABLED.
+          // Carries participantIndex/role plus model identity: the leak guard
+          // stays in toPublicNarration's hideModels projection (observer
+          // chunks bypass branding; prose never carries model names).
+          if (branch && getCoordinationConfigFromEnv().branchEventsEnabled) {
+            this.emitObserverEvent(branch.context, {
+              type: 'model_response',
+              round: branch.round,
+              participantIndex: branch.index,
+              role,
+              modelId: model.id,
+              modelName: model.name,
+              parents: branch.parents,
+              summary: branch.total
+                ? `Participant ${branch.index + 1} of ${branch.total} is responding.`
+                : `Participant ${branch.index + 1} is responding.`,
+            });
+          }
+
+          const response = await runWithProviderThrottle(providerName, () =>
+            adapter.chatCompletion(withRoleBudget(seededRequest, role), { signal })
+          );
           const durationMs = Date.now() - startTime;
 
-          // Calculate actual cost (raw, as reported by the adapter's pricing).
-          const rawCost = adapter.calculateCost(
-            model,
-            response.usage?.prompt_tokens || 0,
-            response.usage?.completion_tokens || 0
-          );
+          // Actual cost by token class: cache reads and writes at their own rates (R1-06).
+          const rawCost = usageCostUsd(adapter, model, response.usage);
 
           // TIER 1 (2026-06-11): run the LIVE cost normalizer on the per-execution
           // path. A $0-reporting hub adapter (e.g. aihubmix) that burns tokens
@@ -1352,6 +1500,27 @@ export abstract class BaseStrategy {
             'Model execution successful'
           );
 
+          // 0007a — one-shot success event for the fan-out arm. executeModelWithRetry
+          // passes `branch` only on the PRIMARY attempt (fallback attempts run
+          // branch-less), so this fires exactly once per terminal success — never
+          // per retry. Pair with ci#752's ungated `model_failed` so the observer
+          // stream shows each arm resolving, not just failing.
+          if (branch && getCoordinationConfigFromEnv().branchEventsEnabled) {
+            this.emitObserverEvent(branch.context, {
+              type: 'model_succeeded',
+              round: branch.round,
+              participantIndex: branch.index,
+              role,
+              modelId: model.id,
+              modelName: model.name,
+              parents: branch.parents,
+              metadata: { total: branch.total },
+              summary: branch.total
+                ? `Participant ${branch.index + 1} of ${branch.total} completed successfully.`
+                : `Participant ${branch.index + 1} completed successfully.`,
+            });
+          }
+
           // Record per-model Prometheus metrics + rolling performance tracker
           recordModelExecution({
             modelId: model.id,
@@ -1428,8 +1597,15 @@ export abstract class BaseStrategy {
 
           span.setAttribute('model.duration_ms', durationMs);
           span.setAttribute('model.cost_usd', cost);
+          // Tokens by class and cost: span (GenAI), metrics, ledger (R1-06, R4-05).
+          const call = { provider: adapter.getName(), requestedModel: model.id, responseModel: response.model };
+          recordProviderCall({ ...call, role: String(role), usage: response.usage, costUsd: cost }, span);
           span.setStatus({ code: SpanStatusCode.OK });
           span.end();
+
+          // Reasoning hygiene runs on EVERY successful execution (not only the
+          // executeModelWithReasoning wrapper) — see separateInlineReasoning.
+          this.separateInlineReasoning(response);
 
           const execution = this.createModelExecution(
             model,
@@ -1445,6 +1621,7 @@ export abstract class BaseStrategy {
           // token×pricing estimate (when cost was normalized up from $0) is auditable.
           execution.rawCost = rawCost;
           if (costSource) execution.costSource = costSource;
+
           return execution;
         } catch (error: unknown) {
           const durationMs = Date.now() - startTime;
@@ -2035,17 +2212,30 @@ export abstract class BaseStrategy {
     request: ChatRequest,
     role: ModelRole,
     context: OrchestrationContext,
-    maxRetries: number = 4
+    maxRetries: number = 4,
+    branch?: Omit<ModelBranchIdentity, 'context'>
   ): Promise<ModelExecution> {
     // In a COLLECTIVE strategy each attempt is bounded so the retry loop
     // (up to maxRetries+1 attempts) cannot ride the adapter's 60s×3 timeout per
     // attempt and blow the whole request past the client budget. Single-model
     // strategies keep the generous unbounded call (a long-form answer may need it).
     const isCollective = (this.getMetadata().minModels ?? 1) > 1;
-    const runAttempt = (a: ProviderAdapter, m: Model, r: ModelRole): Promise<ModelExecution> =>
+    const fullBranch = branch ? { ...branch, context } : undefined;
+    // 0007a — the branch event identifies ONE participant of the fan-out at
+    // ITS dispatch. Fallback models are not part of that fan-out; letting
+    // them re-emit with the same (round, participantIndex) would make DAG
+    // reconstruction see one participant "responding" multiple times.
+    const runAttempt = (
+      a: ProviderAdapter,
+      m: Model,
+      r: ModelRole,
+      withBranch = false,
+      attempt = 0
+    ): Promise<ModelExecution> =>
       isCollective
         ? this.boundModelExecution(
-            (signal) => this.executeModel(a, m, request, r, signal),
+            (signal) =>
+              this.executeModel(a, m, request, r, signal, withBranch ? fullBranch : undefined, attempt),
             {
               adapter: a,
               model: m,
@@ -2055,9 +2245,9 @@ export abstract class BaseStrategy {
             undefined, // resolves to collectiveModelTimeoutMs() — see default param
             context.signal
           )
-        : this.executeModel(a, m, request, r, context.signal);
+        : this.executeModel(a, m, request, r, context.signal, withBranch ? fullBranch : undefined, attempt);
 
-    const execution = await runAttempt(adapter, model, role);
+    const execution = await runAttempt(adapter, model, role, true);
     if (execution.success) return execution;
 
     // Primary failed — try fallback models from context.
@@ -2133,7 +2323,7 @@ export abstract class BaseStrategy {
         'Primary model failed, trying fallback'
       );
 
-      const retryExecution = await runAttempt(fallbackAdapter, fallback, role);
+      const retryExecution = await runAttempt(fallbackAdapter, fallback, role, false, i + 1);
       if (retryExecution.success) return retryExecution;
       triedIds.add(fallback.id);
     }
@@ -2339,7 +2529,7 @@ export abstract class BaseStrategy {
     context: OrchestrationContext,
     synthesizer: Model
   ): Promise<ModelExecution | null> {
-    if (!this.getAdapterForModel) return null;
+    if (!this.getAdapterForModel || readMode('COLLECTIVE_SELECTION_MODE') === 'verifier') return null; // R2-05: select, do not merge
     const usable = candidates.filter(
       (c) => c.success && this.hasUsableAssistantResponse(c.response)
     );
@@ -2551,6 +2741,8 @@ export abstract class BaseStrategy {
       modelName?: string;
       provider?: string;
       role?: string;
+      /** 0007a — fan-out position of the failed participant, when known. */
+      participantIndex?: number;
       /** Raw error message (already sanitized by the caller's logger paths). */
       errorMessage?: string;
       attempt?: number;
@@ -2565,6 +2757,7 @@ export abstract class BaseStrategy {
       modelName: failure.modelName,
       provider: failure.provider,
       role: failure.role,
+      participantIndex: failure.participantIndex,
       errorCode: buildProviderFailureFromString({ raw: failure.errorMessage }).code,
       attempt: failure.attempt,
       summary: `A participant failed: ${shortError || 'unknown error'}.`,
@@ -2573,37 +2766,49 @@ export abstract class BaseStrategy {
   }
 
   /**
+   * 0007a wave 2: emit a `branch_roster` observer event for a fan-out wave
+   * at dispatch — the full participant list before anyone responds. Callers
+   * (e.g. consensus `dispatchVoterWave`) invoke it ONCE per wave, before the
+   * per-participant dispatch events; per-branch `model_response` /
+   * `model_succeeded` / `model_failed` events then update each row.
+   *
+   * Non-blocking; no-op when the observer is inactive. Identity (`models`)
+   * is wire-gated by toPublicNarration (AILIN_HIDE_MODELS), same as every
+   * other observer field. Gated on CI_COLLECTIVE_BRANCH_EVENTS_ENABLED so a
+   * flag-off deployment keeps its event stream byte-identical.
+   */
+  protected emitBranchRoster(
+    context: OrchestrationContext,
+    roster: {
+      /** Participant model ids, in fan-out order. */
+      models: readonly string[];
+      /** Round the wave belongs to, when known. */
+      round?: number;
+    }
+  ): void {
+    if (!getCoordinationConfigFromEnv().branchEventsEnabled) return;
+    this.emitObserverEvent(context, {
+      type: 'branch_roster',
+      round: roster.round,
+      models: [...roster.models],
+      summary: `${roster.models.length} participant${roster.models.length === 1 ? '' : 's'} in this round's fan-out.`,
+    });
+  }
+
+  /**
    * Build an SSE chunk for an observer narration.
    * Same structure as progressChunk() but with type: 'observer'.
    * Client distinguishes by checking ailin_metadata.type.
+   *
+   * Delegates to buildObserverChunk() so this legacy surface and the engine's
+   * universal interleaver emit an identical, public-projected wire shape —
+   * CI-CHAT-0005: the narrator's own reasoning never reaches the client. (The
+   * hand-rolled copy here used to forward narration.reasoning, leaking the
+   * narrator's CoT on every strategy that drains chunks via drainObserverChunks
+   * or streamWithObserverNarrations.)
    */
   protected observerChunk(narration: ObserverNarration): ChatResponse {
-    return {
-      id: `obs-${Date.now()}`,
-      object: 'chat.completion.chunk' as const,
-      created: Math.floor(Date.now() / 1000),
-      model: 'observer',
-      choices: [
-        {
-          index: 0,
-          delta: { role: 'assistant' as const, content: '' },
-          finish_reason: null,
-          logprobs: null,
-        },
-      ],
-      ailin_metadata: {
-        type: 'observer',
-        event: narration.event.type,
-        narration: narration.narration,
-        reasoning: narration.reasoning,
-        observer_duration_ms: narration.durationMs,
-        // Token-level streaming (2026-09): forward the partial/narrationId
-        // markers so a client can tell an in-flight fragment from the final
-        // assembled narration — see ObserverNarration.partial's doc.
-        ...(narration.partial ? { partial: true as const } : {}),
-        ...(narration.narrationId ? { narration_id: narration.narrationId } : {}),
-      },
-    } as ChatResponse;
+    return buildObserverChunk(narration);
   }
 
   /**
@@ -2696,11 +2901,11 @@ export abstract class BaseStrategy {
    * `executeModelWithReasoning` (native-thinking budget injection AND
    * chain-of-thought prompt injection for non-native models) and plain
    * `executeModel` on this single check — so this MUST recognize every
-   * signal `resolveReasoningEffort()` (LOTE AZ, `@/utils/reasoning-effort`)
+   * signal `resolveReasoningEffort()` (`@/utils/reasoning-effort`)
    * recognizes, not just the original boolean opt-in.
    *
-   * Before this fix (found auditing the LOTE AZ reasoning-effort foundation,
-   * 2026-09): a caller that set ONLY `reasoning_effort` — the canonical,
+   * Before this fix (found while reviewing the shared reasoning-effort
+   * foundation, 2026-09): a caller that set ONLY `reasoning_effort` — the canonical,
    * publicly documented field every provider adapter reads — with no
    * `ailin_constraints.enable_reasoning`, hit `false` here. Every strategy
    * then called plain `executeModel()`, which for a native-thinking model
@@ -2751,7 +2956,7 @@ export abstract class BaseStrategy {
    * These models generate <think> blocks internally without prompt injection.
    *
    * Delegates to the shared `modelHasNativeThinking()` in `@/utils/reasoning-effort`
-   * (LOTE AZ follow-up, 2026-09) so this exact heuristic is also available to
+   * (2026-09 follow-up) so this exact heuristic is also available to
    * non-strategy callers (the extended-thinking/ultra-thinking routes) without
    * duplicating it.
    */
@@ -2788,6 +2993,35 @@ export abstract class BaseStrategy {
   }
 
   /**
+   * Post-execution reasoning hygiene (2026-10-25 ailin.chat audit, chat 00d8f331):
+   * models with native thinking (DeepSeek-R1/QwQ-style) may inline their
+   * <think>/<reasoning> protocol bodies in message.content even when the request
+   * did not opt into reasoning — the plain `executeModel` path (cost-cascade's
+   * default rung for reasoning-off requests) never stripped them, so the model
+   * monologue shipped to the client glued to the answer. Inline protocol tags
+   * are never user-visible content: always separate them onto
+   * message.reasoning_content (the dedicated channel of the ci#750 adapter
+   * contract) and leave content clean, regardless of the request's reasoning
+   * preference. No-op when the adapter already surfaced a dedicated channel.
+   */
+  protected separateInlineReasoning(response: ChatResponse | null | undefined): void {
+    const message = response?.choices?.[0]?.message;
+    if (!message || typeof message.content !== 'string' || message.content.length === 0) return;
+    if (
+      typeof message.reasoning_content === 'string' &&
+      message.reasoning_content.trim().length > 0
+    ) {
+      // Dedicated channel already present (ci#750 adapter contract) — content
+      // is already clean; per that contract the content must be left untouched.
+      return;
+    }
+    const { reasoning, cleanContent } = this.extractReasoning(message.content);
+    if (!reasoning) return;
+    message.reasoning_content = reasoning;
+    message.content = cleanContent;
+  }
+
+  /**
    * Execute a model and capture reasoning if enabled.
    * Wraps executeModel() with reasoning extraction.
    */
@@ -2796,14 +3030,15 @@ export abstract class BaseStrategy {
     model: Model,
     request: ChatRequest,
     role: ModelRole = 'primary',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    branch?: ModelBranchIdentity
   ): Promise<ModelExecution> {
     let reqForExecution = request;
 
     if (this.hasNativeThinking(model)) {
       // Native thinking models: activate via thinking_budget, scaled by the
       // request's resolved reasoning effort instead of one fixed constant
-      // for every caller (LOTE AZ, 2026-09 — see resolveReasoningEffort's
+      // for every caller (2026-09 — see resolveReasoningEffort's
       // doc comment in @/utils/reasoning-effort for the per-tier rationale).
       // `resolveReasoningEffort` already honors an explicit
       // `request.thinking_budget` verbatim, so this single call subsumes the
@@ -2844,7 +3079,7 @@ export abstract class BaseStrategy {
       reqForExecution = { ...request, messages };
     }
 
-    const execution = await this.executeModel(adapter, model, reqForExecution, role, signal);
+    const execution = await this.executeModel(adapter, model, reqForExecution, role, signal, branch);
 
     if (this.isReasoningEnabled(request) && execution.success) {
       // Dedicated reasoning channel first (ci#750, owner decision
@@ -2879,13 +3114,28 @@ export abstract class BaseStrategy {
   /**
    * Format reasoning traces from multiple model executions for the synthesizer.
    * The synthesizer can use this to understand HOW each participant arrived at their answer.
+   *
+   * CI-CHAT-0013: `{ anonymize: true }` labels traces `### Participant N`
+   * instead of `### <model name>`, so judge/synthesizer roles that are meant
+   * to adjudicate blind (SEC vectors — same rationale as ci#820's anonymous
+   * blind-debate labels) cannot infer the answering model from the trace
+   * headers. Voice/content tells remain possible; this only removes the
+   * structural giveaway.
    */
-  protected formatReasoningForSynthesizer(executions: ModelExecution[]): string {
+  protected formatReasoningForSynthesizer(
+    executions: ModelExecution[],
+    options?: { anonymize?: boolean }
+  ): string {
     const traces = executions.filter((e) => e.reasoning);
     if (traces.length === 0) return '';
 
+    const labelFor = (e: ModelExecution, i: number): string =>
+      options?.anonymize
+        ? `### Participant ${i + 1} (${e.role})`
+        : `### ${e.modelName} (${e.role})`;
+
     const formatted = traces
-      .map((e) => `### ${e.modelName} (${e.role}) — Reasoning:\n${e.reasoning}`)
+      .map((e, i) => `${labelFor(e, i)} — Reasoning:\n${sanitizePeerText(e.reasoning ?? '')}`)
       .join('\n\n');
 
     return (
@@ -2926,7 +3176,51 @@ export abstract class BaseStrategy {
     role: ModelRole = 'primary',
     maxToolIterations: number = 5,
     signal?: AbortSignal,
-    quorumVoters?: ModelResponse[]
+    quorumVoters?: ModelResponse[],
+    options?: {
+      /**
+       * F3 (2026-10-19) — tool names this execution may auto-run on a
+       * SINGLE voter's proposal, despite `strategyExecutionMode:'quorumOnly'`.
+       * The mechanism is still `computeQuorumToolCall` semantics (a 1-voter
+       * quorum authorizes), but the CALLER — not this loop — owns the
+       * policy: the set must only be non-empty when BOTH (a) the request
+       * carries the engine's server-attachment provenance marker
+       * (`__serverOfferedToolNames`, stamped only by the flag-gated
+       * media_plan offer) AND (b) the org/global flag allowed the offer.
+       * A client-crafted marker alone never reaches here as a non-empty
+       * set, because strategies compute it from the server-constructed
+       * context flag + the marker together.
+       */
+      singleVoterAuthorizedTools?: ReadonlySet<string>;
+      /**
+       * F3 (2026-10-19) — the request's observer feed (from the caller's
+       * OrchestrationContext). Threaded into the tool executors so a tool
+       * handler that fans out into its own long-running orchestration
+       * (media_plan) narrates into the SAME stream as the enclosing
+       * strategy. Absent → tool runs silent (previous behavior).
+       */
+      observerFeed?: import('./observer/observer-types').ObserverFeed;
+      /**
+       * 0007a — per-branch identity for the centralized branch observer event
+       * (CI_COLLECTIVE_BRANCH_EVENTS_ENABLED). Emitted only on the FIRST
+       * dispatch of the tool loop (iteration 0) so a multi-iteration loop
+       * never repeats the branch event.
+       */
+      branch?: ModelBranchIdentity;
+      /**
+       * CI-CHAT-0021 — drain target for wire-v3 tool cards. The tool loop
+       * appends one structured record per executed tool call (identity +
+       * timing + success; output never rides the frame). The streaming
+       * strategy drains after execution and yields each as a tool_call
+       * chunk. Absent -> no cards (previous behavior).
+       */
+      toolEvents?: Array<{
+        tool_name: string;
+        tool_call_id: string;
+        duration_ms: number;
+        success: boolean;
+      }>;
+    }
   ): Promise<ModelExecution> {
     let currentRequest = request;
     let totalCost = 0;
@@ -2936,6 +3230,12 @@ export abstract class BaseStrategy {
     // across every iteration — folded onto whichever ModelExecution is
     // ultimately returned. See ArtifactRef / ModelExecution.artifacts (@/types).
     const collectedArtifacts: ArtifactRef[] = [];
+    // F3 cost guard: at most ONE single-voter-authorized execution per tool
+    // name per request. A model that re-invokes `media_plan` on a later
+    // iteration gets an explicit budget error instead of a second billable
+    // planner fan-out. (The collective quorum path is inherently capped —
+    // aggregation happens once.)
+    const singleVoterExecutions = new Map<string, number>();
 
     const attachArtifacts = (execution: ModelExecution): ModelExecution => {
       if (collectedArtifacts.length > 0) {
@@ -2944,8 +3244,17 @@ export abstract class BaseStrategy {
       return execution;
     };
 
-    for (let iteration = 0; iteration < maxToolIterations; iteration++) {
-      const execution = await this.executeModel(adapter, model, currentRequest, role, signal);
+    // R0-09: a tool-call loop never runs more rounds than the server ceiling.
+    const toolLoopRounds = clampToolLoopIterations(maxToolIterations);
+    for (let iteration = 0; iteration < toolLoopRounds; iteration++) {
+      const execution = await this.executeModel(
+        adapter,
+        model,
+        currentRequest,
+        role,
+        signal,
+        iteration === 0 ? options?.branch : undefined
+      );
       totalCost += execution.cost;
       totalDuration += execution.durationMs;
       lastExecution = execution;
@@ -2982,15 +3291,20 @@ export abstract class BaseStrategy {
       //  - `safeForStrategies: true` — unconditional, as before this comment.
       //  - `strategyExecutionMode: 'quorumOnly'` — ONLY when `quorumVoters`
       //    shows a strict majority of the collective's voters independently
-      //    proposed this EXACT call (name + normalized args), via
-      //    `computeQuorumToolCall()`. This lets a billable/slow generation
-      //    tool (`generate_video`, `generate_media`) be server-owned without
-      //    letting one hallucinating voter fire a real generation.
+      //    proposed this tool NAME, via `computeQuorumToolCall()` (which
+      //    returns the canonical call — the FIRST majority voter's args).
+      //    This lets a billable/slow generation tool (`generate_video`,
+      //    `generate_media`) be server-owned without letting one
+      //    hallucinating voter fire a real generation. Args are NOT part of
+      //    the agreement: models never reproduce identical free-form
+      //    arguments, so an exact-args requirement made quorumOnly tools
+      //    unreachable (E2E farol 2026-10-20); this loop executes the
+      //    model's own args once the NAME has majority approval.
       //
       // SECURITY (2026-09-24, layer 1 of the #653 fix): before either path,
       // a tool on the shared chat blocklist (`CHAT_AUTO_EXECUTE_BLOCKED_TOOLS`,
-      // tool-registry.ts) is NEVER server-owned here unless triage could have
-      // attached it (`isAutoRecommendable`). Every tenant key reaches this
+      // tool-registry.ts) is NEVER server-owned here unless the engine attached
+      // it and triage may attach it (`isAutoRecommendable`). Every tenant key reaches this
       // loop whenever `request.tools` is non-empty, and the tool context below
       // runs against `process.cwd()`: a client sending its own `write_file`
       // with a forced `tool_choice` used to get the file written on the
@@ -3002,17 +3316,22 @@ export abstract class BaseStrategy {
       const { toolRegistry, isBlockedFromStrategyAutoExecution } = await import(
         '@/core/tools/tool-registry'
       );
-      const { computeQuorumToolCall, toolCallsMatch } = await import(
-        '@/core/aggregation/response-aggregator'
-      );
+      const { computeQuorumToolCall } = await import('@/core/aggregation/response-aggregator');
       const quorumWinner = quorumVoters?.length ? computeQuorumToolCall(quorumVoters) : null;
       const executionMode = new Map<ToolCall, 'safe' | 'quorum'>();
+      // SECURITY (S0-07): the gate is the tenant ALLOWLIST
+      // (`isTenantAutoExecutable`). The engine's provenance stamp is what lets
+      // a triage-attached vision tool run; the same name declared by the
+      // client is handed back.
+      const serverAttachedToolNames: ReadonlySet<string> = new Set(
+        currentRequest[SERVER_ATTACHED_TOOL_NAMES] ?? []
+      );
       const serverOwnsEveryToolCall =
         toolRegistry.isInitialized() &&
         toolCalls.every((toolCall) => {
           const toolName = toolCall.function?.name ?? '';
           const reg = toolRegistry.get(toolName);
-          if (isBlockedFromStrategyAutoExecution(toolName, reg)) {
+          if (isBlockedFromStrategyAutoExecution(toolName, reg, serverAttachedToolNames)) {
             this.log.warn(
               { toolName, model: model.id, role },
               'Refusing server-side execution of a tenant-unsafe tool call; returning it to the caller'
@@ -3026,7 +3345,18 @@ export abstract class BaseStrategy {
           if (
             reg?.strategyExecutionMode === 'quorumOnly' &&
             quorumWinner &&
-            toolCallsMatch(quorumWinner, toolCall)
+            quorumWinner.function?.name === toolCall.function?.name
+          ) {
+            executionMode.set(toolCall, 'quorum');
+            return true;
+          }
+          // F3: single-voter server-side authorization (see `options` doc).
+          // Same 'quorum' execution path (executeQuorumApprovedToolForStrategy),
+          // distinguishable downstream by `quorumWinner == null`.
+          if (
+            reg?.strategyExecutionMode === 'quorumOnly' &&
+            !quorumWinner &&
+            options?.singleVoterAuthorizedTools?.has(toolName) === true
           ) {
             executionMode.set(toolCall, 'quorum');
             return true;
@@ -3052,14 +3382,66 @@ export abstract class BaseStrategy {
         await Promise.all(
         toolCalls.map(async (toolCall): Promise<{ message: ChatMessage; artifact?: ArtifactRef; cost?: number }> => {
           try {
+            const toolName = toolCall.function?.name ?? '';
+            const isSingleVoter =
+              executionMode.get(toolCall) === 'quorum' &&
+              !quorumWinner &&
+              options?.singleVoterAuthorizedTools?.has(toolName) === true;
+            if (isSingleVoter) {
+              const used = singleVoterExecutions.get(toolName) ?? 0;
+              if (used >= 1) {
+                return {
+                  message: {
+                    role: 'tool',
+                    content: `${toolName}_budget_exceeded: at most one ${toolName} invocation per request.`,
+                    tool_call_id: toolCall.id,
+                  },
+                };
+              }
+              singleVoterExecutions.set(toolName, used + 1);
+            }
+            // CI-CHAT-0021 — time each tool execution for the wire-v3 card.
+            const toolStartedAt = Date.now();
+            // R1-31: every tool runs for the request's tenant (engine stamp, else the
+            // authenticated HTTP request context); the executor refuses a call without one.
+            const tenant = currentRequest[REQUEST_TENANT] ?? {
+              organizationId: getRequestContext()?.organizationId,
+              userId: getRequestContext()?.userId,
+            };
+            const toolContext = {
+              observerFeed: options?.observerFeed,
+              organizationId: tenant.organizationId,
+              userId: tenant.userId,
+            };
             const result =
               executionMode.get(toolCall) === 'quorum'
-                ? await executeQuorumApprovedToolForStrategy(toolCall, logger)
-                : await executeToolForStrategy(toolCall, logger);
+                ? await executeQuorumApprovedToolForStrategy(toolCall, logger, toolContext)
+                : await executeToolForStrategy(
+                    toolCall,
+                    logger,
+                    toolContext,
+                    serverAttachedToolNames
+                  );
+            // One card per executed tool call. Structural identity only —
+            // tool output never rides the frame (it stays behind the
+            // untrusted markers below). success=false also covers the
+            // executor returning {error}; an executor THROW is handled by
+            // the catch below and yields no card (rare path).
+            options?.toolEvents?.push({
+              tool_name: toolName,
+              tool_call_id: toolCall.id,
+              duration_ms: Date.now() - toolStartedAt,
+              success: !result.error,
+            });
             return {
               message: {
                 role: 'tool',
-                content: result.output || result.error || 'No output',
+                // CI-CHAT-0014 — external tool output is attacker-influenced
+                // data; it re-enters the model context inside untrusted
+                // markers so it cannot speak as the platform.
+                content: frameScreenedToolOutput(toolName, result.output || result.error || 'No output', {
+                  anonymous: !!currentRequest.ailin_anonymous_context,
+                }),
                 tool_call_id: toolCall.id,
               },
               artifact: result.artifact
@@ -3088,10 +3470,14 @@ export abstract class BaseStrategy {
         ...currentRequest,
         messages: [
           ...currentRequest.messages,
-          // Include the assistant's tool call message
+          // Include the assistant's tool call message, with the text it wrote
+          // before calling (dropping it showed the model a turn it never took).
           {
             role: 'assistant' as const,
-            content: '',
+            content:
+              typeof execution.response?.choices?.[0]?.message?.content === 'string'
+                ? execution.response.choices[0].message.content
+                : '',
             tool_calls: toolCalls,
           },
           // Include tool results
@@ -3144,6 +3530,8 @@ export abstract class BaseStrategy {
     let currentExec = initialExec;
     let currentContent = initialContent;
     let bestExec = initialExec;
+    // Every evaluation and repair is a paid call, folded into the result (R1-06).
+    const calls: ModelExecution[] = [initialExec];
     let bestScore = 0;
     const scoreHistory: number[] = [];
     const originalQ = request.messages
@@ -3171,6 +3559,7 @@ export abstract class BaseStrategy {
         temperature: 0.1,
       };
       const evalExec = await this.executeModel(adapter, model, evalReq, 'self-critic');
+      calls.push(evalExec);
 
       let score = 0.5;
       let issues: Array<{ severity: string; description: string }> = [];
@@ -3238,6 +3627,7 @@ export abstract class BaseStrategy {
         ],
       };
       const repairExec = await this.executeModel(adapter, model, repairReq, 'self-repairer');
+      calls.push(repairExec);
       if (repairExec.success) {
         const repaired = repairExec.response?.choices?.[0]?.message?.content;
         if (typeof repaired === 'string' && repaired.trim()) {
@@ -3252,191 +3642,51 @@ export abstract class BaseStrategy {
 
     // Annotate with self-critique metadata
     bestExec.reasoning = `Self-critique: ${scoreHistory.length} iterations, scores: [${scoreHistory.map((s) => s.toFixed(2)).join(', ')}], final: ${bestScore.toFixed(2)}`;
-    return bestExec;
+    return foldInternalCalls(bestExec, calls);
   }
 
   // ── Memory Integration ──────────────────
 
   /**
-   * Enrich a request with relevant memories from previous interactions.
-   * Searches for memories related to the user's query and prepends them as context.
-   * Call this at the START of execute() for memory-aware strategies.
+   * Enrich a request with the end user's own memories, as delimited data in a
+   * separate non-system message (MemoryContextService.enrichRequest).
+   *
+   * The engine already searches every memory type for the request's end-user
+   * subject before the strategy runs: when that search resolved (hit or miss)
+   * or enriched the request, there is nothing left to do. This fallback only
+   * runs when the engine search never resolved (budget timeout, error), and
+   * only for a request the engine cleared (memoryAllowed + memorySubjectId).
    */
   async enrichWithMemories(
     request: ChatRequest,
     context: OrchestrationContext
   ): Promise<ChatRequest> {
-    // LAT-3 (corrected — see LAT-3.1 below): the orchestration engine already
-    // ran a memory search for this request, but it is NOT the same query as
-    // the one below. The engine (MemoryContextService.buildContext(), via
-    // its DEFAULT_OPTIONS) only ever searches memoryTypes ['semantic',
-    // 'procedural'] — 'episodic' is never included — and scopes every query
-    // to this user's own rows or NULL-owner rows (userId is threaded through
-    // to memoryStore.search()). `memoryEnriched` means that search HIT and
-    // the engine already prepended a memory block onto `request` — genuinely
-    // nothing left to add, so skip below. `memorySearched` only means the
-    // engine's search RESOLVED (hit or miss); on a miss it tells us nothing
-    // about episodic memories or other users' rows in the org, because the
-    // engine's query structurally cannot see them. So a miss does not skip
-    // the fallback — it narrows it (see the searchMemories() call below) to
-    // just that uncovered slice, which is real, non-duplicate work.
-    if (context.memoryEnriched) return request;
+    if (context.memoryEnriched || context.memorySearched) return request;
+    if (context.memoryAllowed !== true) return request;
+    if (!context.organizationId || !isValidMemoryUserId(context.memorySubjectId)) return request;
     try {
-      const userContent = request.messages
-        .filter((m) => m.role === 'user')
-        .map((m) => (typeof m.content === 'string' ? m.content : ''))
-        .join(' ');
-
-      if (!userContent || userContent.length < 10) return request;
-
-      // LAT-3.1: context.memorySearched === true means the engine's
-      // ['semantic', 'procedural'], user-or-NULL-scoped search already ran
-      // and missed for this exact query text — re-running that same slice
-      // here would be the genuine duplicate the original LAT-3 fix meant to
-      // eliminate. So narrow to only the coverage gap the engine's search
-      // cannot reach by construction: 'episodic' memories, unscoped by user
-      // (org-wide), which searchMemories() already never filters by userId.
-      // When memorySearched is false (engine search never resolved — memory
-      // context disabled, empty query, or an internal error), we have no
-      // guarantee ANY search happened, so fall back to the full, unscoped
-      // search across all types — the original pre-LAT-3 behavior.
-      const memories = context.memorySearched
-        ? await this.searchMemories(context, userContent, 3, { type: 'episodic' })
-        : await this.searchMemories(context, userContent, 3);
-      if (memories.length === 0) return request;
-
-      const memoryContext = memories.map((m) => `[${m.type}] ${m.content}`).join('\n');
-
-      // Prepend memories as system context
-      return {
-        ...request,
-        messages: [
-          {
-            role: 'system' as const,
-            content: `Relevant context from previous interactions:\n${memoryContext}\n\nUse this context if relevant to the current request.`,
-          },
-          ...request.messages,
-        ],
-      };
+      const { getMemoryContextService } = await import('@/core/memory/memory-context-service');
+      const service = getMemoryContextService();
+      const memoryContext = await service.buildContext(
+        request,
+        context.organizationId,
+        context.memorySubjectId
+      );
+      return service.enrichRequest(request, memoryContext);
     } catch {
       return request; // Memory failure is non-fatal
     }
   }
 
   /**
-   * Record execution results as memory for future retrieval.
-   * Stores high-quality responses, reasoning traces, and strategy outcomes.
-   * Call this at the END of execute() for memory-aware strategies.
+   * Post-execution hook kept for strategies that call it. Memory is no longer
+   * written from strategy results: only the end user's own turn is
+   * remembered, by the route, after a successful response
+   * (core/memory/end-user-memory.ts). Model answers and reasoning traces are
+   * never stored as memory.
    */
-  async recordExecution(context: OrchestrationContext, result: OrchestrationResult): Promise<void> {
-    try {
-      const content = result.finalResponse?.choices?.[0]?.message?.content;
-      if (typeof content !== 'string' || content.length < 50) return;
-
-      // Only store high-quality results
-      const quality = result.qualityScore ?? 0;
-      if (quality < 0.7) return;
-
-      const userQuery = (result.modelsUsed?.[0]?.request?.messages || [])
-        .filter((m) => m.role === 'user')
-        .map((m) => (typeof m.content === 'string' ? m.content : ''))
-        .join(' ')
-        .substring(0, 200);
-
-      await this.storeMemory(
-        context,
-        `Q: ${userQuery}\nA: ${content.substring(0, 500)}`,
-        'episodic',
-        {
-          strategy: result.strategyUsed,
-          qualityScore: quality,
-          models: result.modelsUsed?.map((e) => e.modelName).slice(0, 5),
-          costUsd: result.totalCost,
-        }
-      );
-
-      // Store reasoning traces as procedural memory (HOW to solve)
-      const traces = (result.metadata as Record<string, unknown>)?.reasoning_traces;
-      if (Array.isArray(traces) && traces.length > 0) {
-        const bestTrace = (traces as Array<{ reasoning?: string }>)
-          .filter((t) => t.reasoning)
-          .sort((a, b) => (b.reasoning?.length || 0) - (a.reasoning?.length || 0))[0];
-
-        if (bestTrace?.reasoning) {
-          await this.storeMemory(
-            context,
-            `Reasoning approach for: ${userQuery}\n${bestTrace.reasoning.substring(0, 500)}`,
-            'procedural',
-            { strategy: result.strategyUsed }
-          );
-        }
-      }
-    } catch {
-      // Memory storage failure is non-fatal
-    }
-  }
-
-  /**
-   * Store a memory from strategy execution (episodic: interaction results, semantic: learned facts).
-   * Connects strategies to the SemanticMemoryStore for cross-request knowledge.
-   */
-  protected async storeMemory(
-    context: OrchestrationContext,
-    content: string,
-    type: 'episodic' | 'semantic' | 'procedural' = 'episodic',
-    metadata?: Record<string, unknown>
-  ): Promise<void> {
-    try {
-      const { getSemanticMemoryStore } = await import('@/core/memory/semantic-memory-store');
-      const store = getSemanticMemoryStore();
-      await store.store({
-        organizationId: context.organizationId || 'default',
-        userId: context.userId,
-        type,
-        content,
-        metadata: { ...metadata, strategy: this.getMetadata().name, requestId: context.requestId },
-        importance: 0.7,
-      });
-    } catch {
-      // Memory storage failure is non-fatal
-    }
-  }
-
-  /**
-   * Search memories relevant to the current request.
-   * Returns matching memories that can be injected as context.
-   *
-   * Deliberately org-wide (no userId filter) regardless of `options.type` —
-   * that breadth is what makes this a genuine coverage gap relative to the
-   * engine-level search (MemoryContextService.buildContext()), which always
-   * scopes to the requesting user (or NULL-owner rows). See
-   * enrichWithMemories()'s call site for when `options.type` is narrowed to
-   * 'episodic' to avoid re-querying the slice the engine already covered.
-   */
-  protected async searchMemories(
-    context: OrchestrationContext,
-    query: string,
-    limit: number = 5,
-    options?: { type?: 'episodic' | 'semantic' | 'procedural' }
-  ): Promise<Array<{ content: string; similarity: number; type: string }>> {
-    try {
-      const { getSemanticMemoryStore } = await import('@/core/memory/semantic-memory-store');
-      const store = getSemanticMemoryStore();
-      const results = await store.search({
-        organizationId: context.organizationId || 'default',
-        query,
-        type: options?.type,
-        limit,
-        minSimilarity: 0.7,
-      });
-      return results.map((r) => ({
-        content: r.entry.content,
-        similarity: r.similarity,
-        type: r.entry.type,
-      }));
-    } catch {
-      return [];
-    }
+  async recordExecution(_context: OrchestrationContext, _result: OrchestrationResult): Promise<void> {
+    return;
   }
 
   protected getAdapterForModel?(
@@ -3448,8 +3698,17 @@ export abstract class BaseStrategy {
    * Get a sibling strategy by name.
    * Injected by OrchestrationEngine so that meta-strategies (adaptive, war-room)
    * can delegate to concrete strategies without circular imports.
+   *
+   * `context` must be the PER-REQUEST context of the caller — it is forwarded
+   * to the family gate check and to injectProviderRegistry on the sibling so
+   * the sibling's own closures are scoped to the same request. This eliminates
+   * the race where concurrent requests overwrote each other's closure on the
+   * shared singleton (phase0 follow-up T3, 2026-10-25).
    */
-  protected getSiblingStrategy?(name: string): BaseStrategy | undefined;
+  protected getSiblingStrategy?(
+    name: string,
+    context: OrchestrationContext
+  ): BaseStrategy | undefined;
 
   /**
    * Select a prompt variant via the LinUCB bandit (if enabled and variants exist).

@@ -131,10 +131,18 @@ class TrainConfig:
     tokenizer_path: str = "./tokenizer/ailin-32k"
     num_workers: int = 8
     prefetch_factor: int = 4
+    # Smoke tests only. False: data that is missing or does not load is an error
+    # (PretrainDataError). True: random token ids instead, marked as synthetic in
+    # every checkpoint's metadata. See PreTokenizedDataset.
+    allow_synthetic_data: bool = False
 
     # distributed
     deepspeed_config: str = "../distributed/deepspeed_config.json"
     gradient_checkpointing: bool = True
+
+    # What the data really was (path, synthetic or not, size). Filled in by
+    # build_dataloaders and written to every checkpoint's metadata.json.
+    data_provenance: dict[str, Any] = field(default_factory=dict, repr=False)
 
     # raw yaml for hashing
     _raw: dict[str, Any] = field(default_factory=dict, repr=False)
@@ -203,6 +211,7 @@ class TrainConfig:
             tokenizer_path=data.get("tokenizer", "./tokenizer/ailin-32k"),
             num_workers=data.get("num_workers", 8),
             prefetch_factor=data.get("prefetch_factor", 4),
+            allow_synthetic_data=bool(data.get("allow_synthetic_data", False)),
             deepspeed_config=dist.get("deepspeed_config", "../distributed/deepspeed_config.json"),
             gradient_checkpointing=dist.get("gradient_checkpointing", True),
             _raw=raw,
@@ -257,53 +266,158 @@ def build_model(cfg: TrainConfig) -> nn.Module:
 
 
 # ── Dataset ──────────────────────────────────────────────────
-class PreTokenizedDataset(IterableDataset):
-    """
-    Streams pre-tokenized data stored as memory-mapped numpy arrays or
-    HuggingFace datasets on disk.  Falls back to a synthetic dataset
-    for smoke-testing if the path doesn't exist.
+class PretrainDataError(RuntimeError):
+    """The pre-training data cannot be used as configured.
+
+    Raised instead of falling back to random tokens: a run that trains on noise
+    looks like any other run until its checkpoint is evaluated, and by then the
+    GPU time is spent.
     """
 
-    def __init__(self, data_path: str, max_seq_length: int, seed: int = 42):
+
+# Vocabulary the synthetic stream draws from when the caller does not say.
+SYNTHETIC_VOCAB_SIZE = 32000
+
+
+def worker_block(size: int, worker_id: int, num_workers: int) -> range:
+    """The block of `size` examples that DataLoader worker `worker_id` reads.
+
+    Contiguous blocks that differ in length by at most one, the first
+    `size % num_workers` of them one longer. Empty for the workers left over when
+    there are more workers than examples.
+    """
+    if not 0 <= worker_id < num_workers:
+        raise ValueError(f"worker_id must be in [0, {num_workers}), got {worker_id}")
+    base, extra = divmod(size, num_workers)
+    start = base * worker_id + min(worker_id, extra)
+    return range(start, start + base + (1 if worker_id < extra else 0))
+
+
+class PreTokenizedDataset(IterableDataset):
+    """
+    Streams pre-tokenized examples from a HuggingFace dataset saved with
+    `Dataset.save_to_disk` (an `input_ids` list per example). With DataLoader
+    workers, each worker reads its own contiguous block of the dataset.
+
+    The data has to be there. A path that is missing, a dataset that does not
+    load, one without an `input_ids` column and one with no rows all raise
+    PretrainDataError. There is exactly one other source, random token ids, and
+    only for a caller that asks for it with `allow_synthetic=True` (smoke
+    tests): `synthetic` says which one is in use, and it is recorded in the
+    checkpoint metadata.
+    """
+
+    def __init__(
+        self,
+        data_path: str,
+        max_seq_length: int,
+        seed: int = 42,
+        allow_synthetic: bool = False,
+        vocab_size: int = SYNTHETIC_VOCAB_SIZE,
+    ):
         super().__init__()
         self.data_path = data_path
         self.max_seq_length = max_seq_length
         self.seed = seed
+        self.allow_synthetic = allow_synthetic
+        self.vocab_size = vocab_size
+        self.synthetic = False
         # 2026-10-18 Any: holds a HuggingFace datasets.Dataset when real data loads
         self._real_data: Any = None
         self._try_load()
 
     def _try_load(self) -> None:
+        problem = self._load_real()
+        if problem is None:
+            return
+        if not self.allow_synthetic:
+            raise PretrainDataError(
+                f"{problem}. Not training on anything else. For a smoke test, pass "
+                "--allow-synthetic-data (random tokens; the checkpoints are marked synthetic)."
+            )
+        logger.warning(
+            "SYNTHETIC DATA: %s. Using random token ids because allow_synthetic_data is set; "
+            "what this run trains is not a model of any text.",
+            problem,
+        )
+        self.synthetic = True
+
+    def _load_real(self) -> str | None:
+        """Load the dataset. Returns None on success, otherwise why it cannot be used."""
         path = Path(self.data_path)
-        if path.exists() and path.is_dir():
-            try:
-                # 2026-10-18 attr-defined ignore: the local datasets/ catalog dir
-                # shadows the HuggingFace `datasets` package, which is not
-                # installed in the lint env
-                from datasets import load_from_disk  # type: ignore[attr-defined]  # 2026-10-18
+        if not path.exists():
+            return f"No pre-training data at {path} (the path does not exist)"
+        if not path.is_dir():
+            return f"The pre-training data at {path} is not a directory"
+        # 2026-10-18 attr-defined ignore: the local datasets/ catalog dir
+        # shadows the HuggingFace `datasets` package, which is not
+        # installed in the lint env
+        from datasets import load_from_disk  # type: ignore[attr-defined]  # 2026-10-18
 
-                self._real_data = load_from_disk(str(path))
-                logger.info("Loaded real dataset from %s (%d examples)", path, len(self._real_data))
-            except Exception:
-                # Try numpy memmap
-                npy_files = sorted(path.glob("*.npy"))
-                if npy_files:
-                    import numpy as np
+        try:
+            data = load_from_disk(str(path))
+        except Exception as exc:
+            shards = (
+                "; it holds .npy shards, which this launcher cannot read"
+                if any(path.glob("*.npy"))
+                else ""
+            )
+            return (
+                f"The pre-training data at {path} does not load as a HuggingFace dataset saved "
+                f"with save_to_disk ({type(exc).__name__}: {str(exc)[:300]}){shards}"
+            )
+        columns = data.column_names
+        if isinstance(columns, dict):
+            return (
+                f"The pre-training data at {path} is a DatasetDict (splits: {', '.join(columns)}); "
+                "point the path at one split"
+            )
+        if "input_ids" not in columns:
+            return (
+                f"The pre-training data at {path} has no input_ids column "
+                f"(columns: {', '.join(columns)})"
+            )
+        if len(data) == 0:
+            return f"The pre-training data at {path} has no examples"
+        self._real_data = data
+        logger.info("Loaded real dataset from %s (%d examples)", path, len(data))
+        return None
 
-                    self._mmap_files = [np.load(str(f), mmap_mode="r") for f in npy_files]
-                    logger.info("Loaded %d memmap shards from %s", len(npy_files), path)
-                else:
-                    logger.warning("No loadable data at %s; using synthetic data.", path)
-        else:
-            logger.warning("Data path %s does not exist; using synthetic data.", path)
+    def provenance(self) -> dict[str, Any]:
+        """Where the examples come from, for the checkpoint metadata."""
+        return {
+            "path": self.data_path,
+            "synthetic": self.synthetic,
+            "examples": None if self._real_data is None else len(self._real_data),
+        }
+
+    def _shard_for_this_worker(self) -> Any:
+        """The part of the dataset this DataLoader worker reads.
+
+        Every worker gets its own copy of the dataset and runs `__iter__` on it.
+        Without a split each one iterates all of it, and an epoch hands the model
+        every example once per worker. Here each worker takes one contiguous block,
+        a slice of the memory-mapped table (no copy), and the loader interleaves
+        the blocks, so the examples a batch sequence sees come from different
+        parts of the data.
+
+        This is the worker axis only. The process axis of a distributed run is
+        accelerate's: by default it dispatches batches from the main process for an
+        IterableDataset, and otherwise wraps the dataset in IterableDatasetShard.
+        """
+        info = torch.utils.data.get_worker_info()
+        if info is None or info.num_workers <= 1:
+            return self._real_data
+        block = worker_block(len(self._real_data), info.id, info.num_workers)
+        if not block:
+            return ()  # more workers than examples: nothing for this one to read
+        # Not Dataset.shard(): it computes the same bounds but raises IndexError for
+        # the empty trailing shards, which is exactly this case.
+        return self._real_data.select(block)
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
-        worker_info = torch.utils.data.get_worker_info()
-        worker_id = worker_info.id if worker_info else 0
-        rng = torch.Generator().manual_seed(self.seed + worker_id)
-
         if self._real_data is not None:
-            for example in self._real_data:
+            for example in self._shard_for_this_worker():
                 input_ids = example["input_ids"]
                 if isinstance(input_ids, list):
                     input_ids = torch.tensor(input_ids, dtype=torch.long)
@@ -314,22 +428,42 @@ class PreTokenizedDataset(IterableDataset):
                     "labels": input_ids.clone(),
                     "attention_mask": torch.ones_like(input_ids),
                 }
-        else:
-            # Synthetic data for smoke-testing
-            while True:
-                input_ids = torch.randint(
-                    0, 32000, (self.max_seq_length,), generator=rng, dtype=torch.long
-                )
-                yield {
-                    "input_ids": input_ids,
-                    "labels": input_ids.clone(),
-                    "attention_mask": torch.ones_like(input_ids),
-                }
+            return
+
+        if not self.synthetic:  # _try_load either loaded data or marked this, so: unreachable
+            raise PretrainDataError(f"No data source for {self.data_path}")
+        worker_info = torch.utils.data.get_worker_info()
+        worker_id = worker_info.id if worker_info else 0
+        rng = torch.Generator().manual_seed(self.seed + worker_id)
+        while True:
+            input_ids = torch.randint(
+                0, self.vocab_size, (self.max_seq_length,), generator=rng, dtype=torch.long
+            )
+            yield {
+                "input_ids": input_ids,
+                "labels": input_ids.clone(),
+                "attention_mask": torch.ones_like(input_ids),
+            }
 
 
 def build_dataloaders(cfg: TrainConfig) -> tuple[DataLoader, DataLoader]:
-    train_dataset = PreTokenizedDataset(cfg.train_path, cfg.max_seq_length, cfg.seed)
-    val_dataset = PreTokenizedDataset(cfg.val_path, cfg.max_seq_length, cfg.seed + 1000)
+    train_dataset = PreTokenizedDataset(
+        cfg.train_path,
+        cfg.max_seq_length,
+        cfg.seed,
+        allow_synthetic=cfg.allow_synthetic_data,
+        vocab_size=cfg.vocab_size,
+    )
+    val_dataset = PreTokenizedDataset(
+        cfg.val_path,
+        cfg.max_seq_length,
+        cfg.seed + 1000,
+        allow_synthetic=cfg.allow_synthetic_data,
+        vocab_size=cfg.vocab_size,
+    )
+    # What this run trains and validates on, for the checkpoint metadata, the
+    # W&B config and the resume guard.
+    cfg.data_provenance = {"train": train_dataset.provenance(), "val": val_dataset.provenance()}
 
     train_loader = DataLoader(
         train_dataset,
@@ -454,6 +588,9 @@ def save_checkpoint(
             "metrics": metrics,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "run_name": cfg.run_name,
+            # Which data this checkpoint was trained on, so one trained on random
+            # tokens (a smoke run) can never pass for a real one.
+            "data": cfg.data_provenance,
         }
         with open(save_path / "metadata.json", "w") as f:
             json.dump(meta, f, indent=2)
@@ -470,6 +607,29 @@ def load_latest_checkpoint(cfg: TrainConfig) -> Path | None:
         key=lambda d: int(d.name.split("-")[1]),
     )
     return checkpoints[-1] if checkpoints else None
+
+
+def refuse_synthetic_checkpoint(checkpoint: Path, cfg: TrainConfig) -> None:
+    """A checkpoint trained on random tokens must not seed a run on real data.
+
+    The default save_dir is shared, so a smoke run leaves step-N directories
+    exactly where `--resume` of the real run looks for the latest one.
+    Checkpoints written before the metadata carried `data` have no marker and are
+    accepted: their origin is unknown, not known to be synthetic.
+    """
+    meta_file = checkpoint / "metadata.json"
+    if cfg.allow_synthetic_data or not meta_file.exists():
+        return
+    with open(meta_file) as f:
+        data = json.load(f).get("data")
+    if isinstance(data, dict) and any(
+        isinstance(part, dict) and part.get("synthetic") for part in data.values()
+    ):
+        raise PretrainDataError(
+            f"{checkpoint} was trained on synthetic (random) data, according to its "
+            "metadata.json, and this run is configured for real data. Not resuming from it. "
+            "Point save_dir at a clean directory, or remove that checkpoint."
+        )
 
 
 def prune_checkpoints(cfg: TrainConfig) -> None:
@@ -540,11 +700,16 @@ def train(cfg: TrainConfig, resume: bool = False) -> None:
         logger.info("World size: %d", accelerator.num_processes)
         logger.info("Gradient accumulation steps: %d", cfg.gradient_accumulation_steps)
 
+    # Data first. Missing or unreadable data has to stop the run here, in seconds,
+    # before a W&B run is created and a 1B-parameter model is built, not after.
+    logger.info("Loading data...")
+    train_loader, val_loader = build_dataloaders(cfg)
+
     # W&B init
     if cfg.wandb_enabled:
         accelerator.init_trackers(
             project_name=cfg.wandb_project,
-            config=cfg._raw,
+            config={**cfg._raw, "data_provenance": cfg.data_provenance},
             init_kwargs={
                 "wandb": {
                     "name": cfg.run_name,
@@ -587,10 +752,6 @@ def train(cfg: TrainConfig, resume: bool = False) -> None:
         cfg.min_lr_ratio,
     )
 
-    # Data
-    logger.info("Loading data...")
-    train_loader, val_loader = build_dataloaders(cfg)
-
     # Prepare with accelerate
     model, optimizer, train_loader, val_loader, scheduler = accelerator.prepare(
         model,
@@ -608,6 +769,7 @@ def train(cfg: TrainConfig, resume: bool = False) -> None:
         latest_ckpt = load_latest_checkpoint(cfg)
         if latest_ckpt is not None:
             logger.info("Resuming from checkpoint: %s", latest_ckpt)
+            refuse_synthetic_checkpoint(latest_ckpt, cfg)
             accelerator.load_state(str(latest_ckpt))
             meta_file = latest_ckpt / "metadata.json"
             if meta_file.exists():
@@ -774,7 +936,14 @@ def train(cfg: TrainConfig, resume: bool = False) -> None:
     multiple=True,
     help="Override config values, e.g. --override training.max_steps=50000",
 )
-def main(config: str, resume: bool, override: tuple[str, ...]) -> None:
+@click.option(
+    "--allow-synthetic-data",
+    is_flag=True,
+    default=False,
+    help="Smoke tests only: train on random tokens when the data is missing or unreadable. "
+    "Without it, missing or unreadable data is an error. Checkpoints are marked synthetic.",
+)
+def main(config: str, resume: bool, override: tuple[str, ...], allow_synthetic_data: bool) -> None:
     """Launch pre-training for Ailin-1B."""
     cfg = TrainConfig.from_yaml(config)
 
@@ -792,6 +961,9 @@ def main(config: str, resume: bool, override: tuple[str, ...]) -> None:
             else:
                 setattr(cfg, attr_name, cast_type(value))
             logger.info("Override: %s = %s", attr_name, getattr(cfg, attr_name))
+
+    if allow_synthetic_data:
+        cfg.allow_synthetic_data = True
 
     train(cfg, resume=resume)
 

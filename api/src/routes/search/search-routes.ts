@@ -22,12 +22,14 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { logger } from '@/utils/logger';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { SearchOrchestrationService } from '@/services/search-orchestration-service';
+import { paidRouteGuard } from '@/services/paid-route-admission';
+import { readBodyString } from '@/services/paid-route-estimates';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import { createOrchestrationContext } from '@/utils/orchestration-context';
 
@@ -82,6 +84,19 @@ interface SearchRequest {
 export async function registerSearchRoutes(server: FastifyInstance): Promise<void> {
   const searchService = new SearchOrchestrationService();
 
+  // Both routes run provider search and LLM synthesis behind the "search" name;
+  // the catalog has no per-call price for them, so each request is bounded by its max_cost.
+  const paidSearch = paidRouteGuard({
+    endpoint: '/v1/search',
+    family: 'search',
+    model: (request) => readBodyString(request.body, 'model'),
+  });
+  const paidGrounding = paidRouteGuard({
+    endpoint: '/v1/grounding/extract',
+    family: 'search',
+    model: (request) => readBodyString(request.body, 'model'),
+  });
+
   // ==========================================
   // POST /v1/search
   // ==========================================
@@ -96,6 +111,12 @@ export async function registerSearchRoutes(server: FastifyInstance): Promise<voi
         type: 'object',
         required: ['query'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           query: {
             type: 'string',
             minLength: 1,
@@ -276,7 +297,9 @@ export async function registerSearchRoutes(server: FastifyInstance): Promise<voi
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+      paidSearch.preHandler,
     ],
+    onResponse: paidSearch.onResponse,
     handler: async (request: FastifyRequest<{ Body: SearchRequest }>, reply: FastifyReply) => {
       const requestId = request.id;
       const extendedRequest = request as ExtendedFastifyRequest;
@@ -353,6 +376,12 @@ export async function registerSearchRoutes(server: FastifyInstance): Promise<voi
         type: 'object',
         required: ['urls'],
         properties: {
+          max_cost: {
+            type: 'number',
+            minimum: 0,
+            description:
+              'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+          },
           urls: {
             type: 'array',
             items: { type: 'string', format: 'uri' },
@@ -481,7 +510,9 @@ export async function registerSearchRoutes(server: FastifyInstance): Promise<voi
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+      paidGrounding.preHandler,
     ],
+    onResponse: paidGrounding.onResponse,
     handler: async (
       request: FastifyRequest<{ Body: z.infer<typeof GroundingRequestSchema> }>,
       reply: FastifyReply

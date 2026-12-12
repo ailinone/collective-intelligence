@@ -39,6 +39,12 @@ vi.mock('@/services/security-audit-service', () => ({
 
 vi.mock('@/middleware/auth-middleware', () => ({
   authenticate: async () => {},
+  // POST /quotas and /quotas/reset are PLATFORM-admin only (see
+  // src/routes/enterprise/__tests__/quotas-routes-authz.test.ts, which exercises
+  // the real gate). This suite is about tenant scoping of the payload, so the
+  // caller is treated as a platform admin here.
+  requirePlatformAdmin: () => async () => {},
+  isPlatformAdminRequest: () => true,
 }));
 
 const applyTenantContext = vi.hoisted(() =>

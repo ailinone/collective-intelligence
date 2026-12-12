@@ -96,7 +96,7 @@ describe('Consensus — no false fully_validated', () => {
     expect(a.scoringMode).toBe('task_specific');
   });
 
-  it('LLMJudge disabled → unavailable, never fully_validated', async () => {
+  it('LLMJudge disabled → gate_unevaluated, never fully_validated', async () => {
     const models = threeHealthyModels();
     const { strategy } = wireStrategy({
       responses: {
@@ -114,7 +114,9 @@ describe('Consensus — no false fully_validated', () => {
     });
     const r = await strategy.execute(makeRequest(), makeContext(models));
     const a = r.metadata?.consensusArtifacts as ConsensusStrategyArtifacts;
-    expect(a.validationStatus).toBe('unavailable');
+    // gate_unevaluated (04ea23d7 honesty semantics): enabled=false is a gate
+    // rejection, not a silent 'unavailable'.
+    expect(a.validationStatus).toBe('gate_unevaluated');
     expect(a.scoringMode).toBe('llm_judge');
   });
 

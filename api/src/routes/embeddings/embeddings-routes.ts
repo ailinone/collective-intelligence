@@ -32,6 +32,42 @@ import {
   FallbackExhaustedError,
   NoFallbackCandidateError,
 } from '@/core/orchestration/execute-with-fallback';
+import {
+  getPaidAdmission,
+  paidRouteGuard,
+  settlePaidRequest,
+} from '@/services/paid-route-admission';
+import {
+  estimateTokenWork,
+  readBodyString,
+  readMaxCostUsd,
+  tokensFromChars,
+  type PaidEstimate,
+} from '@/services/paid-route-estimates';
+
+/** OpenAI-compatible ceiling on inputs per call; also bounds the wallet hold. */
+const MAX_EMBEDDING_INPUTS = 2048;
+
+/**
+ * Worst-case embedded tokens of a request body (every character of every
+ * input, 4 chars per token) at the named model's catalog input price; bounded
+ * by the client's max_cost when the model has no catalog price.
+ */
+function estimateEmbeddingsWork(body: unknown): Promise<PaidEstimate> {
+  const input = body && typeof body === 'object' ? (body as { input?: unknown }).input : undefined;
+  const chars = Array.isArray(input)
+    ? input.reduce((sum: number, item) => sum + (typeof item === 'string' ? item.length : 0), 0)
+    : typeof input === 'string'
+      ? input.length
+      : 0;
+  const model = readBodyString(body, 'model');
+  return estimateTokenWork({
+    model: model === 'auto' ? undefined : model,
+    promptTokens: tokensFromChars(chars),
+    maxCompletionTokens: 0,
+    maxCostUsd: readMaxCostUsd(body),
+  });
+}
 
 const embeddingsResponseSchema = {
   type: 'object',
@@ -235,6 +271,21 @@ function createEmbeddingsHandler(providerRegistry: ProviderRegistry) {
           stream: false,
         };
 
+        // Embeddings were recorded at a fixed $0, so the wallet and every cost
+        // report saw them as free. Price them at the catalog input rate (the
+        // client's max_cost when the catalog has none), settle the hold FIRST,
+        // then record usage through the tracker (same hold id, so its own debit
+        // leg is an idempotent no-op rather than a second charge).
+        const embeddedTokens = embeddingResponse.usage.total_tokens || 0;
+        const catalogCostUsd = (embeddedTokens / 1000) * (selectedModel.inputCostPer1k || 0);
+        const chargedUsd = await settlePaidRequest(request, {
+          costUsd: catalogCostUsd > 0 ? catalogCostUsd : undefined,
+          usage: { promptTokens: embeddedTokens, completionTokens: 0 },
+          model: selectedModel.id,
+          recordUsage: false,
+        });
+        const embeddingCostUsd = chargedUsd > 0 ? chargedUsd : catalogCostUsd;
+
         await trackChatUsage({
           organizationId,
           userId,
@@ -242,14 +293,15 @@ function createEmbeddingsHandler(providerRegistry: ProviderRegistry) {
           request: syntheticRequest,
           cacheHit: false,
           strategyOverride: 'embeddings',
-          totalTokensOverride: embeddingResponse.usage.total_tokens || 0,
-          totalCostOverride: 0,
+          totalTokensOverride: embeddedTokens,
+          totalCostOverride: embeddingCostUsd,
+          holdId: getPaidAdmission(request)?.holdId,
           modelsOverride: [
             {
               modelId: selectedModel.id,
               modelName: selectedModel.name,
-              tokens: embeddingResponse.usage.total_tokens || 0,
-              costUsd: 0,
+              tokens: embeddedTokens,
+              costUsd: embeddingCostUsd,
               success: true,
             },
           ],
@@ -293,6 +345,24 @@ export async function registerEmbeddingsRoutes(
   providerRegistry: ProviderRegistry
 ): Promise<void> {
   const embeddingsHandler = createEmbeddingsHandler(providerRegistry);
+  const paidEmbeddings = paidRouteGuard({
+    endpoint: '/v1/embeddings',
+    family: 'embeddings',
+    estimate: (request) => estimateEmbeddingsWork(request.body),
+    model: (request) =>
+      request.body && typeof request.body === 'object'
+        ? (request.body as { model?: string }).model
+        : undefined,
+  });
+  const paidEmbeddingsCreate = paidRouteGuard({
+    endpoint: '/v1/embeddings/create',
+    family: 'embeddings',
+    estimate: (request) => estimateEmbeddingsWork(request.body),
+    model: (request) =>
+      request.body && typeof request.body === 'object'
+        ? (request.body as { model?: string }).model
+        : undefined,
+  });
 
   /**
    * POST /v1/embeddings
@@ -309,10 +379,16 @@ export async function registerEmbeddingsRoutes(
           type: 'object',
           required: ['input'],
           properties: {
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+            },
             input: {
               anyOf: [
                 { type: 'string', minLength: 1 },
-                { type: 'array', items: { type: 'string' }, minItems: 1 },
+                { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_EMBEDDING_INPUTS },
               ],
             },
             model: { type: 'string' },
@@ -339,7 +415,9 @@ export async function registerEmbeddingsRoutes(
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        paidEmbeddings.preHandler,
       ],
+      onResponse: paidEmbeddings.onResponse,
     },
     embeddingsHandler
   );
@@ -359,10 +437,16 @@ export async function registerEmbeddingsRoutes(
           type: 'object',
           required: ['input'],
           properties: {
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+            },
             input: {
               anyOf: [
                 { type: 'string', minLength: 1 },
-                { type: 'array', items: { type: 'string' }, minItems: 1 },
+                { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_EMBEDDING_INPUTS },
               ],
             },
             model: { type: 'string' },
@@ -389,7 +473,9 @@ export async function registerEmbeddingsRoutes(
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        paidEmbeddingsCreate.preHandler,
       ],
+      onResponse: paidEmbeddingsCreate.onResponse,
     },
     embeddingsHandler
   );

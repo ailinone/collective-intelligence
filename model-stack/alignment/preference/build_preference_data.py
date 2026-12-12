@@ -50,9 +50,12 @@ from transformers import (
     GenerationConfig,
 )
 
+from alignment.chat_format import render_with_tokenizer
+
 # 2026-10-18 datasets ships no py.typed and the repo's datasets/ data directory
 # shadows the installed package for mypy, so the imports below resolve to Any.
 from datasets import load_dataset, load_from_disk  # type: ignore[attr-defined]
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -135,12 +138,12 @@ class RewardModelScorer:
     def __init__(self, model_path: str, device: str = "cuda"):
         self.device = device
         logger.info("Loading reward model from %s", model_path)
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, **hub_load_kwargs(model_path))
         self.model = (
             AutoModelForSequenceClassification.from_pretrained(
                 model_path,
                 torch_dtype=torch.bfloat16,
-                trust_remote_code=True,
+                **hub_load_kwargs(model_path),
             )
             .to(device)
             .eval()
@@ -151,7 +154,11 @@ class RewardModelScorer:
 
     @torch.no_grad()
     def score(self, prompt: str, completion: str) -> dict[str, float]:
-        text = f"<|user|>\n{prompt}\n<|assistant|>\n{completion}"
+        text = render_with_tokenizer(
+            self.tokenizer,
+            [{"role": "user", "content": prompt}, {"role": "assistant", "content": completion}],
+            prompt=False,
+        )
         inputs = self.tokenizer(
             text,
             return_tensors="pt",
@@ -178,12 +185,12 @@ class CompletionGenerator:
         self.max_new_tokens = max_new_tokens
 
         logger.info("Loading generation model from %s", model_path)
-        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, **hub_load_kwargs(model_path))
         self.model = (
             AutoModelForCausalLM.from_pretrained(
                 model_path,
                 torch_dtype=torch.bfloat16,
-                trust_remote_code=True,
+                **hub_load_kwargs(model_path),
             )
             .to(device)
             .eval()
@@ -206,7 +213,9 @@ class CompletionGenerator:
     @torch.no_grad()
     def generate(self, prompt: str, num_completions: int = 4) -> list[str]:
         """Generate multiple completions for a single prompt."""
-        formatted = f"<|user|>\n{prompt}\n<|assistant|>\n"
+        formatted = render_with_tokenizer(
+            self.tokenizer, [{"role": "user", "content": prompt}], prompt=True
+        )
         inputs = self.tokenizer(formatted, return_tensors="pt").to(self.device)
 
         completions = []

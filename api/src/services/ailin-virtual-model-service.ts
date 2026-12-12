@@ -41,12 +41,10 @@ export interface AilinVirtualModelProfile {
    * When set, the profile RESOLVES with the tier billing carrier
    * (tier + tierRate from the rate card): the request carries a SERVER-SET
    * ailin_tier/ailin_tier_rate and therefore IS billed/gated by the prepaid
-   * wallet (prepaid-wallet-gate.ts keys on exactly that carrier). Absent =
-   * the historical behaviour: presets are free-form orchestration targets,
-   * never wallet-billed. This is the "pricing control" for heavy presets:
-   * the two heaviest fan-out mechanisms (ailin-consensus, ailin-best) ran
-   * unbilled while their byte-identical composite cells charged — see the
-   * OPEN PRODUCT DECISION in prepaid-wallet-gate.ts's header.
+   * wallet (prepaid-wallet-gate.ts keys on exactly that carrier), at the same
+   * rate as the byte-identical composite cell. Absent = the profile is an
+   * automatic decision: billed at the real cost of what executes
+   * (chat-billing-cell.ts `bindAutoDecisionBilling`).
    */
   tier?: TierId;
   endpoints: string[];
@@ -73,10 +71,16 @@ export interface ResolvedAilinVirtualModel {
 const DEFAULT_PROFILES: AilinVirtualModelProfile[] = [
   {
     id: 'ailin-auto',
-    displayName: 'Ailin¹ Auto',
+    displayName: 'Ailin¹',
     description: 'Automatic dynamic orchestration across discovered providers and models.',
     strategy: 'auto',
-    endpoints: ['chat_completions', 'responses'],
+    // `images` publishes the image_generation capability/modality on the
+    // alias surface: ailin-auto routes media intent end-to-end (triage plan
+    // image stage / MediaPlanner), and the ailin-chat composer gates its
+    // image button + generate_image tool on exactly this capability.
+    // 2026-10-21 incident: capability was absent, so the chat offered the
+    // model no image path at all ("não tenho tools de imagem").
+    endpoints: ['chat_completions', 'responses', 'images'],
   },
   {
     id: 'ailin-best',
@@ -85,9 +89,7 @@ const DEFAULT_PROFILES: AilinVirtualModelProfile[] = [
     strategy: 'quality-multipass',
     qualityTarget: 0.95,
     // Billed preset (fanoutFactor 6): same rate as the byte-identical
-    // best:medium composite cell -- closes the OPEN PRODUCT DECISION gap in
-    // prepaid-wallet-gate.ts's header (heavy presets ran free while their
-    // composite cells charged). Billing only takes effect when the wallet
+    // best:medium composite cell. Billing only takes effect when the wallet
     // gate is enabled; with the gate off this changes nothing.
     tier: 'medium',
     endpoints: ['chat_completions', 'responses'],
@@ -390,8 +392,9 @@ function strategyTierToExecution(strategy: string): ExecutionStrategyName {
  * normalizeChatRequest does on the chat path for every request, and what the
  * non-chat execution routes (/v1/responses, /extended-thinking, /ultra-thinking)
  * need to attach at their gate/tracker call sites now that the prepaid wallet
- * bills anything carrying it. Empty object when the model is a plain profile
- * (ailin-auto), 'auto', or a raw provider id: those are never wallet-billed.
+ * bills anything carrying it. Empty object when the model is a tier-less
+ * profile (ailin-auto), 'auto', or a raw provider id: those carry no tier (the
+ * automatic decisions are billed at real cost through `ailin_auto_billing`).
  */
 export function resolveTierCarrier(
   modelInput?: string,

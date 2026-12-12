@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   },
   getFileContent: vi.fn(),
   ingestFile: vi.fn(),
+  ingestChunks: vi.fn(),
   search: vi.fn(),
 }));
 
@@ -72,6 +73,7 @@ vi.mock('@/services/files-service', () => ({
 vi.mock('@/services/vector-store-ingest-service', () => ({
   VectorStoreIngestService: class {
     ingestFile = mocks.ingestFile;
+    ingestChunks = mocks.ingestChunks;
     search = mocks.search;
   },
 }));
@@ -166,6 +168,99 @@ describe('VectorStoresService.createVectorStoreFile — real ingest', () => {
   });
 });
 
+describe('VectorStoresService — PDF ingestion with layout (R3-19)', () => {
+  const parse = vi.fn();
+  const pdfService = () => new VectorStoresService({ pdfParser: { parse } });
+
+  beforeEach(() => {
+    mocks.prisma.vectorStore.findFirst.mockResolvedValue({ id: 'vs_1', organizationId: 'org-1' });
+    mocks.prisma.file.findFirst.mockResolvedValue({ id: 'file_1', organizationId: 'org-1' });
+    mocks.prisma.vectorStoreFile.findUnique.mockResolvedValue(null);
+    mocks.prisma.vectorStoreFile.create.mockResolvedValue({
+      id: 'vsf_1',
+      vectorStoreId: 'vs_1',
+      fileId: 'file_1',
+      status: 'in_progress',
+      createdAt: new Date('2026-11-28T00:00:00Z'),
+    });
+    mocks.prisma.vectorStore.update.mockResolvedValue({});
+    mocks.prisma.vectorStoreFile.update.mockResolvedValue({});
+    mocks.getFileContent.mockResolvedValue({
+      content: Buffer.from('%PDF-1.7 ...'),
+      filename: 'report.pdf',
+      contentType: 'application/pdf',
+    });
+    parse.mockReset().mockResolvedValue({
+      parser: 'pdf-layout@1',
+      totalPages: 2,
+      pagesParsed: 2,
+      verifiedPages: [],
+      chunks: [
+        {
+          text: 'Intro',
+          page: 1,
+          bbox: [0.1, 0.1, 0.9, 0.2],
+          headings: ['Intro'],
+          kinds: ['heading'],
+          source: 'parser',
+          verification: 'unverified',
+        },
+        {
+          text: 'Body',
+          page: 2,
+          bbox: [0.1, 0.3, 0.9, 0.6],
+          headings: ['Intro'],
+          kinds: ['paragraph'],
+          source: 'parser',
+          verification: 'unverified',
+        },
+      ],
+    });
+    mocks.ingestChunks.mockResolvedValue({ chunksCreated: 2, embeddingModel: 'm@384' });
+  });
+
+  it('parses a PDF for layout and stores page, box and headings on every chunk', async () => {
+    await pdfService().createVectorStoreFile({
+      vectorStoreId: 'vs_1',
+      fileId: 'file_1',
+      userContext,
+      requestId: 'r',
+    });
+    await vi.waitFor(() => expect(mocks.ingestChunks).toHaveBeenCalledTimes(1));
+    const arg = mocks.ingestChunks.mock.calls[0][0];
+    expect(arg.organizationId).toBe('org-1');
+    expect(arg.metadata).toEqual({
+      filename: 'report.pdf',
+      parser: 'pdf-layout@1',
+      total_pages: 2,
+    });
+    expect(arg.chunks.map((c: { metadata: { page: number } }) => c.metadata.page)).toEqual([1, 2]);
+    expect(arg.chunks[1].metadata).toMatchObject({
+      bbox: [0.1, 0.3, 0.9, 0.6],
+      headings: ['Intro'],
+    });
+    expect(mocks.ingestFile).not.toHaveBeenCalled();
+  });
+
+  it('VECTOR_STORE_PDF_LAYOUT=off restores the previous path (a PDF yields no text)', async () => {
+    vi.stubEnv('VECTOR_STORE_PDF_LAYOUT', 'off');
+    try {
+      mocks.ingestFile.mockResolvedValue({ chunksCreated: 0, embeddingModel: 'm@384' });
+      await pdfService().createVectorStoreFile({
+        vectorStoreId: 'vs_1',
+        fileId: 'file_1',
+        userContext,
+        requestId: 'r',
+      });
+      await vi.waitFor(() => expect(mocks.ingestFile).toHaveBeenCalledTimes(1));
+      expect(mocks.ingestFile.mock.calls[0][0].content).toBe('');
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 // ── Search ────────────────────────────────────────────────────────────────────
 
 describe('VectorStoresService.searchVectorStore', () => {
@@ -215,6 +310,39 @@ describe('VectorStoresService.searchVectorStore', () => {
     expect(searchArg.organizationId).toBe('org-1');
     expect(searchArg.topK).toBe(5);
     expect(searchArg.vectorStoreId).toBe('vs_1');
+    expect(searchArg.mode).toBe('hybrid');
+    expect(res.search_mode).toBe('hybrid');
+  });
+
+  it('threads the search mode and ef_search, and reports how each hit was ranked', async () => {
+    mocks.prisma.vectorStore.findFirst.mockResolvedValue({ id: 'vs_1', organizationId: 'org-1' });
+    mocks.search.mockResolvedValue([
+      {
+        id: 'c1',
+        fileId: 'f1',
+        vectorStoreFileId: 'vsf1',
+        chunkIndex: 0,
+        content: 'hit',
+        score: 0.4,
+        metadata: { page: 3, bbox: [0, 0, 1, 1] },
+        fusedScore: 0.03,
+        vectorRank: null,
+        lexicalRank: 1,
+      },
+    ]);
+    const res = await makeService().searchVectorStore({
+      vectorStoreId: 'vs_1',
+      query: 'q',
+      search_mode: 'lexical',
+      ef_search: 250,
+      userContext,
+      requestId: 'req-1',
+    });
+    expect(mocks.search.mock.calls[0][0]).toMatchObject({ mode: 'lexical', efSearch: 250 });
+    expect(res.data[0]).toMatchObject({
+      metadata: { page: 3, bbox: [0, 0, 1, 1] },
+      ranking: { fused_score: 0.03, vector_rank: null, lexical_rank: 1 },
+    });
   });
 
   it('enforces tenant isolation: a store owned by another org is not found', async () => {

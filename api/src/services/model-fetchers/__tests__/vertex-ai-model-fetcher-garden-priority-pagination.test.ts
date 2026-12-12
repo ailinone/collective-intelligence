@@ -136,11 +136,15 @@ describe('VertexAIModelFetcher — projectId (Model Garden) takes priority over 
   it('falls back to apiKey/Google AI Studio when gcloud auth fails (missing roles/aiplatform.user)', async () => {
     mockGcloud({ stderr: 'ERROR: (gcloud.auth) You do not have permission', exitCode: 1 });
 
-    mocks.fetch.mockImplementation(async (url: string) => {
-      expect(url).toContain('generativelanguage.googleapis.com');
-      expect(url).toContain('key=ai-studio-key');
-      return jsonResponse(200, { models: [{ name: 'models/gemini-2.5-flash' }] });
-    });
+    mocks.fetch.mockImplementation(
+      async (url: string, init?: { headers?: Record<string, string> }) => {
+        expect(url).toContain('generativelanguage.googleapis.com');
+        // The key travels in the x-goog-api-key header, never in the URL (R1-36).
+        expect(url).not.toContain('key=');
+        expect(init?.headers?.['x-goog-api-key']).toBe('ai-studio-key');
+        return jsonResponse(200, { models: [{ name: 'models/gemini-2.5-flash' }] });
+      }
+    );
 
     const fetcher = new VertexAIModelFetcher({ apiKey: 'ai-studio-key', projectId: 'my-project' });
     const models = await fetcher.getModels();

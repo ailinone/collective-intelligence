@@ -279,6 +279,24 @@ export async function listBillingPlans(): Promise<BillingPlan[]> {
   }));
 }
 
+/** The catalog plan a price belongs to, without its prices. Null when absent. */
+export async function getBillingPlan(
+  planId: string
+): Promise<Pick<BillingPlan, 'id' | 'organizationId' | 'name' | 'tier' | 'status'> | null> {
+  const plan = await prisma.billingPlan.findUnique({
+    where: { id: planId },
+    select: { id: true, organizationId: true, name: true, tier: true, status: true },
+  });
+  if (!plan) return null;
+  return {
+    id: plan.id,
+    organizationId: plan.organizationId ?? undefined,
+    name: plan.name,
+    tier: plan.tier ?? undefined,
+    status: plan.status as BillingPlan['status'],
+  };
+}
+
 export async function getBillingPrice(priceId: string): Promise<BillingPrice | null> {
   const price = await prisma.billingPrice.findUnique({
     where: { id: priceId },

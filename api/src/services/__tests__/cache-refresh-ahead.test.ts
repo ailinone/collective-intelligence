@@ -8,8 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Capacity-scaling plan (docs/CAPACITY-SCALING-PLAN-10K-USERS.md, Track 1
- * §2.3): the per-process keep-warm timer used to call
+ * The per-process keep-warm timer used to call
  * refreshCatalogCacheAhead() directly — a real full-catalog Postgres query
  * (all non-disabled models — 111k+ rows and growing, no static cap) —
  * unconditionally in EVERY `ci_api` replica and `ci_worker`, undeduplicated.
@@ -54,7 +53,7 @@ function makeEngine() {
   return { initializeTriageAsync: vi.fn().mockResolvedValue(undefined) };
 }
 
-describe('cache-refresh-ahead per-process timer (Track 1 §2.3 fix)', () => {
+describe('cache-refresh-ahead per-process timer (fleet-wide dedup fix)', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.useFakeTimers();

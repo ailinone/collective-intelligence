@@ -13,10 +13,53 @@
 ## Import via Grafana UI (Alerting > Alert rules > Import)
 ## or provision via grafana.ini provisioning/alerting.
 ##
-## Required contact points:
-##   - ci-ops: Slack/PagerDuty channel for on-call
+## Contact points and the notification policy are provisioned from this same file
+## (`contactPoints:` and `policies:` below; it is the file the deploy already delivers to
+## the host): severity="critical" goes to ci-ops-critical, everything else to
+## ci-ops-warning. Recipients come from the ALERT_EMAIL_CRITICAL_TO / ALERT_EMAIL_WARNING_TO
+## variables of the grafana service (Grafana expands $VAR / ${VAR} in provisioning files);
+## mail leaves through GF_SMTP_*, with the password from the ci_alerts_smtp_password secret.
 ##
 apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: ci-ops-critical
+    receivers:
+      - uid: ci-ops-critical-email
+        type: email
+        settings:
+          addresses: "${ALERT_EMAIL_CRITICAL_TO}"
+          singleEmail: true
+        disableResolveMessage: false
+  - orgId: 1
+    name: ci-ops-warning
+    receivers:
+      - uid: ci-ops-warning-email
+        type: email
+        settings:
+          addresses: "${ALERT_EMAIL_WARNING_TO}"
+          singleEmail: true
+        disableResolveMessage: false
+
+policies:
+  - orgId: 1
+    receiver: ci-ops-warning
+    group_by: ["grafana_folder", "alertname"]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 12h
+    routes:
+      - receiver: ci-ops-critical
+        object_matchers:
+          - ["severity", "=", "critical"]
+        group_wait: 10s
+        group_interval: 2m
+        repeat_interval: 1h
+      - receiver: ci-ops-warning
+        object_matchers:
+          - ["severity", "=", "warning"]
+        repeat_interval: 4h
 
 groups:
   - orgId: 1
@@ -294,6 +337,400 @@ groups:
             The model may be experiencing degraded performance or a provider
             issue. The model performance tracker will automatically reduce
             its selection priority.
+        labels:
+          severity: warning
+          team: ci-ops
+
+  ##
+  ## Media cost visibility. Generated media (image, video, audio, music) is
+  ## neither priced nor charged yet, so both rules below describe a KNOWN GAP
+  ## and are expected to fire until per-unit prices (`media_unit_price`) and
+  ## media billing exist. They are informational: they make the gap measurable,
+  ## they do not page anyone.
+  ##
+  - orgId: 1
+    name: ci-media-cost-visibility
+    folder: Collective Intelligence
+    interval: 5m
+    rules:
+      ##
+      ## INFO: most media calls in the last hour completed with no cost
+      ##
+      ## The volume guard (>= 5 calls in the window) keeps a single stray call
+      ## from reading as a 100% ratio.
+      - uid: ci-alert-media-calls-missing-cost
+        title: "Media calls completing without a cost"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                (
+                  sum(increase(ci_modality_calls_total{cost_source="missing", modality=~"image|video|audio_tts|audio_stt|music"}[1h]))
+                  /
+                  sum(increase(ci_modality_calls_total{modality=~"image|video|audio_tts|audio_stt|music"}[1h]))
+                )
+                and
+                (
+                  sum(increase(ci_modality_calls_total{modality=~"image|video|audio_tts|audio_stt|music"}[1h])) >= 5
+                )
+              intervalMs: 60000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.5] }
+        noDataState: OK
+        execErrState: OK
+        for: 1h
+        annotations:
+          summary: >-
+            More than half of the media calls in the last hour completed with
+            cost_source="missing".
+          description: >-
+            Known gap: image, video, audio and music responses carry no cost
+            and no token usage, and there is no per-unit price table
+            (`media_unit_price`) yet, so their cost cannot be computed. This
+            rule is expected to fire until per-unit pricing and media billing
+            exist. Break the volume down with
+            sum by (modality, provider, cost_source) (increase(ci_modality_calls_total[1d]))
+            and size the requested units with ci_modality_units_total.
+        labels:
+          severity: info
+          team: ci-ops
+
+      ##
+      ## INFO: media was generated on a chat path that charges zero
+      ##
+      - uid: ci-alert-media-completed-without-charge
+        title: "Media completed without a charge"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                sum(increase(ci_media_unbilled_total[1h]))
+              intervalMs: 60000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: OK
+        for: 1h
+        annotations:
+          summary: >-
+            {{ $value | printf "%.0f" }} media generation(s) in the last hour
+            completed on a chat path that charges zero.
+          description: >-
+            Known gap: the chat media stage and the early video path fix the
+            charged value at zero, so customers receive generated media for
+            free. This rule is expected to fire until per-unit pricing
+            (`media_unit_price`) and media billing exist. Split it by
+            path and modality with
+            sum by (path, modality) (increase(ci_media_unbilled_total[1d])).
+        labels:
+          severity: info
+          team: ci-ops
+
+  ##
+  ## Media amplification guard health. `ci_media_amplification_guard_total`
+  ## is one counter shared by three modules (media-guard-core.ts for the
+  ## race/best-of-N controls, media-rest-guard.ts for n_cap/submit_retry,
+  ## generate-media-tool-caps.ts for the generate_media_* controls), each
+  ## registering it lazily via `register.getSingleMetric()` so whichever
+  ## module runs first creates it. These two rules are about the guard's own
+  ## decision-making (is it erroring, is shadow mode seeing real traffic it
+  ## would contain), not about spend that is actually being capped: a guard
+  ## correctly containing traffic (outcome="capped") is working as intended
+  ## and does not need an alert.
+  ##
+  - orgId: 1
+    name: ci-media-amplification-guard
+    folder: Collective Intelligence
+    interval: 5m
+    rules:
+      ##
+      ## INFO: a guard is failing to reach a decision, not failing to contain
+      ##
+      ## `for: 30m` requires six consecutive 5m evaluations with a positive
+      ## error rate before alerting. `rate(...[1h])` already keeps a single
+      ## error event's contribution above zero for close to the full hour it
+      ## stays inside the window, so the `for` here is not what filters a
+      ## lone event; it filters noise in the alert pipeline itself (a missed
+      ## scrape, or a transient failure the first time
+      ## `register.getSingleMetric()` races the lazy counter creation across
+      ## the three modules), while staying well under the 1h window so a
+      ## guard that is genuinely stuck erroring is still caught inside the
+      ## same hour it starts.
+      - uid: ci-alert-media-guard-error
+        title: "Media amplification guard failing to decide"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                sum by (control) (rate(ci_media_amplification_guard_total{outcome="error"}[1h])) > 0
+              intervalMs: 60000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: OK
+        for: 30m
+        annotations:
+          summary: >-
+            The {{ $labels.control }} media amplification guard is returning
+            outcome="error" instead of a decision
+            (rate: {{ $value | printf "%.4f" }}/s over the last hour).
+          description: >-
+            The guard itself could not evaluate would_cap/capped/within for
+            this control, so the request ran unmodified either way (shadow
+            and off already do nothing; enforce falls back to unmodified on
+            error). This is a guard-health signal, not evidence of
+            uncontained spend. Check service logs for the control named in
+            the label around this window, and break the volume down with
+            sum by (control) (increase(ci_media_amplification_guard_total{outcome="error"}[1d])).
+        labels:
+          severity: info
+          team: ci-ops
+
+      ##
+      ## INFO: a shadow guard is seeing real traffic it would have capped
+      ##
+      - uid: ci-alert-media-guard-would-cap-volume
+        title: "Media amplification guard would have capped real traffic"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                sum by (control) (increase(ci_media_amplification_guard_total{outcome="would_cap"}[1d])) > 0
+              intervalMs: 60000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: OK
+        for: 1h
+        annotations:
+          summary: >-
+            The {{ $labels.control }} guard would have capped
+            {{ $value | printf "%.0f" }} request(s) in the last day while
+            running in shadow (or off).
+          description: >-
+            Informational: this control is only observing today, not
+            containing anything. Real traffic is hitting the would-cap
+            condition, which is the evidence needed to decide whether to
+            flip its MEDIA_*_GUARD_MODE flag to enforce. Break it down with
+            sum by (control) (increase(ci_media_amplification_guard_total{outcome="would_cap"}[1d]))
+            before deciding, and check the control's current mode: a control
+            already in enforce would show outcome="capped" instead.
+        labels:
+          severity: info
+          team: ci-ops
+
+  ##
+  ## Streaming strategy degraded responses (OBS01). outcome='degraded' means
+  ## every fallback failed and the user got a [DEGRADED] placeholder inside an
+  ## HTTP 200 — a real outage invisible to status-code monitoring. Any
+  ## sustained non-zero rate is actionable.
+  ##
+  - orgId: 1
+    name: ci-streaming-degraded
+    folder: Collective Intelligence
+    interval: 1m
+    rules:
+      - uid: ci-alert-streaming-degraded
+        title: "Streaming responses are degraded (user-visible)"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                sum(rate(ci_streaming_strategy_recovery_total{outcome="degraded"}[5m]))
+              intervalMs: 60000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: OK
+        for: 5m
+        annotations:
+          summary: >-
+            Streaming responses are being delivered as [DEGRADED] placeholders
+            ({{ $value | printf "%.2f" }}/s over 5 min).
+          description: >-
+            Every fallback provider failed for at least one streaming strategy
+            and the engine returned a degraded placeholder inside an HTTP 200.
+            These are real user-visible outages that standard 5xx monitoring
+            cannot detect. Check ci_streaming_strategy_recovery_total by
+            strategy label to identify which strategies are failing.
+        labels:
+          severity: critical
+          team: ci-ops
+
+  ##
+  ## Identity leak detections (OBS14). ci_identity_leak_guard_total in any
+  ## mode means provider identity information was found in the response. In
+  ## enforce mode it was scrubbed; in shadow mode it was delivered unchanged.
+  ## Any occurrence warrants investigation.
+  ##
+  - orgId: 1
+    name: ci-identity-leak-detection
+    folder: Collective Intelligence
+    interval: 5m
+    rules:
+      - uid: ci-alert-identity-leak
+        title: "Provider identity leak detected in responses"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 3600, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                sum(increase(ci_identity_leak_guard_total[1h]))
+              intervalMs: 60000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        noDataState: OK
+        execErrState: OK
+        for: 0s
+        annotations:
+          summary: >-
+            {{ $value | printf "%.0f" }} provider identity leak(s) detected
+            in the last hour.
+          description: >-
+            The identity leak guard found provider or model self-identification
+            in assistant output. In enforce mode the content was scrubbed; in
+            shadow mode it was delivered unchanged. Break down by tier and path
+            with sum by (tier, path) (increase(ci_identity_leak_guard_total[1h]))
+            to find which providers and response positions are leaking.
+        labels:
+          severity: warning
+          team: ci-ops
+
+  ##
+  ## Degraded synthesis rate (OBS02). Own group so its rule UID is unique and
+  ## it evaluates independently of the identity-leak group.
+  ##
+  - orgId: 1
+    name: ci-degraded-synthesis
+    folder: Collective Intelligence
+    interval: 1m
+    rules:
+      - uid: ci-alert-degraded-synthesis
+        title: "High degraded synthesis rate"
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: "${DS_PROMETHEUS}"
+            model:
+              expr: >-
+                sum(rate(ci_orchestration_degraded_synthesis_total[5m]))
+                / clamp_min(sum(rate(ci_strategy_execution_total[5m])), 0.001)
+              instant: false
+              range: true
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator: { type: gt, params: [0.01] }
+        noDataState: OK
+        execErrState: OK
+        for: 10m
+        annotations:
+          summary: >-
+            {{ $value | printf "%.1f" }}% of responses are degraded synthesis
+            (all providers failed, placeholder returned).
+          description: >-
+            More than 1% of strategy executions resulted in degraded synthesis
+            over 10 minutes. All providers failed for these requests and a
+            placeholder was returned to the user.
         labels:
           severity: warning
           team: ci-ops

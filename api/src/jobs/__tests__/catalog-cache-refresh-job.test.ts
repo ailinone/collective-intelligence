@@ -8,8 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Capacity-scaling plan (docs/CAPACITY-SCALING-PLAN-10K-USERS.md, Track 1
- * §2.3): the "catalog-cache-refresh" BullMQ repeatable job is the single
+ * The "catalog-cache-refresh" BullMQ repeatable job is the single
  * fleet-wide writer for the catalog hot-path cache, reusing the exact
  * REL-01 mechanism (BullMQ upsertJobScheduler + Redis-locked single
  * execution) already established for every other scheduled job in this

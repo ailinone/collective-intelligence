@@ -9,6 +9,7 @@
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
 import { resolvePreferredExecutor, withPreferredFirst } from './preferred-model-helper';
+import { requestPoolCacheFingerprint } from '../request-pool-cache-key';
 import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import { distributedCircuitBreakerManager } from '@/core/resilience/distributed-circuit-breaker';
 import { getProviderOperabilityHub } from '@/core/provider-operability-hub';
@@ -24,6 +25,70 @@ import type {
   ModelRole,
   ArtifactRef,
 } from '@/types';
+
+/**
+ * Internal per-rung attempt shape returned by `tryModel`. Mirrors the
+ * underlying funnel `ModelExecution` (executed via boundModelExecution →
+ * executeModel*), plus bookkeeping the cascade needs (`model`, timings,
+ * `qualityScore`). `pricingUncertain` is carried from the funnel execution so
+ * the remap into `modelsUsed` (see `cascadeAttemptToModelExecution`) does not
+ * drop the estimated-cost marker (CFM_EFFECTIVE_COST, Task 4).
+ */
+export interface CascadeAttempt {
+  model: Model;
+  modelId: string;
+  modelName: string;
+  response: ChatResponse;
+  startTime: number;
+  endTime: number;
+  duration: number;
+  cost: number;
+  durationMs: number;
+  success: boolean;
+  qualityScore?: number;
+  usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+  error?: string;
+  /** Tool-call artifacts surfaced by this rung's execution, mirrored
+   *  from the underlying `ModelExecution.artifacts` so they survive
+   *  into `allExecutions` and reach `mergeArtifacts()`. */
+  artifacts?: ArtifactRef[];
+  /** Estimated-cost marker inherited from the underlying funnel execution
+   *  when the rung's model was unknown-provenance. */
+  pricingUncertain?: true;
+}
+
+/**
+ * Remap one cascade attempt into the `ModelExecution` persisted in
+ * `modelsUsed`. Carries `pricingUncertain` from the attempt (which got it
+ * from the funnel execution) — without this, every cost-cascade outcome
+ * would persist unflagged even when it recorded estimated cost
+ * (CFM_EFFECTIVE_COST, Task 4).
+ */
+export function cascadeAttemptToModelExecution(
+  exec: CascadeAttempt,
+  role: ModelRole,
+  request: ChatRequest
+): ModelExecution {
+  const execution: ModelExecution = {
+    modelId: exec.model.id,
+    modelName: exec.model.name,
+    role,
+    request,
+    response: exec.response,
+    cost: exec.cost,
+    durationMs: exec.durationMs,
+    success: exec.success,
+    artifacts: exec.artifacts,
+    // Estimated-cost marker (CFM_EFFECTIVE_COST, Task 4): the rung executed
+    // through the funnel, which stamps unknown-provenance models; carry the
+    // stamp into the persisted shape.
+    ...(exec.pricingUncertain ? { pricingUncertain: exec.pricingUncertain } : {}),
+  };
+  if (exec.error) {
+    execution.error = exec.error;
+  }
+  return execution;
+}
 
 /**
  * Cost-Optimized Cascade Strategy
@@ -141,17 +206,26 @@ export class CostCascadeStrategy extends BaseStrategy {
     // (context-size bucket — the context-window filter — and the pinned
     // model). Cache hits return a shallow copy; 0 disables.
     const ladderTtlMs = Number(process.env.CASCADE_LADDER_CACHE_TTL_MS ?? 3000);
-    const ladderKey = `${Math.ceil((context.contextSize ?? 0) / 1024)}|${context.preferredModelIds?.[0] ?? ''}`;
+    // S0-09: keyed on the tenant, every request constraint and the exact
+    // candidate set (see request-pool-cache-key.ts), not only the context
+    // bucket and pin — the ladder is derived from the per-request pool.
+    const ladderKey =
+      ladderTtlMs > 0
+        ? requestPoolCacheFingerprint(context, {
+            contextBucket: Math.ceil((context.contextSize ?? 0) / 1024),
+            selfHosted: this.includeSelfHostedInPool(),
+          })
+        : null;
     const ladderNow = Date.now();
     if (
-      ladderTtlMs > 0 &&
+      ladderKey !== null &&
       cascadeLadderCache.key === ladderKey &&
       ladderNow < cascadeLadderCache.expiresAt
     ) {
       return [...cascadeLadderCache.models];
     }
     const built = this.buildCascadeCandidatesUncached(context);
-    if (ladderTtlMs > 0) {
+    if (ladderKey !== null) {
       cascadeLadderCache.key = ladderKey;
       cascadeLadderCache.models = built;
       cascadeLadderCache.expiresAt = ladderNow + ladderTtlMs;
@@ -645,24 +719,13 @@ export class CostCascadeStrategy extends BaseStrategy {
     );
     const savingsPercent = premiumCost > 0 ? ((premiumCost - totalCost) / premiumCost) * 100 : 0;
 
-    const allExecutions: ModelExecution[] = attempts.map((exec) => {
-      const role: ModelRole = exec === bestExecution ? 'primary' : 'secondary';
-      const execution: ModelExecution = {
-        modelId: exec.model.id,
-        modelName: exec.model.name,
-        role,
-        request,
-        response: exec.response,
-        cost: exec.cost,
-        durationMs: exec.durationMs,
-        success: exec.success,
-        artifacts: exec.artifacts,
-      };
-      if (exec.error) {
-        execution.error = exec.error;
-      }
-      return execution;
-    });
+    const allExecutions: ModelExecution[] = attempts.map((exec) =>
+      cascadeAttemptToModelExecution(
+        exec,
+        exec === bestExecution ? 'primary' : 'secondary',
+        request
+      )
+    );
 
     return {
       strategyUsed: this.getMetadata().name,
@@ -778,7 +841,7 @@ export class CostCascadeStrategy extends BaseStrategy {
       models: sortedModels.slice(0, 3).map((m) => m.name || m.id),
       summary: `Cost cascade: trying cheapest first, escalating if needed.`,
     });
-    yield this.progressChunk('Cost cascade: trying cheapest first...', 0, 1);
+    yield this.progressChunk('Cost cascade: trying cheapest first...', 0, 1, { key: 'Cost cascade: trying cheapest first...' });
 
     const candidates: Array<{ adapter: ProviderAdapter; model: Model }> = [];
     const wfAdaptersT0 = Date.now();
@@ -1145,25 +1208,7 @@ export class CostCascadeStrategy extends BaseStrategy {
     model: Model,
     request: ChatRequest,
     context: OrchestrationContext
-  ): Promise<{
-    model: Model;
-    modelId: string;
-    modelName: string;
-    response: ChatResponse;
-    startTime: number;
-    endTime: number;
-    duration: number;
-    cost: number;
-    durationMs: number;
-    success: boolean;
-    qualityScore?: number;
-    usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
-    error?: string;
-    /** Tool-call artifacts surfaced by this rung's execution, mirrored
-     *  from the underlying `ModelExecution.artifacts` so they survive
-     *  into `allExecutions` and reach `mergeArtifacts()`. */
-    artifacts?: ArtifactRef[];
-  }> {
+  ): Promise<CascadeAttempt> {
     const execStart = Date.now();
 
     try {
@@ -1222,6 +1267,10 @@ export class CostCascadeStrategy extends BaseStrategy {
         usage,
         cost,
         durationMs: execEnd - execStart,
+        // Estimated-cost marker (CFM_EFFECTIVE_COST, Task 4): the funnel
+        // execution below stamped unknown-provenance models — carry it so the
+        // remap into modelsUsed (cascadeAttemptToModelExecution) keeps it.
+        ...(exec.pricingUncertain ? { pricingUncertain: exec.pricingUncertain } : {}),
         success: hasUsableResponse,
         error: executionError,
         qualityScore: 0, // Will be set later

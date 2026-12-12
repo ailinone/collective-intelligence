@@ -24,11 +24,32 @@ import { logger } from '@/utils/logger';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
-import { CodeExecutionService } from '@/services/code-execution-service';
+import { CodeExecutionService, type CodeExecutionResult } from '@/services/code-execution-service';
+import { EXECUTABLE_LANGUAGES, type SupportedLanguage } from '@/runtime/code-sandbox';
 import { createOrchestrationContext } from '@/utils/orchestration-context';
 import { executeRouteWithRetry } from '@/utils/route-retry';
 
 const log = logger.child({ module: 'code-execution-routes' });
+
+/**
+ * HTTP status for a run that did not execute. `refused` is the client's request,
+ * `unavailable` and `error` are the platform's: none of them is a verdict on the
+ * code, so none is answered as a 200 `success: false`.
+ * `CODE_EXECUTE_ERROR_STATUS_ENABLED=false` restores the previous 200 for them.
+ */
+function failureStatus(result: CodeExecutionResult): number {
+  if ((process.env.CODE_EXECUTE_ERROR_STATUS_ENABLED ?? '').trim().toLowerCase() === 'false') return 200;
+  switch (result.status) {
+    case 'refused':
+      return 400;
+    case 'unavailable':
+      return 503;
+    case 'error':
+      return 502;
+    default:
+      return 200;
+  }
+}
 
 export async function registerCodeExecutionRoutes(server: FastifyInstance): Promise<void> {
   const codeExecService = new CodeExecutionService();
@@ -39,7 +60,10 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
       tags: ['Code Execution'],
       summary: 'Execute code in sandbox',
       description:
-        'Executes code using dynamic capability routing with multi-backend sandbox policy (E2B primary, Daytona fallback, Local dev/emergency fallback). Automatically selects the best execution path based on runtime availability and policy.',
+        'Executes Python or JavaScript in an isolated sandbox with no network (E2B primary, Daytona fallback, each needing its API key and vendor SDK; OpenSandbox when enabled and network is allowed; a local process backend exists for development only and is never used in production). ' +
+        'Send `code` alone to run it as a program (stdout, stderr and the exit code come back), or `code`, `functionName` and `tests` to call that function against the cases. ' +
+        '`status` says how the run ended: `passed`, `failed`, `completed`, `timeout`, `error`, `unavailable` or `refused`; `success` is true only for `passed` and `completed`. ' +
+        'A run the sandbox could not take is a 503 (`unavailable`), an unusable request a 400 (`refused`), a sandbox fault a 502 (`error`); none is reported as failed code.',
       security: [{ bearerAuth: [] }, { apiKeyAuth: [] }],
       body: {
         type: 'object',
@@ -51,12 +75,12 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
           },
           language: {
             type: 'string',
-            enum: ['javascript', 'typescript', 'python', 'java', 'csharp', 'go'],
-            description: 'Programming language',
+            enum: [...EXECUTABLE_LANGUAGES],
+            description: 'Programming language the sandbox can run',
           },
           functionName: {
             type: 'string',
-            description: 'Optional function name to execute',
+            description: 'Name of the function to call; required with `tests`, ignored without them',
           },
           tests: {
             type: 'array',
@@ -67,7 +91,7 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
                 expected: {},
               },
             },
-            description: 'Optional test cases to validate execution',
+            description: 'Test cases; each is called as functionName(...args) and compared with `expected`',
           },
           timeoutMs: {
             type: 'integer',
@@ -84,11 +108,32 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
           type: 'object',
           properties: {
             success: { type: 'boolean' },
+            status: {
+              type: 'string',
+              enum: ['passed', 'failed', 'completed', 'timeout', 'error', 'unavailable', 'refused'],
+            },
+            reason: { type: 'string', nullable: true },
             output: { type: 'string' },
+            stdout: { type: 'string', nullable: true },
+            stderr: { type: 'string', nullable: true },
+            exitCode: { type: 'integer', nullable: true },
+            outputTruncated: { type: 'boolean' },
             error: { type: 'string', nullable: true },
             executionTime: { type: 'number' },
             testsPassed: { type: 'integer', nullable: true },
             testsTotal: { type: 'integer', nullable: true },
+            testResult: {
+              type: 'object',
+              nullable: true,
+              additionalProperties: true,
+              properties: {
+                passed: { type: 'boolean' },
+                passedCases: { type: 'integer' },
+                totalCases: { type: 'integer' },
+                failures: { type: 'array', items: { type: 'object', additionalProperties: true } },
+              },
+            },
+            executionReceipt: { type: 'object', nullable: true, additionalProperties: true },
             sandboxBackend: { type: 'string', nullable: true },
             sandboxFallbackChain: {
               type: 'array',
@@ -221,7 +266,7 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
           });
         }
 
-        const validLanguages = ['javascript', 'typescript', 'python', 'java', 'csharp', 'go'];
+        const validLanguages: readonly string[] = EXECUTABLE_LANGUAGES;
         if (!validLanguages.includes(languageValue)) {
           return reply.code(400).send({
             error: {
@@ -250,8 +295,7 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
           () =>
             codeExecService.executeCode({
               code: codeValue,
-              language: languageValue as
-                'javascript' | 'typescript' | 'python' | 'java' | 'csharp' | 'go',
+              language: languageValue as SupportedLanguage,
               functionName: functionNameValue,
               tests: testsValue,
               timeoutMs: timeoutMsValue,
@@ -262,14 +306,36 @@ export async function registerCodeExecutionRoutes(server: FastifyInstance): Prom
             operationName: 'POST /v1/code/execute',
             requestId: request.id,
             log,
-            isIdempotent: true,
-            maxAttempts: 3,
+            // Running code is not retried: the service reports every outcome
+            // (including an unavailable sandbox) as a status instead of throwing.
+            isIdempotent: false,
+            maxAttempts: 1,
             baseDelayMs: 200,
             maxDelayMs: 1200,
           }
         );
 
-        return reply.send(result);
+        const httpStatus = failureStatus(result);
+        if (httpStatus !== 200) {
+          if (httpStatus === 503) reply.header('Retry-After', '30');
+          return reply.code(httpStatus).send({
+            error: {
+              message: result.error ?? 'Code execution did not run.',
+              type: httpStatus === 400 ? 'invalid_request_error' : 'service_unavailable',
+              code: result.reason ?? 'execution_not_run',
+            },
+            status: result.status,
+            success: false,
+          });
+        }
+
+        return reply.send({
+          ...result,
+          output: result.stdout ?? '',
+          executionTime: result.durationMs ?? 0,
+          testsPassed: result.testResult?.passedCases ?? null,
+          testsTotal: result.testResult?.totalCases ?? null,
+        });
       } catch (error: unknown) {
         const { getErrorMessage, extractStatusCode, extractErrorType, extractErrorCodeFromObject } =
           await import('@/utils/type-guards');

@@ -13,19 +13,19 @@ Source: https://github.com/ailinone/collective-intelligence
 
 **Status**: Accepted (supersedes the 2026-09-05 "do not implement" decision below)
 **Date**: 2026-09-06 (reconciliation); original decision 2026-09-05
-**Context**: LOTE AP — capability-execution truthfulness audit following the LOTE AO ontology unification (14 → 72 canonical ids); reconciled in LOTE AV against an independently-built sandbox implementation
+**Context**: pass AP — capability-execution truthfulness audit following the pass AO ontology unification (14 → 72 canonical ids); reconciled in pass AV against an independently-built sandbox implementation
 **Related**: ADR-022 (Capability Ontology / HCRA), `docs/audit/04-security-assessment.md` **[SEC-04]**, `docs/audit/12-findings-register.md` **SEC-05** + lines 854, 1027, `reports/provider-integration-gap-register.json` (GAP-AP-6, GAP-AP-14, GAP-AP-14c)
-**Supersedes**: the "do not implement" decision this same document made on 2026-09-05 (PR #439 / branch `feat/capability-expansion-audio-video-realtime-lote-ap`), which is superseded in turn by the container-sandbox design from PR #436 / branch `feat/agentic-computer-use-mcp-sandbox-lote-aq`, reconciled here on branch `feat/agentic-sandbox-route-wiring-lote-av`.
+**Supersedes**: the "do not implement" decision this same document made on 2026-09-05 (PR #439 / branch `feat/capability-expansion-audio-video-realtime-pass-ap`), which is superseded in turn by the container-sandbox design from PR #436 / branch `feat/agentic-computer-use-mcp-sandbox`, reconciled here on branch `feat/agentic-sandbox-route-wiring`.
 
 ---
 
-## Final decision (2026-09-06, LOTE AV)
+## Final decision (2026-09-06, pass AV)
 
 **Implement `computer_use`, `agents` and `mcp`, sandboxed, behind a default-off flag per capability.** This reverses the "do not implement" decision recorded below and adopts the design from PR #436's own ADR-024 draft (`ADR-024-agentic-capabilities-sandbox.md`, now folded into this document rather than kept as a second, same-numbered file).
 
 The reversal is not a re-litigation of the original finding — the finding was correct — it is that a real fix for the finding now exists. The 2026-09-05 decision declined to implement these capabilities because the only available execution substrate, `LocalProcessSandbox` (via `CodeExecutionService` / `MultiBackendSandbox`), fails open to a plain host `child_process.spawn` inheriting the full `process.env` (every provider key, `JWT_SECRET`, `DATABASE_URL`) whenever no isolated backend (E2B/Daytona) is configured — which is the default. Wiring an agentic loop through that substrate would have converted a known internal weakness into an advertised capability. PR #436 built a **different, purpose-built substrate** — an ephemeral Docker container with `--network none`, `--read-only`, `--cap-drop ALL`, a non-root user, resource limits, and explicitly **no fallback to a host process** (`SandboxUnavailableError` instead) — that answers this exact objection rather than routing around it. Implementing on top of that substrate, not on top of `LocalProcessSandbox`, is what makes the reversal sound.
 
-Concretely, as of this reconciliation (branch `feat/agentic-sandbox-route-wiring-lote-av`):
+Concretely, as of this reconciliation (branch `feat/agentic-sandbox-route-wiring`):
 
 - `computer_use` / `agents` / `mcp` declare `supportsExecute: true` in `capability-registry.ts`, with `executionPath: ['agentic_sandbox']` — a mode **distinct from** `sandbox_workflow` (which stays reserved for `CODE_CAPABILITIES` / `CodeExecutionService` and is untouched by this change; `code_interpreter`/`code_generation`/`debugging`/etc. keep working exactly as before).
 - `capabilities-routes.ts` dispatches `agentic_sandbox` to `executeAgenticSandboxMode`, which runs `computer_use` and `mcp` through the tool registry (`toolRegistry.executeForStrategy`, which for these tools means the real container sandbox — `acquireSession` + `execInSandbox`) and `agents` through the real bounded loop (`runBoundedAgent`).
@@ -38,9 +38,9 @@ The remainder of this document is kept in two parts: the **original context and 
 
 ## Original context (2026-09-05, superseded above)
 
-The LOTE AO unification made `computer_use`, `agents` and `mcp` first-class ids in `capabilityOntology`. LOTE AP then asked what the runtime actually *does* when a caller invokes each of them through `POST /v1/capabilities/:capability/execute`. The answer is the reason this ADR originally existed.
+The pass AO unification made `computer_use`, `agents` and `mcp` first-class ids in `capabilityOntology`. pass AP then asked what the runtime actually *does* when a caller invokes each of them through `POST /v1/capabilities/:capability/execute`. The answer is the reason this ADR originally existed.
 
-### What the dispatcher did before LOTE AP
+### What the dispatcher did before pass AP
 
 `api/src/core/capabilities/capability-registry.ts`:
 
@@ -74,6 +74,8 @@ The gap was therefore **not** "we have no agentic runtime". It was: *the runtime
 
 The backend of that local path historically lacked adequate isolation guarantees (tracked internally); this document does not change that pre-existing surface.
 
+> **Update 2026-11-13.** A process running with `NODE_ENV=production` no longer admits the local backend at all. With `NODE_ENV=production` (case and surrounding whitespace ignored), `resolveSandboxBackends` never puts `local` in the chain and `ALLOW_LOCAL_SANDBOX_FALLBACK=true` is ignored (one warning per process, no break-glass); an empty chain fails with a typed `SandboxBackendUnavailableError` whose message is generic (the operator guidance goes to the server log), and `LocalProcessSandbox` itself refuses to run in production. Development behavior is unchanged. The guard is still keyed on `NODE_ENV`: the SEC-04 weakness described above remains for any process where `NODE_ENV` is unset, empty or misspelled (for example `prod`), which still admits `local`. Both production services (`api`, `worker`) set `NODE_ENV: production`; inverting the default (admit `local` only for `development` and `test`, or require an explicit development opt-in) is a recorded follow-up. This paragraph describes the state at the time of the ADR.
+
 This is already on the record as **[SEC-04]** in `docs/audit/04-security-assessment.md`. It is restated here because it was the load-bearing reason for the original decision: **advertising `computer_use` / `agents` / `mcp` as executable capabilities on top of an isolation layer that fails open would convert a known internal weakness into an advertised product surface.** This reconciliation resolves that by never routing these three through `LocalProcessSandbox` / `CodeExecutionService` at all — see "Final decision" above and the architecture below.
 
 ### Documentation that contradicted the code (corrected as part of the original ADR's acceptance)
@@ -88,9 +90,9 @@ This is already on the record as **[SEC-04]** in `docs/audit/04-security-assessm
 
 > This section is preserved verbatim in substance as the historical record GAP-AP-14c points at. It is **no longer the operative decision** — see "Final decision" above.
 
-**Do not implement `computer_use`, `agents` or `mcp` as executable capabilities in LOTE AP.** Specifically:
+**Do not implement `computer_use`, `agents` or `mcp` as executable capabilities in pass AP.** Specifically:
 
-1. **No code is added for these three ids in LOTE AP.** The deliverable for them is this document.
+1. **No code is added for these three ids in pass AP.** The deliverable for them is this document.
 2. **Do not "fix" them by wiring the existing machinery through the capability dispatcher.** Routing `agents` into `executeModelWithTools`, or `mcp` into `mcpClientService`, is a ~30-line change and is exactly the wrong move: it would expose a loop that can auto-execute host-filesystem writes (`write_file`, `search_replace`, `heal_file`, `rename_symbol`, …) and `code_execute` through a public capability id, with no per-action authorisation, no irreversibility classification, and no audit record of what the model chose to do. The findings register already names this: *"Excessive-agency risk for the agentic/MCP features; no evidenced control limiting irreversible tool actions"* (line 1027) and *"Prompt-injection / tool-abuse guardrail for agentic + MCP features is a stub"* (SEC-05).
 3. **`computer_use` must stop silently executing code.** Its `sandbox_workflow` route made a capability that means "control a GUI" run whatever `code` the caller sends. The interim fix landed: removed from `CODE_CAPABILITIES`, so it fails with a truthful `capability_not_implemented`.
 4. **The three documentation claims above are corrected as part of this ADR's acceptance.**
@@ -157,7 +159,7 @@ Residual risks accepted, explicitly: container escape via kernel 0-day; a malici
 └────────────┬─────────────────────────────────────────────────────────┘
              │ every tool call (agents), or directly (computer_use/mcp)
 ┌────────────▼─────────────────────────────────────────────────────────┐
-│ tool-registry (LOTE AO, dynamic)                                     │
+│ tool-registry (pass AO, dynamic)                                     │
 │   computer_shell / computer_read_file / computer_write_file /        │
 │   computer_list_files      ← registered ONLY when the flag is on     │
 │   mcp_<server>_<tool>      ← registered ONLY when the flag is on     │

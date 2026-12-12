@@ -28,6 +28,7 @@
 
 import { BaseStrategy, type StrategyMetadata } from '../base-strategy';
 import { resolvePreferredExecutor, assembleExecutors } from './preferred-model-helper';
+import { executeWithDeadline } from './deadline-signal';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import type {
   ChatRequest,
@@ -38,6 +39,7 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import { collectiveTaskText } from '../task-context';
 
 const log = logger.child({ component: 'double-diamond-strategy' });
 const TIMEOUT_MS = Number(process.env.DOUBLE_DIAMOND_TIMEOUT_MS ?? 180000);
@@ -61,15 +63,9 @@ export class DoubleDiamondStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const startTime = Date.now();
-    return Promise.race([
-      this.executeCore(request, context, startTime),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Double Diamond timeout after ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
-      ),
-    ]);
+    return executeWithDeadline('Double Diamond', TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext, startTime)
+    );
   }
 
   private async executeCore(
@@ -101,10 +97,7 @@ export class DoubleDiamondStrategy extends BaseStrategy {
       (a, b) => (b.performance?.quality ?? 0.5) - (a.performance?.quality ?? 0.5)
     );
     const executions: ModelExecution[] = [];
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
     const reasoningEnabled = this.isReasoningEnabled(request);
 
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
@@ -363,10 +356,7 @@ export class DoubleDiamondStrategy extends BaseStrategy {
       models.length,
       (a, b) => (b.performance?.quality ?? 0.5) - (a.performance?.quality ?? 0.5)
     );
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
     const reasoningEnabled = this.isReasoningEnabled(request);
     const executions: ModelExecution[] = [];
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
@@ -398,7 +388,7 @@ export class DoubleDiamondStrategy extends BaseStrategy {
       type: 'phase_start',
       summary: 'Diamond 1 — Discover: exploring problem space.',
     });
-    yield this.progressChunk('Diamond 1: Discovering problem space...', 0, 4);
+    yield this.progressChunk('Diamond 1: Discovering problem space...', 0, 4, { key: 'Diamond 1: Discovering problem space...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const discoverers = sorted.slice(1, Math.min(4, sorted.length));
@@ -436,7 +426,7 @@ export class DoubleDiamondStrategy extends BaseStrategy {
       totalRounds: 4,
       summary: `${discoveries.length} discoveries. Defining problem.`,
     });
-    yield this.progressChunk('Diamond 1: Defining core problem...', 1, 4);
+    yield this.progressChunk('Diamond 1: Defining core problem...', 1, 4, { key: 'Diamond 1: Defining core problem...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // definer/definerAdapter resolved up front (shared with Deliver).
@@ -468,7 +458,7 @@ export class DoubleDiamondStrategy extends BaseStrategy {
       totalRounds: 4,
       summary: 'Problem defined. Generating solutions.',
     });
-    yield this.progressChunk('Diamond 2: Generating solutions...', 2, 4);
+    yield this.progressChunk('Diamond 2: Generating solutions...', 2, 4, { key: 'Diamond 2: Generating solutions...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const solutions: string[] = [];
@@ -510,7 +500,7 @@ export class DoubleDiamondStrategy extends BaseStrategy {
       type: 'synthesis_start',
       summary: 'Diamond 2 — Delivering final synthesis.',
     });
-    yield this.progressChunk('Diamond 2: Synthesizing final answer...', 3, 4);
+    yield this.progressChunk('Diamond 2: Synthesizing final answer...', 3, 4, { key: 'Diamond 2: Synthesizing final answer...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const solText = solutions.map((s, i) => `### ${i + 1}:\n${s}`).join('\n\n---\n\n');

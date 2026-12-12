@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Regression tests for LOTE AW — Part 2a (streaming tool-call foundation).
+ * Regression tests for the streaming tool-call foundation (Part 2a).
  *
  * `convertStreamChunk` had the same bug as the OpenAI-native adapter: real
  * OpenAI-compatible streaming sends `id` + `function.name` on the FIRST

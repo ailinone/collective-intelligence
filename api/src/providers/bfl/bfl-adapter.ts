@@ -77,6 +77,8 @@ import type {
 } from '@/types/model-client';
 import { narrowAs } from '@/utils/type-guards';
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 export interface BflAdapterConfig extends BaseProviderConfig {
   baseUrl?: string;
@@ -355,6 +357,7 @@ export class BflAdapter extends ProviderAdapter {
     if (!id || !pollUrl) {
       throw new Error('bfl: submit response missing id or polling_url');
     }
+    markPaidSubmitAccepted();
 
     const terminal = await this.pollResult(pollUrl, id);
     const status = (terminal.status || '').toLowerCase();
@@ -369,16 +372,9 @@ export class BflAdapter extends ProviderAdapter {
       throw new Error(`bfl: job ${id} ready but result.sample missing`);
     }
 
-    const binRes = await fetch(sample, {
-      method: 'GET',
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!binRes.ok) {
-      throw new Error(`bfl: download HTTP ${binRes.status} for ${id}`);
-    }
-    const arrayBuf = await binRes.arrayBuffer();
+    const { body: downloaded } = await downloadProviderAsset(sample, 'image');
     return narrowAs<ImageGenResponse>({
-      image: Buffer.from(arrayBuf),
+      image: downloaded,
       format: inferFormatFromUrl(sample),
       raw: { id, status: terminal.status, sample },
     });

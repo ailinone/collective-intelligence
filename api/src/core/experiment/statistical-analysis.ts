@@ -267,6 +267,115 @@ export function computeWinRate(
   };
 }
 
+// ─── Confidence-Ordering Metrics (laya transfer) ──────────────────────────
+
+/** One sample's judge/model confidence and whether its answer was correct. */
+export interface ConfidenceOutcomePair {
+  readonly confidence: number;
+  readonly correct: boolean;
+}
+
+/**
+ * Area Under the Rejection Curve — mean selective error rate over all
+ * coverage prefixes k = 1..n (top-k by confidence). Measures how well
+ * confidence ORDERS correctness, separate from raw accuracy.
+ *
+ * Tie-safe (laya evals.py transfer): samples with EQUAL confidence are
+ * grouped, and the selective accuracy within a tie block is the average
+ * over all internal orderings (expected correct at position j inside the
+ * block = prefix-correct + j × block-correct-fraction). A naive sort that
+ * breaks ties by input order produces order-dependent AURC; this does not.
+ */
+export function aurcTieSafe(pairs: ReadonlyArray<ConfidenceOutcomePair>): number {
+  const n = pairs.length;
+  if (n === 0) return 0;
+
+  const sorted = [...pairs].sort((a, b) => b.confidence - a.confidence);
+  const outcomes = sorted.map((p) => (p.correct ? 1 : 0));
+
+  let riskSum = 0;
+  let idx = 0;
+  while (idx < n) {
+    let end = idx;
+    while (end < n && sorted[end].confidence === sorted[idx].confidence) end++;
+
+    let groupCorrect = 0;
+    for (let i = idx; i < end; i++) groupCorrect += outcomes[i];
+    const groupFrac = groupCorrect / (end - idx);
+
+    let prefixCorrect = 0;
+    for (let i = 0; i < idx; i++) prefixCorrect += outcomes[i];
+
+    for (let k = idx; k < end; k++) {
+      const expectedCorrect = prefixCorrect + (k - idx + 1) * groupFrac;
+      riskSum += 1 - expectedCorrect / (k + 1);
+    }
+    idx = end;
+  }
+  return riskSum / n;
+}
+
+/**
+ * Selective accuracy at a coverage level: accuracy restricted to the top
+ * `coverage` fraction of samples by confidence (k = max(1, ceil(coverage·n)).
+ * Coverage must be in (0, 1]; boundary ties are broken by input order — for a
+ * tie-robust aggregate use `aurcTieSafe` instead.
+ */
+export function selectiveAccuracyAtCoverage(
+  pairs: ReadonlyArray<ConfidenceOutcomePair>,
+  coverage: number
+): number {
+  const n = pairs.length;
+  if (n === 0) return 0;
+  if (!Number.isFinite(coverage) || coverage <= 0) return 0;
+  const k = Math.min(n, Math.max(1, Math.ceil(coverage * n)));
+  const sorted = [...pairs].sort((a, b) => b.confidence - a.confidence);
+  let correct = 0;
+  for (let i = 0; i < k; i++) if (sorted[i].correct) correct++;
+  return correct / k;
+}
+
+// ─── Naive vs Honest Success Rate (kimi transfer) ─────────────────────────
+
+export interface AttemptRecord {
+  readonly success: boolean;
+  /** Retry attempts consumed for this row (1 = first try). Undefined rows
+   * (legacy data, pre-attemptCount) count as 1 attempt — the honest metric
+   * degrades to the naive one rather than inventing attempts. */
+  readonly attemptCount?: number;
+}
+
+export interface HonestSuccessRate {
+  /** successes / persisted rows — the NAIVE rate (undercounts failures). */
+  readonly naive: number;
+  /** successes / total attempts — retries make this strictly lower when any
+   * row needed a retry. Only equal to naive when every row is attempt 1. */
+  readonly honest: number;
+  readonly totalAttempts: number;
+  readonly rows: number;
+  readonly successes: number;
+}
+
+/**
+ * The naive success rate (successes / persisted rows) hides retries: a row
+ * that succeeded on its 3rd attempt counts once, same as a first-try success.
+ * The honest rate divides by ATTEMPTS. Kimi transfer: print BOTH side by side
+ * so the naive number can never quietly masquerade as first-try reliability.
+ */
+export function computeHonestSuccessRate(rows: ReadonlyArray<AttemptRecord>): HonestSuccessRate {
+  const total = rows.length;
+  if (total === 0) return { naive: 0, honest: 0, totalAttempts: 0, rows: 0, successes: 0 };
+  const successes = rows.filter((r) => r.success).length;
+  const totalAttempts = rows.reduce((s, r) => s + Math.max(1, r.attemptCount ?? 1), 0);
+  return {
+    naive: successes / total,
+    honest: successes / totalAttempts,
+    totalAttempts,
+    rows: total,
+    successes,
+  };
+}
+
 // ─── Paired-by-task comparison (removes task-mix confounding) ────────────────
 
 /** A single (taskIndex → value) observation for paired comparison. */

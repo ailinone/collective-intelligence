@@ -8,8 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * derive-generation-prompt-fallback.test.ts — LOTE AS finding #2/#3
- * (2026-09-06)
+ * derive-generation-prompt-fallback.test.ts (2026-09-06)
  *
  * `deriveGenerationPromptFallback` fires when the triage LLM omits
  * `generationPrompt` for a media/file-generation stage. Before this fix it

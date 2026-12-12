@@ -470,3 +470,90 @@ describe('VideoUnderstandingService — readiness', () => {
     });
   });
 });
+
+describe('VideoUnderstandingService — native video input (R3-20)', () => {
+  const NATIVE = () => ({ native: ['google'], others: ['openai', 'anthropic'] });
+
+  function nativeService(execution: CapabilityExecutionService) {
+    return new VideoUnderstandingService(buildAudioService(), () => execution, NATIVE);
+  }
+
+  const request = (filename = 'clip.mp4', prompt?: string) => ({
+    videoBuffer: VIDEO_BYTES,
+    filename,
+    mode: 'understanding' as const,
+    prompt,
+    userContext: USER_CONTEXT,
+    requestId: 'req-1',
+  });
+
+  it('sends the whole clip as a video part, only to providers that read video, and skips frame sampling', async () => {
+    const execution = buildExecutionService({
+      executeWithCapabilities: vi.fn().mockResolvedValue({
+        success: true,
+        response: chatResponse('A person walks in, waves, then sits down.'),
+        modelUsed: 'gemini-x',
+        providerUsed: 'google',
+      }),
+    });
+    const result = await nativeService(execution).analyzeVideo(request('clip.webm', 'What happens?'));
+    expect(result.analysisPath).toBe('native_video');
+    expect(result.summary).toBe('A person walks in, waves, then sits down.');
+    expect(result.summaryProvider).toBe('google');
+    expect(extractFrames).not.toHaveBeenCalled();
+    const [messages, options] = vi.mocked(execution.executeWithCapabilities).mock.calls[0]!;
+    const parts = messages[0]!.content as Array<{ type: string; video_url?: { url: string } }>;
+    expect(parts.find((p) => p.type === 'video_url')?.video_url?.url).toBe(
+      `data:video/webm;base64,${VIDEO_BYTES.toString('base64')}`
+    );
+    expect(options).toMatchObject({
+      requiredCapabilities: ['video_understanding'],
+      preferredProviders: ['google'],
+      excludedProviders: ['openai', 'anthropic'],
+    });
+  });
+
+  it('discards an answer from a provider that does not read video and falls back to frames', async () => {
+    const execution = buildExecutionService();
+    vi.mocked(execution.executeWithCapabilities)
+      .mockResolvedValueOnce({
+        success: true,
+        response: chatResponse('I imagine a sunny beach.'),
+        modelUsed: 'text-only',
+        providerUsed: 'openai',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        response: chatResponse('Someone greets the viewer and says hello.'),
+        modelUsed: 'fusion-model-z',
+        providerUsed: 'fusion-provider-z',
+      });
+    const result = await nativeService(execution).analyzeVideo(request());
+    expect(result.analysisPath).toBe('frames_and_transcript');
+    expect(result.summary).not.toContain('beach');
+    expect(result.warnings.join(' ')).toMatch(/Native video input was not used/);
+    expect(extractFrames).toHaveBeenCalled();
+  });
+
+  it('VIDEO_UNDERSTANDING_NATIVE=off keeps the frame pipeline', async () => {
+    vi.stubEnv('VIDEO_UNDERSTANDING_NATIVE', 'off');
+    try {
+      const result = await nativeService(buildExecutionService()).analyzeVideo(request());
+      expect(result.analysisPath).toBe('frames_and_transcript');
+      expect(result.warnings.join(' ')).not.toMatch(/Native/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('a clip above the native limit uses the frame pipeline', async () => {
+    vi.stubEnv('VIDEO_UNDERSTANDING_NATIVE_MAX_BYTES', '4');
+    try {
+      const result = await nativeService(buildExecutionService()).analyzeVideo(request());
+      expect(result.analysisPath).toBe('frames_and_transcript');
+      expect(result.warnings.join(' ')).toMatch(/larger than the native input limit/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

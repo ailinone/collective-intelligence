@@ -36,6 +36,11 @@ import {
 import { ValidationError } from '@/utils/custom-errors';
 import { computeModalityCost } from '@/services/modality-cost';
 import type { CostRecord } from '@/services/cost-normalization-service';
+import type { ModalityLabel, ModalityUnitQuantity } from '@/observability/ci-metrics';
+import {
+  isMediaUsageExtractionEnabled,
+  recordMediaUsageFromRaw,
+} from '@/observability/media-usage-from-raw';
 
 export interface ModalityFallbackArgs<TRaw> {
   capability: ModelCapability | ModelCapability[];
@@ -71,6 +76,13 @@ export interface ModalityFallbackArgs<TRaw> {
    *  not retry slow inference. MUST throw (returns `never`); when provided, the
    *  driver does NOT also log/re-throw its default 503. */
   onFallbackExhausted?: (error: FallbackExhaustedError, durationMs: number) => never;
+  /** Label for `ci_modality_calls_total` / `ci_modality_units_total`. Omit and
+   *  the execution is counted as `unknown`. */
+  modality?: ModalityLabel;
+  /** Quantities REQUESTED from the provider for this execution (requested, not
+   *  necessarily billed), computed from the winning response and model. A throw
+   *  here is swallowed: observability must never fail the request. */
+  units?: (response: TRaw, model: Model) => ReadonlyArray<ModalityUnitQuantity>;
 }
 
 export interface ModalityFallbackResult<TRaw> {
@@ -104,13 +116,41 @@ export async function runModalityFallback<TRaw>(
     });
 
     const durationMs = Date.now() - args.startTime;
+    let units: ReadonlyArray<ModalityUnitQuantity> | undefined;
+    if (args.units) {
+      try {
+        units = args.units(result.response, result.selectedModel);
+      } catch (unitsError: unknown) {
+        args.log.warn(
+          { requestId: args.requestId, error: String(unitsError) },
+          `${args.capabilityLabel} units computation failed (non-fatal)`
+        );
+      }
+    }
     // COST #6: feed modality cost into the unified accounting (llmCostUSD).
     const cost = computeModalityCost({
       response: result.response,
       model: result.selectedModel,
       provider: result.selectedAdapter.getName().toLowerCase(),
+      modality: args.modality,
+      units,
     });
     const fallbackUsed = result.selectedModel.id !== firstCatalogId;
+
+    // Media billing audit follow-up, step 3 (2026-11-08): read the provider's
+    // OWN reported usage out of its raw response — distinct from `units`
+    // above, which is what the request asked for. Observability only, never
+    // fed into `cost`. Gated by MEDIA_USAGE_EXTRACTION_MODE (default off):
+    // with the flag off, recordMediaUsageFromRaw is not even called, so
+    // ci_media_usage_units_total is never touched and `raw` is not read here.
+    const mediaUsageFromRaw = isMediaUsageExtractionEnabled()
+      ? recordMediaUsageFromRaw({
+          provider: result.selectedAdapter.getName().toLowerCase(),
+          modality: args.modality,
+          raw: (result.response as unknown as { raw?: unknown } | undefined)?.raw,
+        })
+      : undefined;
+
     args.log.info(
       {
         requestId: args.requestId,
@@ -120,6 +160,8 @@ export async function runModalityFallback<TRaw>(
         attempts: result.attempts.length,
         costUsd: cost.normalizedCostUsd,
         costSource: cost.costSource,
+        units,
+        ...(mediaUsageFromRaw ? { mediaUsageFromRaw } : {}),
       },
       `${args.capabilityLabel} completed`
     );

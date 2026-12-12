@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * capability-ontology-coverage.test.ts — LOTE AO (2026-09-05)
+ * capability-ontology-coverage.test.ts (2026-09-05)
  *
  * The platform used to carry FOUR disagreeing capability vocabularies:
  *

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * `computer_use` registration gating (ADR-024, LOTE AQ, 2026-09-05).
+ * `computer_use` registration gating (ADR-024, 2026-09-05).
  *
  * The property under test is that a disabled capability is ABSENT, not merely
  * inert: with the flag off the tools must not exist in the registry at all, so

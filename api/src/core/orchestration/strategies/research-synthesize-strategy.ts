@@ -23,7 +23,14 @@
  */
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
+import { renderPeerOutputs } from '../peer-output-blocks';
 import { resolvePreferredExecutor, assembleExecutors } from './preferred-model-helper';
+import { executeWithDeadline } from './deadline-signal';
+import {
+  resolveDiversityAxisWeightsFromRequest,
+  selectDiverseExecutors,
+  type DiversityAxisWeights,
+} from '@/core/selection/diversity-scorer';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import type {
   ChatRequest,
@@ -34,6 +41,7 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import { buildFinalWriterMessages, collectiveTaskText, taskContextTrace } from '../task-context';
 
 const log = logger.child({ component: 'research-synthesize-strategy' });
 const TIMEOUT_MS = Number(process.env.RESEARCH_TIMEOUT_MS ?? 120000);
@@ -57,12 +65,9 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const startTime = Date.now();
-    return Promise.race([
-      this.executeCore(request, context, startTime),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`Research timeout after ${TIMEOUT_MS}ms`)), TIMEOUT_MS)
-      ),
-    ]);
+    return executeWithDeadline('Research', TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext, startTime)
+    );
   }
 
   private async executeCore(
@@ -97,14 +102,12 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
     const rankerSynthesizer = sorted[0];
     const researchers = this.selectDiverseResearchers(
       sorted.slice(1),
-      Math.min(5, sorted.length - 1)
+      Math.min(5, sorted.length - 1),
+      resolveDiversityAxisWeightsFromRequest(request)
     );
     const reasoningEnabled = this.isReasoningEnabled(request);
     const executions: ModelExecution[] = [];
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
 
     log.info(
       { ranker: rankerSynthesizer.id, researchers: researchers.map((r) => r.id) },
@@ -169,11 +172,19 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
     const rankerAdapter = await this.getAdapterForModel(rankerSynthesizer, context);
     if (!rankerAdapter) throw new Error(`No adapter for ranker`);
 
-    const researchText = researchResults
-      .map(
-        (r, i) => `### Researcher ${i + 1} (${r.model.displayName || r.model.id}):\n${r.content}`
-      )
-      .join('\n\n---\n\n');
+    const researchText = renderPeerOutputs(
+      researchResults.map((r) => ({
+        label: r.model.displayName || r.model.id,
+        content: r.content,
+      })),
+      () =>
+        researchResults
+          .map(
+            (r, i) =>
+              `### Researcher ${i + 1} (${r.model.displayName || r.model.id}):\n${r.content}`
+          )
+          .join('\n\n---\n\n')
+    );
 
     const rankerReq: ChatRequest = {
       ...request,
@@ -209,16 +220,30 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
     });
 
     const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
-    const synthReq: ChatRequest = {
-      ...request,
-      messages: [
+    // `rankedEvidence` stays plain: the stream path's degraded fallback returns
+    // it to the caller verbatim. Only the synthesizer prompt gets the framing.
+    const rankedEvidencePrompt =
+      typeof rankedEvidence === 'string' && rankedEvidence.trim().length > 0
+        ? renderPeerOutputs(
+            [{ label: 'evidence-ranker', content: rankedEvidence }],
+            () => rankedEvidence
+          )
+        : rankedEvidence;
+    const writer = buildFinalWriterMessages(
+      {
+        request,
+        roleSystemPrompt: PROMPTS.researchSynthesizer,
+        instruction: `RANKED EVIDENCE:\n${rankedEvidencePrompt}${reasoningTraces}\n\nProduce the definitive research summary.`,
+      },
+      () => [
         { role: 'system', content: PROMPTS.researchSynthesizer },
         {
           role: 'user',
-          content: `ORIGINAL QUESTION:\n${originalQ}\n\nRANKED EVIDENCE:\n${rankedEvidence}${reasoningTraces}\n\nProduce the definitive research summary.`,
+          content: `ORIGINAL QUESTION:\n${originalQ}\n\nRANKED EVIDENCE:\n${rankedEvidencePrompt}${reasoningTraces}\n\nProduce the definitive research summary.`,
         },
-      ],
-    };
+      ]
+    );
+    const synthReq: ChatRequest = { ...request, messages: writer.messages };
     const synthExec = await this.executeModel(
       rankerAdapter,
       rankerSynthesizer,
@@ -229,7 +254,7 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
 
     this.emitObserverEvent(context, {
       type: 'synthesis_complete',
-      summary: `Research complete. ${researchResults.length} sources, evidence ranked, synthesis produced.`,
+      summary: `Research complete. ${researchResults.length} research reports, evidence ranked, synthesis produced.`,
     });
 
     const reasoningTracesMeta = reasoningEnabled
@@ -252,6 +277,7 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
       totalDuration: Date.now() - startTime,
       toolArtifacts: mergeArtifacts(executions),
       metadata: {
+        task_context: taskContextTrace(writer.report),
         strategy: 'research-synthesize',
         researchers: researchResults.length,
         phases: ['research', 'evidence-ranking', 'synthesis'],
@@ -279,14 +305,12 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
     const rankerSynthesizer = sorted[0];
     const researchers = this.selectDiverseResearchers(
       sorted.slice(1),
-      Math.min(5, sorted.length - 1)
+      Math.min(5, sorted.length - 1),
+      resolveDiversityAxisWeightsFromRequest(request)
     );
     const reasoningEnabled = this.isReasoningEnabled(request);
     const executions: ModelExecution[] = [];
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
 
     // Phase 1: Research
     this.emitObserverEvent(context, {
@@ -294,7 +318,10 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
       models: researchers.map((m) => m.name || m.id),
       summary: `${researchers.length} researchers investigating.`,
     });
-    yield this.progressChunk(`${researchers.length} researchers investigating...`, 0, 3);
+    yield this.progressChunk(`${researchers.length} researchers investigating...`, 0, 3, {
+      key: '{{count}} researchers investigating...',
+      params: { count: researchers.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     // Note: researchPrompt is shared but executeModelWithReasoning handles per-model native thinking
@@ -334,16 +361,21 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
       totalRounds: 3,
       summary: `${researchResults.length} reports. Ranking evidence.`,
     });
-    yield this.progressChunk(`Ranking evidence from ${researchResults.length} sources...`, 1, 3);
+    yield this.progressChunk(`Ranking evidence from ${researchResults.length} research reports...`, 1, 3, {
+      key: 'Ranking evidence from {{count}} research reports...',
+      params: { count: researchResults.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
     const rankerAdapter = await this.getAdapterForModel(rankerSynthesizer, context);
     if (!rankerAdapter) throw new Error(`No adapter for ranker`);
 
-    const researchText = researchResults
-      .map((r, i) => `### Researcher ${i + 1}:\n${r.content}`)
-      .join('\n\n---\n\n');
+    const researchText = renderPeerOutputs(
+      researchResults.map((r) => ({ label: 'researcher', content: r.content })),
+      () =>
+        researchResults.map((r, i) => `### Researcher ${i + 1}:\n${r.content}`).join('\n\n---\n\n')
+    );
     const rankerReq: ChatRequest = {
       ...request,
       messages: [
@@ -372,19 +404,35 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
       type: 'synthesis_start',
       summary: 'Synthesizing definitive research report.',
     });
-    yield this.progressChunk('Synthesizing research report...', 2, 3);
+    yield this.progressChunk('Synthesizing research report...', 2, 3, { key: 'Synthesizing research report...' });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
+    // `rankedEvidence` stays plain: the stream path's degraded fallback returns
+    // it to the caller verbatim. Only the synthesizer prompt gets the framing.
+    const rankedEvidencePrompt =
+      typeof rankedEvidence === 'string' && rankedEvidence.trim().length > 0
+        ? renderPeerOutputs(
+            [{ label: 'evidence-ranker', content: rankedEvidence }],
+            () => rankedEvidence
+          )
+        : rankedEvidence;
     const synthReq: ChatRequest = {
       ...request,
-      messages: [
-        { role: 'system', content: PROMPTS.researchSynthesizer },
+      messages: buildFinalWriterMessages(
         {
-          role: 'user',
-          content: `QUESTION:\n${originalQ}\n\nRANKED EVIDENCE:\n${rankedEvidence}${reasoningTraces}\n\nProduce definitive summary.`,
+          request,
+          roleSystemPrompt: PROMPTS.researchSynthesizer,
+          instruction: `RANKED EVIDENCE:\n${rankedEvidencePrompt}${reasoningTraces}\n\nProduce definitive summary.`,
         },
-      ],
+        () => [
+          { role: 'system', content: PROMPTS.researchSynthesizer },
+          {
+            role: 'user',
+            content: `QUESTION:\n${originalQ}\n\nRANKED EVIDENCE:\n${rankedEvidencePrompt}${reasoningTraces}\n\nProduce definitive summary.`,
+          },
+        ]
+      ).messages,
     };
     // Resilient synthesis: degrade to the ranked evidence if the synthesizer's
     // provider fails, instead of killing the whole collective stream.
@@ -404,22 +452,17 @@ export class ResearchSynthesizeStrategy extends BaseStrategy {
     for (const c of await this.drainObserverChunks(context)) yield c;
   }
 
-  private selectDiverseResearchers(models: Model[], count: number): Model[] {
-    const byProvider = new Map<string, Model[]>();
-    for (const m of models) {
-      const p = m.provider || 'unknown';
-      if (!byProvider.has(p)) byProvider.set(p, []);
-      byProvider.get(p)!.push(m);
-    }
-    const queues = [...byProvider.values()];
-    const selected: Model[] = [];
-    let qi = 0;
-    while (selected.length < count && qi < count * queues.length) {
-      const queue = queues[qi % queues.length];
-      const idx = Math.floor(qi / queues.length);
-      if (idx < queue.length && !selected.includes(queue[idx])) selected.push(queue[idx]);
-      qi++;
-    }
-    return selected;
+  /**
+   * Shared multi-axis diversity selection (selection/diversity-scorer).
+   * Contract preserved: up to `count` researchers spread across providers;
+   * quality is now the deterministic intra-axis tiebreak (the previous copy
+   * had no sort at all — audit A08b 1.5).
+   */
+  private selectDiverseResearchers(
+    models: Model[],
+    count: number,
+    axes?: DiversityAxisWeights
+  ): Model[] {
+    return [...selectDiverseExecutors(models, { count, axes }).selected];
   }
 }

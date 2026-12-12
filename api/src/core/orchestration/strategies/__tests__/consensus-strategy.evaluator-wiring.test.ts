@@ -84,7 +84,7 @@ describe('Consensus — evaluator wiring via factory/config', () => {
     expect(a.validationStatus).not.toBe('fully_validated');
   });
 
-  it('STRATEGY_EVALUATOR_MODE=llm_judge with no client injected → unavailable at evaluate-time', async () => {
+  it('STRATEGY_EVALUATOR_MODE=llm_judge with no client injected → gate_unevaluated at evaluate-time', async () => {
     const models = threeHealthyModels();
     const strat = wireFromEnv({
       STRATEGY_EVALUATOR_MODE: 'llm_judge',
@@ -95,6 +95,8 @@ describe('Consensus — evaluator wiring via factory/config', () => {
     const r = await strat.execute(makeRequest(), makeContext(models));
     const a = r.metadata?.consensusArtifacts as ConsensusStrategyArtifacts;
     expect(a.scoringMode).toBe('llm_judge');
-    expect(a.validationStatus).toBe('unavailable');
+    // gate_unevaluated (04ea23d7 honesty semantics): judge configured but gated
+    // (no client) — never 'fully_validated', never silently 'unavailable'.
+    expect(a.validationStatus).toBe('gate_unevaluated');
   });
 });

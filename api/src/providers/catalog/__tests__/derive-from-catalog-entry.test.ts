@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * GAP-A10 (LOTE AM, 2026-09-05) — declarative-ish inheritance for
+ * GAP-A10 (2026-09-05) — declarative-ish inheritance for
  * plan/token-plan catalog rows via `deriveFromCatalogEntry()`.
  *
  * This is authoring-time-only sugar (a plain object spread run inside

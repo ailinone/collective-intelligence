@@ -34,20 +34,27 @@ import { nanoid } from 'nanoid';
 import type { EmbeddingRequest } from '@/types';
 import { isCacheEnabled } from '@/cache/cache-runtime-state';
 import { getErrorMessage } from '@/utils/type-guards';
-import { sanitizeForPromptContext } from '@/core/coordination/collective-prompt-safety';
+import { isValidMemoryUserId } from './memory-user-id';
+import {
+  MEMORY_ITEM_MAX_CHARS,
+  TRUSTED_MEMORY_PROVENANCE,
+  effectiveTtlDays,
+  prepareMemoryContent,
+  sanitizeMemoryItem,
+} from './memory-content-policy';
+import { recordMemoryPurged } from './memory-metrics';
 
 const log = logger.child({ component: 'semantic-memory-store' });
 
 /**
- * TM-07 (memory poisoning): memory content is model/user-derived free text that
- * is re-injected into future prompts (e.g. `enrichWithMemories` system context).
- * Sanitize at the write AND read points so poisoned rows — including legacy
- * rows written before this guard — can never carry structural prompt injection.
+ * TM-07 (memory poisoning): memory content is user-derived free text that is
+ * re-injected into future prompts as delimited data. Sanitize at the write AND
+ * read points so poisoned rows — including legacy rows written before this
+ * guard — can never carry structural prompt injection; secrets are redacted on
+ * write (memory-content-policy.ts).
  */
-const MEMORY_CONTENT_MAX_LENGTH = 2000;
-
 function sanitizeMemoryContent(content: unknown): string {
-  return sanitizeForPromptContext(content, MEMORY_CONTENT_MAX_LENGTH);
+  return sanitizeMemoryItem(content, MEMORY_ITEM_MAX_CHARS);
 }
 
 /**
@@ -161,7 +168,7 @@ const DEFAULT_OPTIONS: MemoryStoreOptions = {
   // because search is pgvector similarity-ordered, not a table scan. Override
   // via SEMANTIC_MEMORY_MAX_PER_ORG or the constructor option.
   maxMemoriesPerOrg: Number(process.env.SEMANTIC_MEMORY_MAX_PER_ORG) || 10_000_000,
-  defaultTTLDays: 90,
+  // TTL defaults to MEMORY_RETENTION_DAYS (memory-content-policy.ts).
   cacheEnabled: true,
 };
 
@@ -190,25 +197,28 @@ export class SemanticMemoryStore {
     importance?: number;
     ttlDays?: number;
   }): Promise<MemoryEntry> {
-    const {
-      organizationId,
-      userId,
-      type,
-      content,
-      metadata = {},
-      importance = 0.5,
-      ttlDays = this.options.defaultTTLDays,
-    } = params;
+    const { organizationId, userId, type, content, metadata = {}, importance = 0.5 } = params;
+
+    // Every memory belongs to one end user; a row without an owner could only
+    // ever be shared across the organization.
+    if (!isValidMemoryUserId(userId)) {
+      throw new Error('Memory requires an owning end user');
+    }
 
     const id = `mem_${nanoid(24)}`;
     const now = new Date();
-    const expiresAt = ttlDays ? new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000) : undefined;
+    // Never beyond the retention window (MEMORY_RETENTION_DAYS).
+    const ttlDays = effectiveTtlDays(params.ttlDays ?? this.options.defaultTTLDays);
+    const expiresAt = new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000);
 
     log.debug({ id, organizationId, type }, 'Storing new memory');
 
-    // TM-07: sanitize BEFORE embedding/persisting so poisoned content never
-    // reaches the DB (or a future prompt) intact.
-    const safeContent = sanitizeMemoryContent(content);
+    // TM-07: redact secrets and sanitize BEFORE embedding/persisting so
+    // poisoned or sensitive content never reaches the DB (or a prompt) intact.
+    const safeContent = prepareMemoryContent(content);
+    if (!safeContent) {
+      throw new Error('Memory content is empty after redaction');
+    }
 
     // Generate embedding for the content
     const embedding = await this.generateEmbedding(safeContent);
@@ -224,7 +234,7 @@ export class SemanticMemoryStore {
        VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6::vector, $7::jsonb, $8, $9, $10, $11, $12)`,
       id,
       organizationId,
-      userId || null,
+      userId,
       type,
       safeContent,
       `[${embedding.join(',')}]`,
@@ -232,14 +242,14 @@ export class SemanticMemoryStore {
       importance,
       0,
       now,
-      expiresAt || null,
+      expiresAt,
       now
     );
 
     const memory: MemoryEntry = {
       id,
       organizationId,
-      userId: userId || undefined,
+      userId,
       type,
       content: safeContent,
       embedding,
@@ -273,6 +283,13 @@ export class SemanticMemoryStore {
     minSimilarity?: number;
   }): Promise<MemorySearchResult[]> {
     const { organizationId, query, type, userId, limit = 10, minSimilarity = 0.7 } = params;
+
+    // S0-09: memories are owned by one user. Without a valid user id there is
+    // no partition to search, so return nothing rather than the whole org.
+    if (!isValidMemoryUserId(userId)) {
+      log.debug({ organizationId, type }, 'Memory search skipped: no valid user scope');
+      return [];
+    }
 
     log.debug({ organizationId, type, limit }, 'Searching memories');
 
@@ -359,6 +376,107 @@ export class SemanticMemoryStore {
     }
 
     return false;
+  }
+
+  /**
+   * One end user's memories, newest first (right of access). Never another
+   * user's rows; nothing without a valid owner.
+   */
+  async listForSubject(params: {
+    organizationId: string;
+    userId: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<MemoryEntry[]> {
+    const { organizationId, userId } = params;
+    if (!organizationId || !isValidMemoryUserId(userId)) return [];
+    const limit = Math.min(Math.max(params.limit ?? 50, 1), 200);
+    const offset = Math.max(params.offset ?? 0, 0);
+    const rows = await prisma.semanticMemory.findMany({
+      where: {
+        organizationId,
+        userId,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+      skip: offset,
+    });
+    return rows.map((row) => mapPrismaToMemoryEntry(row));
+  }
+
+  /** Delete one memory of one end user. False when it is not theirs or absent. */
+  async deleteForSubject(id: string, organizationId: string, userId: string): Promise<boolean> {
+    if (!organizationId || !isValidMemoryUserId(userId)) return false;
+    const result = await prisma.semanticMemory.deleteMany({
+      where: { id, organizationId, userId },
+    });
+    if (result.count > 0) {
+      await this.invalidateCache(id);
+      recordMemoryPurged('user_request', result.count);
+      return true;
+    }
+    return false;
+  }
+
+  /** Delete every memory of one end user (right of erasure). Returns the count. */
+  async deleteAllForSubject(organizationId: string, userId: string): Promise<number> {
+    if (!organizationId || !isValidMemoryUserId(userId)) return 0;
+    const ids = await prisma.semanticMemory.findMany({
+      where: { organizationId, userId },
+      select: { id: true },
+    });
+    if (ids.length === 0) return 0;
+    const result = await prisma.semanticMemory.deleteMany({
+      where: { organizationId, userId },
+    });
+    for (const { id } of ids) {
+      await this.invalidateCache(id);
+    }
+    recordMemoryPurged('user_request', result.count);
+    log.info({ organizationId, deleted: result.count }, 'End-user memories deleted');
+    return result.count;
+  }
+
+  /** Keep at most `maxEntries` rows for one end user, dropping the oldest. */
+  async enforceSubjectCap(organizationId: string, userId: string, maxEntries: number): Promise<number> {
+    if (!organizationId || !isValidMemoryUserId(userId) || maxEntries < 1) return 0;
+    const excess = await prisma.semanticMemory.findMany({
+      where: { organizationId, userId },
+      orderBy: { createdAt: 'desc' },
+      skip: maxEntries,
+      select: { id: true },
+    });
+    if (excess.length === 0) return 0;
+    const result = await prisma.semanticMemory.deleteMany({
+      where: { id: { in: excess.map((m) => m.id) }, organizationId, userId },
+    });
+    for (const { id } of excess) {
+      await this.invalidateCache(id);
+    }
+    recordMemoryPurged('over_cap', result.count);
+    return result.count;
+  }
+
+  /**
+   * Retention purge across all organizations: rows past their TTL, and any
+   * row older than the retention window whatever its TTL (legacy rows had
+   * none or a longer one).
+   */
+  async purgeExpired(retentionDays: number, now: Date = new Date()): Promise<{
+    expired: number;
+    retention: number;
+  }> {
+    const expired = await prisma.semanticMemory.deleteMany({
+      where: { expiresAt: { lt: now } },
+    });
+    const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000);
+    const retention = await prisma.semanticMemory.deleteMany({
+      where: { createdAt: { lt: cutoff } },
+    });
+    recordMemoryPurged('expired', expired.count);
+    recordMemoryPurged('retention', retention.count);
+    return { expired: expired.count, retention: retention.count };
   }
 
   /**
@@ -573,7 +691,7 @@ export class SemanticMemoryStore {
     organizationId: string,
     queryEmbedding: number[],
     type: MemoryType | undefined,
-    userId: string | undefined,
+    userId: string,
     limit: number,
     minSimilarity: number
   ): Promise<MemorySearchResult[]> {
@@ -581,20 +699,29 @@ export class SemanticMemoryStore {
     // Note: This requires pgvector extension to be installed
 
     try {
-      // Convert embedding to PostgreSQL vector format
-      // Note: embedding comes from generateEmbedding() which always returns number[],
-      // so this is safe from SQL injection. The join(',') creates a valid PostgreSQL array.
-      const embeddingStr = `[${queryEmbedding.join(',')}]`;
+      const embeddingStr = `[${queryEmbedding.map((n) => (Number.isFinite(n) ? n : 0)).join(',')}]`;
 
-      // Build query parameters array - using parameterized queries to prevent SQL injection
-      const params: unknown[] = [organizationId, minSimilarity];
+      // S0-09: strictly the requesting user's own rows; rows without an owner
+      // (user_id NULL) are no longer visible to the whole organization.
+      // Only rows from a trusted origin (the end user's own turns or the
+      // client memory API). Rows written by older code stored model answers
+      // and are never re-injected.
+      const params: unknown[] = [
+        organizationId,
+        minSimilarity,
+        embeddingStr,
+        userId,
+        [...TRUSTED_MEMORY_PROVENANCE],
+      ];
       const conditions: string[] = [
         'organization_id = $1',
         '(expires_at IS NULL OR expires_at > NOW())',
-        `1 - (embedding <=> '${embeddingStr}'::vector) >= $2`,
+        '1 - (embedding <=> $3::vector) >= $2',
+        'user_id = $4::uuid',
+        "metadata->>'provenance' = ANY($5::text[])",
       ];
 
-      let paramIndex = 3;
+      let paramIndex = 6;
 
       // Add type filter with parameterized query to prevent SQL injection
       if (type) {
@@ -603,17 +730,6 @@ export class SemanticMemoryStore {
         if (allowedTypes.includes(type)) {
           conditions.push(`type = $${paramIndex}`);
           params.push(type);
-          paramIndex++;
-        }
-      }
-
-      // Add user filter with parameterized query to prevent SQL injection
-      if (userId) {
-        // Validate userId is a valid UUID format to prevent injection
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        if (uuidRegex.test(userId)) {
-          conditions.push(`(user_id = $${paramIndex} OR user_id IS NULL)`);
-          params.push(userId);
           paramIndex++;
         }
       }
@@ -635,7 +751,7 @@ export class SemanticMemoryStore {
           last_accessed_at,
           created_at,
           expires_at,
-          1 - (embedding <=> '${embeddingStr}'::vector) as similarity
+          1 - (embedding <=> $3::vector) as similarity
         FROM semantic_memories
         WHERE ${conditions.join(' AND ')}
         ORDER BY similarity DESC

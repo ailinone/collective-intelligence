@@ -9,12 +9,12 @@
 
 /**
  * GoogleAdapter — native `thinkingConfig.thinkingBudget` forwarding
- * (LOTE AZ follow-up, Google adapter gap).
+ * (follow-up to the canonical reasoning resolver, Google adapter gap).
  *
- * Audited gap: the Google/Gemini adapter never sent `thinkingConfig` despite
+ * The gap: the Google/Gemini adapter never sent `thinkingConfig` despite
  * Gemini 2.5's real native support for it, so `reasoning_effort`/
  * `thinking_budget` were silently dropped for every Gemini call. This wires
- * `resolveReasoningEffort()` (the LOTE AZ canonical resolver) into both the
+ * `resolveReasoningEffort()` (the canonical resolver) into both the
  * non-streaming and streaming request builders, gated on the resolved
  * model actually being a `thinkingConfig`-capable Gemini 2.5 model, and
  * clamped to that model's real documented `thinkingBudget` range (Pro:
@@ -25,22 +25,18 @@ import { GoogleAdapter } from '@/providers/google/google-adapter';
 import type { ChatRequest } from '@/types';
 
 interface FakeGeminiResponse {
-  response: {
-    candidates: Array<{ content: { parts: Array<{ text?: string }> }; finishReason?: string }>;
-    usageMetadata?: {
-      promptTokenCount?: number;
-      candidatesTokenCount?: number;
-      totalTokenCount?: number;
-    };
+  candidates: Array<{ content: { parts: Array<{ text?: string }> }; finishReason?: string }>;
+  usageMetadata?: {
+    promptTokenCount?: number;
+    candidatesTokenCount?: number;
+    totalTokenCount?: number;
   };
 }
 
 function fakeResponse(text = 'ok'): FakeGeminiResponse {
   return {
-    response: {
-      candidates: [{ content: { parts: [{ text }] }, finishReason: 'STOP' }],
-      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
-    },
+    candidates: [{ content: { parts: [{ text }] }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
   };
 }
 
@@ -48,22 +44,23 @@ function fakeResponse(text = 'ok'): FakeGeminiResponse {
  *  request object passed to `generateContent` / `generateContentStream`. */
 function buildAdapter() {
   const adapter = new GoogleAdapter({ apiKey: 'AIzaTestKeyNotReal000000000000000' });
-  let capturedRequest: { generationConfig?: { thinkingConfig?: unknown } } | undefined;
+  let capturedRequest: { config?: { thinkingConfig?: unknown } } | undefined;
 
-  const fakeModel = {
-    generateContent: async (req: typeof capturedRequest) => {
-      capturedRequest = req;
-      return fakeResponse();
-    },
-    generateContentStream: async (req: typeof capturedRequest) => {
-      capturedRequest = req;
-      async function* empty() {
-        yield { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
-      }
-      return { stream: empty() };
+  const fakeClient = {
+    models: {
+      generateContent: async (req: typeof capturedRequest) => {
+        capturedRequest = req;
+        return fakeResponse();
+      },
+      generateContentStream: async (req: typeof capturedRequest) => {
+        capturedRequest = req;
+        async function* empty() {
+          yield { candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] };
+        }
+        return empty();
+      },
     },
   };
-  const fakeClient = { getGenerativeModel: () => fakeModel };
   (adapter as unknown as { client: unknown }).client = fakeClient;
   (adapter as unknown as { clientPool: unknown[] }).clientPool = [fakeClient];
   (adapter as unknown as { getRequestClient(): unknown }).getRequestClient = () => fakeClient;
@@ -92,7 +89,7 @@ describe('GoogleAdapter — thinkingConfig forwarding (non-streaming)', () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await adapter.chatCompletion(baseRequest({ model: 'gemini-2.5-pro', reasoning_effort: 'high' }));
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toEqual({
+    expect(getCapturedRequest()?.config?.thinkingConfig).toEqual({
       thinkingBudget: 16384,
       includeThoughts: false,
     });
@@ -104,7 +101,7 @@ describe('GoogleAdapter — thinkingConfig forwarding (non-streaming)', () => {
       baseRequest({ model: 'gemini-2.5-flash', thinking_budget: 2048 })
     );
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toEqual({
+    expect(getCapturedRequest()?.config?.thinkingConfig).toEqual({
       thinkingBudget: 2048,
       includeThoughts: false,
     });
@@ -116,7 +113,7 @@ describe('GoogleAdapter — thinkingConfig forwarding (non-streaming)', () => {
       baseRequest({ model: 'gemini-2.5-flash-lite', thinking_budget: 99999 })
     );
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toEqual({
+    expect(getCapturedRequest()?.config?.thinkingConfig).toEqual({
       thinkingBudget: 24576,
       includeThoughts: false,
     });
@@ -126,7 +123,7 @@ describe('GoogleAdapter — thinkingConfig forwarding (non-streaming)', () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await adapter.chatCompletion(baseRequest({ model: 'gemini-2.5-pro', thinking_budget: 1 }));
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toEqual({
+    expect(getCapturedRequest()?.config?.thinkingConfig).toEqual({
       thinkingBudget: 128,
       includeThoughts: false,
     });
@@ -138,14 +135,14 @@ describe('GoogleAdapter — thinkingConfig forwarding (non-streaming)', () => {
       baseRequest({ model: 'gemini-1.5-flash', reasoning_effort: 'high' })
     );
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toBeUndefined();
+    expect(getCapturedRequest()?.config?.thinkingConfig).toBeUndefined();
   });
 
   it('omits thinkingConfig when the request carries no reasoning signal at all', async () => {
     const { adapter, getCapturedRequest } = buildAdapter();
     await adapter.chatCompletion(baseRequest({ model: 'gemini-2.5-pro' }));
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toBeUndefined();
+    expect(getCapturedRequest()?.config?.thinkingConfig).toBeUndefined();
   });
 
   it('defaults enable_reasoning-only requests to the medium tier budget (4096)', async () => {
@@ -157,7 +154,7 @@ describe('GoogleAdapter — thinkingConfig forwarding (non-streaming)', () => {
       })
     );
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toEqual({
+    expect(getCapturedRequest()?.config?.thinkingConfig).toEqual({
       thinkingBudget: 4096,
       includeThoughts: false,
     });
@@ -174,7 +171,7 @@ describe('GoogleAdapter — thinkingConfig forwarding (streaming)', () => {
       // drain
     }
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toEqual({
+    expect(getCapturedRequest()?.config?.thinkingConfig).toEqual({
       thinkingBudget: 1024,
       includeThoughts: false,
     });
@@ -189,6 +186,6 @@ describe('GoogleAdapter — thinkingConfig forwarding (streaming)', () => {
       // drain
     }
 
-    expect(getCapturedRequest()?.generationConfig?.thinkingConfig).toBeUndefined();
+    expect(getCapturedRequest()?.config?.thinkingConfig).toBeUndefined();
   });
 });

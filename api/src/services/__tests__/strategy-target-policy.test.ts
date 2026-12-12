@@ -64,7 +64,10 @@ const legacyPreset = {
   model: 'auto',
 };
 
-function fresh(planId: string | null, source: 'subscription' | 'fallback_sandbox' = 'subscription') {
+function fresh(
+  planId: string | null,
+  source: 'subscription' | 'fallback_sandbox' = 'subscription'
+) {
   return resolveTenantEntitlements.mockResolvedValue({
     entitlements: planId === null ? null : { tenantId: ORG, planId, source, limits: {} },
     basis: 'fresh',
@@ -132,20 +135,23 @@ describe('§8 #1 — matrix deny returns the structured deny and precedes the wa
     expect(code).toContain('evaluateTargetPolicyGate');
     // Per-user billing (#720): the wallet hold runs against the END USER's
     // org when the billing path resolved one — the pin follows the call site.
-    expect(code).toContain(
-      'gateChatRequest(billingOrganizationId ?? organizationId, chatRequest)'
-    );
+    // Whitespace-tolerant: prettier may reflow the (long) argument list
+    // across lines, and the load-bearing property is the CALL SHAPE, not the
+    // wrapping (the CI-CHAT-0018 format rewrite tripped the literal pin).
+    const walletGateCall =
+      /await\s+gateChatRequest\(\s*billingOrganizationId \?\? organizationId,\s*chatRequest\s*\)/;
+    expect(walletGateCall.test(code)).toBe(true);
     // The policy call site must precede the wallet-gate call site...
     const policyAt = code.indexOf('evaluateTargetPolicyGate(organizationId, chatRequest)');
-    const walletAt = code.indexOf(
-      'await gateChatRequest(billingOrganizationId ?? organizationId, chatRequest)'
-    );
+    const walletAt = code.search(walletGateCall);
     expect(policyAt).toBeGreaterThan(-1);
     expect(walletAt).toBeGreaterThan(policyAt);
     // ...and the wallet gate must NOT be evaluated inside the quota/governance
     // Promise.all anymore (it moved out so the policy can run first).
+    // R2-13: the target-policy and collective-strategy reads joined this batch;
+    // the wallet gate still runs after it.
     const quotaAllStart = code.indexOf(
-      'const [quotaCheck, governanceDecision] = await Promise.all(['
+      'const [quotaCheck, governanceDecision, targetPolicy, strategyGate] = await Promise.all(['
     );
     expect(quotaAllStart).toBeGreaterThan(-1);
     const between = code.slice(quotaAllStart, policyAt);
@@ -294,10 +300,7 @@ describe('§8 #7 — enforce mode with missing billing credentials refuses to bo
   it.each([
     ['both missing', {}],
     ['only BILLING_SERVICE_URL set', { BILLING_SERVICE_URL: 'https://billing.internal' }],
-    [
-      'only BILLING_API_SECRET_KEY set',
-      { BILLING_API_SECRET_KEY: 'secret' },
-    ],
+    ['only BILLING_API_SECRET_KEY set', { BILLING_API_SECRET_KEY: 'secret' }],
   ])('%s → throws naming the missing variable(s)', (_label, env) => {
     expect(() =>
       assertTargetPolicyBootConfiguration({ TARGET_POLICY_MODE: 'enforce', ...env })
@@ -308,9 +311,7 @@ describe('§8 #7 — enforce mode with missing billing credentials refuses to bo
     expect(() =>
       assertTargetPolicyBootConfiguration({ TARGET_POLICY_MODE: 'shadow' })
     ).not.toThrow();
-    expect(() =>
-      assertTargetPolicyBootConfiguration({ TARGET_POLICY_MODE: 'off' })
-    ).not.toThrow();
+    expect(() => assertTargetPolicyBootConfiguration({ TARGET_POLICY_MODE: 'off' })).not.toThrow();
     // Mode absent → shadow default → boots.
     expect(() => assertTargetPolicyBootConfiguration({})).not.toThrow();
   });
@@ -465,12 +466,18 @@ describe('OPS-001a — Prometheus decision counters (utils/metrics)', () => {
   async function snapshot(counterName: 'decisions' | 'shadow'): Promise<Map<string, number>> {
     const metrics = await import('@/utils/metrics');
     const counter =
-      counterName === 'decisions' ? metrics.targetPolicyDecisions : metrics.targetPolicyShadowWouldDeny;
+      counterName === 'decisions'
+        ? metrics.targetPolicyDecisions
+        : metrics.targetPolicyShadowWouldDeny;
     const { values } = await counter.get();
     return new Map(values.map((v) => [JSON.stringify(v.labels), v.value]));
   }
 
-  function deltaOf(before: Map<string, number>, after: Map<string, number>, labels: unknown): number {
+  function deltaOf(
+    before: Map<string, number>,
+    after: Map<string, number>,
+    labels: unknown
+  ): number {
     const key = JSON.stringify(labels);
     return (after.get(key) ?? 0) - (before.get(key) ?? 0);
   }

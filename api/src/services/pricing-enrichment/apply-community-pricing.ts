@@ -28,17 +28,10 @@
  * whole by bulkUpsertModels).
  */
 import type { DiscoveredModel } from '@/services/central-model-discovery-service';
+import { COMMUNITY_PRICING_SOURCE, isHeuristicPricingSource } from '@/config/pricing/price-provenance';
 import type { CommunityPriceIndex } from './community-price-index';
 
-export const COMMUNITY_PRICING_SOURCE = 'community-litellm';
-
-const HEURISTIC_PRICING_SOURCES = new Set([
-  'premium-tier',
-  'reasoning-tier',
-  'fast-tier',
-  'specialized-tier',
-  'default-fallback',
-]);
+export { COMMUNITY_PRICING_SOURCE };
 
 function hasProviderReportedPrice(model: DiscoveredModel): boolean {
   const pricing = model.pricing;
@@ -47,8 +40,9 @@ function hasProviderReportedPrice(model: DiscoveredModel): boolean {
   const output = pricing.outputCostPer1M ?? pricing.completion ?? 0;
   if (input <= 0 && output <= 0) return false;
 
-  const source = model.metadata?.pricingSource;
-  return !(typeof source === 'string' && HEURISTIC_PRICING_SOURCES.has(source));
+  // A tier table (`opus-tier-table`, `gemini-2.0-tier-table`, ...) is an estimate like the
+  // keyword tiers: the community price may replace it (R1-07). A rate-card price is not.
+  return !isHeuristicPricingSource(model.metadata?.pricingSource);
 }
 
 export function applyCommunityPricing(
@@ -91,6 +85,9 @@ export function applyCommunityPricing(
       pricingSource: COMMUNITY_PRICING_SOURCE,
       pricingSourceKey: lookup.sourceKey,
       pricingMatch: lookup.match,
+      // Provenance of the index itself (R1-07): the pinned commit it was read from and when.
+      ...(index.commit ? { pricingSourceCommit: index.commit } : {}),
+      ...(index.fetchedAt ? { pricingSourceFetchedAt: index.fetchedAt } : {}),
     },
   };
 }

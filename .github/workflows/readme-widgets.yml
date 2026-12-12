@@ -17,8 +17,9 @@ on:
     - cron: '17 6 * * *' # daily, 06:17 UTC
   workflow_dispatch: {}
 
+# Read-only by default; the single job below states what it needs.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: readme-widgets
@@ -27,8 +28,10 @@ concurrency:
 jobs:
   regenerate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Without this, checkout wires up git's push credential to the
           # ephemeral Actions bot token, which is not exempt from this
@@ -38,7 +41,7 @@ jobs:
           # scheduled push land the same way an admin's own push does.
           token: ${{ secrets.STARMAP_TOKEN || secrets.GITHUB_TOKEN }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
 

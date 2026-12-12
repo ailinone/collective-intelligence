@@ -87,11 +87,16 @@ vi.mock('@/database/client', () => {
         async ({
           where,
         }: {
-          where: { organizationId: string; createdAt?: { gte?: Date; lt?: Date } };
+          where: {
+            organizationId: string;
+            createdAt?: { gte?: Date; lt?: Date };
+            costUsd?: { gt?: number };
+          };
         }) => {
           const sum = db.ledger
             .filter((r) => {
               if (r.organizationId !== where.organizationId) return false;
+              if (where.costUsd?.gt !== undefined && !(r.costUsd > where.costUsd.gt)) return false;
               if (where.createdAt?.gte && r.createdAt < where.createdAt.gte) return false;
               if (where.createdAt?.lt && r.createdAt >= where.createdAt.lt) return false;
               return true;
@@ -249,6 +254,13 @@ describe('cost-status', () => {
     expect(await getCurrentMonthlyCost(ORG)).toBe(10);
   });
 
+  it('a negative cost row never lowers the month-to-date spend', async () => {
+    db.ledger.push({ organizationId: ORG, costUsd: 10, createdAt: thisMonth() });
+    db.ledger.push({ organizationId: ORG, costUsd: -8, createdAt: thisMonth() });
+
+    expect(await getCurrentMonthlyCost(ORG)).toBe(10);
+  });
+
   it('reports budgetConfigured=false with null cap when no budget is set', async () => {
     seedOrg(ORG);
     const status = await getCostStatus(ORG);
@@ -263,6 +275,22 @@ describe('cost-status', () => {
 });
 
 describe('budget enforcement', () => {
+  it('remembers the cap and spend it evaluated, for the atomic budget reservation', async () => {
+    const { recentBudgetSnapshot, clearBudgetSnapshots } = await import('../org-governance-service');
+    clearBudgetSnapshots();
+    seedOrg(ORG);
+    seedOrg(OTHER_ORG);
+    await setBudget(ORG, { maxMonthlyCostUsd: 50 });
+    db.ledger.push({ organizationId: ORG, costUsd: 12, createdAt: thisMonth() });
+
+    await evaluateGovernance(ORG, { strategy: 'single', model: 'gpt-4o' });
+    await evaluateGovernance(OTHER_ORG, { strategy: 'single', model: 'gpt-4o' });
+
+    expect(recentBudgetSnapshot(ORG)).toMatchObject({ capUsd: 50, spentUsd: 12 });
+    expect(recentBudgetSnapshot(OTHER_ORG)).toMatchObject({ capUsd: null });
+    expect(recentBudgetSnapshot('never-evaluated')).toBeUndefined();
+  });
+
   it('denies with organization_budget_exceeded once MTD spend reaches the cap', async () => {
     seedOrg(ORG);
     await setBudget(ORG, { maxMonthlyCostUsd: 50 });

@@ -139,6 +139,9 @@ const HELPER_HONORS = new Set<string>([
   // `resolvePreferredExecutor` + `withPreferredFirst` before the
   // round-robin selection across Planner/Solver/Auditor turns.
   'tri-role-collective-strategy.ts',
+  // R2-02: verified-code orders its candidate pool with
+  // `resolvePreferredExecutor` + `assembleExecutors` (pin first).
+  'verified-code-strategy.ts',
 ]);
 
 /**
@@ -233,14 +236,14 @@ function usesDirectRead(source: string): boolean {
  * would misrepresent them as future candidates for a pin mechanism their
  * unit of work doesn't use.
  *
- * - `media-consensus-strategy.ts` (LOTE AT): generates N media-generation
+ * - `media-consensus-strategy.ts`: generates N media-generation
  *   candidates via `VideoOrchestrationService`/`ImagesOrchestrationService`
  *   calls, never by selecting a chat model out of `context.models`. A
  *   per-call model override flows through `videoOptions.model` /
  *   `imageOptions.model` straight into the orchestration service call —
  *   already that service's own `model?` option, a different mechanism
  *   entirely from `preferredModelIds`.
- * - `media-planner-strategy.ts` (LOTE AT, Part 2): a bounded agentic loop
+ * - `media-planner-strategy.ts`: a bounded agentic loop
  *   that dispatches each turn's action through `executeCapabilityByPlan`
  *   (non-generation) or a `MediaConsensusExecutor` (generation), and makes
  *   its own planner-reasoning calls via `context.invoker.chat()` /
@@ -254,11 +257,18 @@ function usesDirectRead(source: string): boolean {
  *   `media-consensus-strategy.ts`'s per-call `videoOptions.model` /
  *   `imageOptions.model`, this is a different, already-explicit model
  *   override mechanism, not the pool `preferredModelIds` pins into.
+ * - `compositor-strategy.ts` (SOTA wave 2): dispatches REGISTERED
+ *   SUB-STRATEGIES via `engine.getStrategy(name).execute()` — the same
+ *   recursive engine re-entry class as media-planner. The pin propagates
+ *   through the shared `context` (every sub-strategy honors it via its own
+ *   HELPER/direct path); the compositor itself never selects a model out
+ *   of `context.models`.
  */
 const OUT_OF_SCOPE = new Set<string>([
   'media-consensus-strategy.ts',
   'media-planner-strategy.ts',
   'document-review-strategy.ts',
+  'compositor-strategy.ts',
 ]);
 
 // ──────────────────────────────────────────────────────────────────────

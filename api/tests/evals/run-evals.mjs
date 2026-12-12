@@ -16,6 +16,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
+import { fetchWith429Retry } from './lib/chat-client.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '../..');
@@ -36,9 +37,12 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-const API_BASE = process.env.EVAL_API_BASE_URL
-  ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
-  : 'https://api.ailin.one/v1/chat/completions';
+// No default API: these benchmarks send real, billed requests, so the target must be named (R1-22).
+if (!process.env.EVAL_API_BASE_URL) {
+  console.error('usage error: set EVAL_API_BASE_URL to the API to measure (there is no default).');
+  process.exit(2);
+}
+const API_BASE = `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`;
 const DELAY_MS = 2500;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -47,11 +51,11 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 async function callAPI(strategy, messages, extra = {}) {
   const body = { model: 'auto', strategy, messages, ...extra };
   const start = Date.now();
-  const resp = await fetch(API_BASE, {
+  const resp = await fetchWith429Retry(API_BASE, {
     method: 'POST',
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-  });
+  }, { onRetry: (n, ms) => console.log(`  [rate-limit] 429, retry ${n} in ${ms}ms`) });
   const latencyMs = Date.now() - start;
   const json = await resp.json();
   return { latencyMs, status: resp.status, json };
@@ -105,7 +109,13 @@ async function gradeWithLLMJudge(content, rubric, threshold = 0.75) {
         role: 'user',
         content: `RUBRIC:\n${rubric}\n\nRESPONSE TO EVALUATE:\n${content}`,
       },
-    ]);
+      // 'auto' now routes to the Ailin1 collective strategy, which narrates
+      // instead of emitting the JSON verdict - the judge must use a raw
+      // single model. Passed as extra so the spread overrides only this
+      // judge call; the measured arms keep routing through auto.
+    ], {
+      model: process.env.EVAL_JUDGE_MODEL || 'gpt-5.4-nano',
+    });
     const raw = extractContent(json);
     const match = raw?.match(/\{[\s\S]*\}/);
     if (!match) {
@@ -528,6 +538,24 @@ if (isCiMode) {
   const outPath = join(outDir, `audit-live-${timestamp}.json`);
   writeFileSync(outPath, JSON.stringify({ timestamp, summary: byStrategy, judgeErrorRate, icWinRate, results: allResults }, null, 2));
   console.log(`\nFull results saved to: ${outPath}`);
+  // ─── Infra-vacuity gate ────────────────────────────────────────────────────
+  // Live incident 2026-10-22/23: ci#827 activated plan-quota enforcement and
+  // the eval org (free tier) has api_requests_daily=60, so a ~300-call audit
+  // run burned the daily quota in its first benchmark and every later case
+  // got an instant HTTP 429 while the job stayed green. A run where >20% of
+  // HTTP calls never reached a model measured nothing: exit 4 (the workflow
+  // verdict step turns it into a red job); quality regressions stay exit 1
+  // (non-blocking by design).
+  {
+    const nonOk = allResults.filter((r) => r.status && r.status !== 200);
+    const infraRate = allResults.length ? nonOk.length / allResults.length : 0;
+    if (infraRate > 0.2) {
+      const byStatus = {};
+      for (const r of nonOk) byStatus[r.status] = (byStatus[r.status] ?? 0) + 1;
+      console.error(`\n⛔ INFRA-DEAD RUN: ${nonOk.length}/${allResults.length} cases (${(infraRate * 100).toFixed(0)}%) got HTTP non-200 (${Object.entries(byStatus).map(([s, n]) => `${s}×${n}`).join(', ')}) — e.g. plan-quota or rate-limit 429s. This run measured nothing; failing the audit (exit 4) instead of reporting a fake quality score.`);
+      process.exit(4);
+    }
+  }
   process.exit(hasRegression ? 1 : 0);
 }
 

@@ -92,7 +92,7 @@ const DISPATCH_IDENTITIES: Array<[string, ChatRequest]> = [
 describe('E2 — the streaming media gate is model-agnostic across dispatch identities', () => {
   it('the gate decision consumes NO model field (type-level, pinned at source)', () => {
     const code = readFileSync(
-      fileURLToPath(new URL('../chat-routes.ts', import.meta.url)),
+      fileURLToPath(new URL('../chat-streaming-handler.ts', import.meta.url)),
       'utf8'
     );
     // The Pick type of BOTH gate entry points lists exactly these keys —

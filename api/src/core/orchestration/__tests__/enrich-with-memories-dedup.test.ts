@@ -8,44 +8,38 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * LAT-3 dedup-memory-search: BaseStrategy.enrichWithMemories() must not
- * repeat the engine-level semantic-memory search on a MISS, only skip
- * work that is genuinely a duplicate of it.
+ * BaseStrategy memory hooks (LAT-3 dedup + end-user isolation).
  *
- * Root cause #1 (fixed by the original LAT-3 commit): `context.memoryEnriched`
- * was only ever set when the engine's concurrent memory-context lookup found
- * something (`hasContext: true`). On a miss, the lookup still ran a full
- * embedding + pgvector round trip, found nothing, left `memoryEnriched`
- * unset — and `enrichWithMemories()`'s guard then unconditionally re-ran the
- * same search a second time via `searchMemories()`. That commit added
- * `context.memorySearched` (true on both hit and miss whenever the engine's
- * lookup actually resolved) and widened the guard to
- * `memoryEnriched || memorySearched`.
- *
- * Root cause #2 (fixed here, LAT-3.1): that widened guard assumed the
- * engine-level search and the strategy-level `searchMemories()` are
- * redundant on a miss. They are not: the engine only ever searches
- * memoryTypes ['semantic', 'procedural'] (never 'episodic') scoped to the
- * requesting user (or NULL-owner rows), via
- * MemoryContextService.DEFAULT_OPTIONS. `searchMemories()` searches ALL
- * types across the whole org (no userId filter). Skipping it entirely on
- * every miss silently dropped episodic-memory recall and cross-user org-wide
- * recall for every request. The fix: skip only on `memoryEnriched` (a true
- * duplicate — the engine already found and injected something); on a miss,
- * still search, narrowed to `type: 'episodic'` — the slice the engine's
- * query structurally cannot reach, so it is not a duplicate round trip.
+ * Contract after R0-21/S1-07 (replaces the LAT-3.1 "episodic-only fallback"
+ * contract this file used to pin):
+ *  - The engine search covers EVERY memory type for the request's end-user
+ *    subject, so once it resolved (hit or miss, `memorySearched`) or enriched
+ *    the request (`memoryEnriched`), the strategy does not search again.
+ *  - The strategy fallback only runs when the engine search never resolved,
+ *    only for a request the engine cleared (`memoryAllowed`) and only for the
+ *    end-user subject the engine stamped (`memorySubjectId`) — never the
+ *    key owner in `userId`, never org-wide.
+ *  - Memory is injected as delimited data in a `user` message, never as a
+ *    `system` message.
+ *  - recordExecution() never writes: model answers and reasoning traces are
+ *    no longer stored as memory (only the end user's own turn, by the route).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BaseStrategy, type StrategyMetadata } from '@/core/orchestration/base-strategy';
 import type { ChatRequest, OrchestrationContext, OrchestrationResult, Model } from '@/types';
 
 const searchMock = vi.hoisted(() => vi.fn());
+const storeMock = vi.hoisted(() => vi.fn());
 
 vi.mock('@/core/memory/semantic-memory-store', () => ({
   getSemanticMemoryStore: () => ({
     search: searchMock,
+    store: storeMock,
   }),
 }));
+
+const SUBJECT = '11111111-1111-4111-8111-111111111111';
+const KEY_OWNER = '22222222-2222-4222-8222-222222222222';
 
 class TestStrategy extends BaseStrategy {
   getMetadata(): StrategyMetadata {
@@ -53,7 +47,7 @@ class TestStrategy extends BaseStrategy {
       id: 'test-strategy',
       name: 'single',
       displayName: 'Test',
-      description: 'test-only strategy for enrichWithMemories dedup',
+      description: 'test-only strategy for enrichWithMemories',
       minModels: 1,
       maxModels: 1,
       estimatedCostMultiplier: 1,
@@ -67,15 +61,25 @@ class TestStrategy extends BaseStrategy {
   }
 }
 
-function makeRequest(content = 'a message long enough to pass the 10-char gate'): ChatRequest {
-  return { model: 'auto', messages: [{ role: 'user', content }] } as ChatRequest;
+function makeRequest(
+  content = 'a message that is long enough to take the full retrieval path, past the trivial-turn guard'
+): ChatRequest {
+  return {
+    model: 'auto',
+    messages: [
+      { role: 'system', content: 'You are helpful.' },
+      { role: 'user', content },
+    ],
+  } as ChatRequest;
 }
 
 function makeContext(overrides: Partial<OrchestrationContext> = {}): OrchestrationContext {
   return {
     requestId: 'test-req',
     organizationId: 'org1',
-    userId: 'user1',
+    userId: KEY_OWNER,
+    memoryAllowed: true,
+    memorySubjectId: SUBJECT,
     models: [] as Model[],
     taskType: 'analysis',
     contextSize: 0,
@@ -83,7 +87,7 @@ function makeContext(overrides: Partial<OrchestrationContext> = {}): Orchestrati
   } as OrchestrationContext;
 }
 
-describe('BaseStrategy.enrichWithMemories — LAT-3 dedup guard', () => {
+describe('BaseStrategy.enrichWithMemories — dedup with the engine search', () => {
   let strategy: TestStrategy;
 
   beforeEach(() => {
@@ -91,99 +95,97 @@ describe('BaseStrategy.enrichWithMemories — LAT-3 dedup guard', () => {
     strategy = new TestStrategy();
   });
 
-  it('re-searches (full, unscoped) when neither memoryEnriched nor memorySearched is set (baseline, pre-fix behavior preserved)', async () => {
-    searchMock.mockResolvedValue([]);
+  it('falls back to one all-types search for the end-user subject when the engine search never resolved', async () => {
+    searchMock.mockResolvedValue([
+      {
+        entry: { id: 'm1', type: 'episodic', content: 'I deploy to sa-east-1', createdAt: new Date() },
+        similarity: 0.8,
+      },
+    ]);
     const request = makeRequest();
-    const context = makeContext(); // no memoryEnriched, no memorySearched
-
-    await strategy.enrichWithMemories(request, context);
+    const result = await strategy.enrichWithMemories(request, makeContext());
 
     expect(searchMock).toHaveBeenCalledTimes(1);
-    // Full fallback: no type filter (all types), no userId filter (org-wide) —
-    // matches the pre-LAT-3 searchMemories() query exactly.
     const callArgs = searchMock.mock.calls[0][0];
     expect(callArgs.organizationId).toBe('org1');
     expect(callArgs.type).toBeUndefined();
-    expect(callArgs).not.toHaveProperty('userId');
+    expect(callArgs.userId).toBe(SUBJECT);
+    expect(result).not.toBe(request);
+    expect(result.messages[0]).toEqual(request.messages[0]);
+    const memoryMessage = result.messages[result.messages.length - 2];
+    expect(memoryMessage.role).toBe('user');
+    expect(String(memoryMessage.content)).toContain('sa-east-1');
+    for (const m of result.messages.filter((x) => x.role === 'system')) {
+      expect(String(m.content)).not.toContain('sa-east-1');
+    }
   });
 
-  it('LAT-3.1: on a MISS (memorySearched=true, memoryEnriched=false), still searches — narrowed to the engine\'s coverage gap (type: episodic, org-wide)', async () => {
-    searchMock.mockResolvedValue([
-      { entry: { id: 'm1', type: 'episodic', content: 'past conversation' }, similarity: 0.8 },
-    ]);
+  it('does not search again once the engine search resolved (it covers every type)', async () => {
     const request = makeRequest();
-    const context = makeContext({ memorySearched: true, memoryEnriched: false });
-
-    const result = await strategy.enrichWithMemories(request, context);
-
-    // Regression guard: this used to assert `searchMock).not.toHaveBeenCalled()`,
-    // which is exactly the recall-quality bug — a miss must not skip the
-    // fallback outright, only narrow it.
-    expect(searchMock).toHaveBeenCalledTimes(1);
-    const callArgs = searchMock.mock.calls[0][0];
-    expect(callArgs.organizationId).toBe('org1');
-    expect(callArgs.type).toBe('episodic'); // the ONE type the engine-level search never covers
-    expect(callArgs).not.toHaveProperty('userId'); // org-wide — engine scopes to userId-or-NULL
-    expect(result).not.toBe(request); // episodic memory found and injected
-  });
-
-  it('LAT-3.1: the miss-case fallback never requests semantic/procedural — that slice is genuinely redundant with the engine search', async () => {
-    searchMock.mockResolvedValue([]);
-    const request = makeRequest();
-    const context = makeContext({ memorySearched: true, memoryEnriched: false });
-
-    await strategy.enrichWithMemories(request, context);
-
-    expect(searchMock).toHaveBeenCalledTimes(1);
-    const callArgs = searchMock.mock.calls[0][0];
-    expect(callArgs.type).not.toBe('semantic');
-    expect(callArgs.type).not.toBe('procedural');
-  });
-
-  it('does not re-search when the engine already enriched the request (memoryEnriched=true, HIT — pre-existing behavior, genuinely a duplicate)', async () => {
-    const request = makeRequest();
-    const context = makeContext({ memoryEnriched: true });
-
-    const result = await strategy.enrichWithMemories(request, context);
-
+    const result = await strategy.enrichWithMemories(
+      request,
+      makeContext({ memorySearched: true, memoryEnriched: false })
+    );
     expect(searchMock).not.toHaveBeenCalled();
     expect(result).toBe(request);
   });
 
-  it('memoryEnriched=true short-circuits even if memorySearched is also true (HIT takes precedence)', async () => {
+  it('does not search when the engine already enriched the request', async () => {
     const request = makeRequest();
-    const context = makeContext({ memoryEnriched: true, memorySearched: true });
+    const result = await strategy.enrichWithMemories(request, makeContext({ memoryEnriched: true }));
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(result).toBe(request);
+  });
+});
 
-    const result = await strategy.enrichWithMemories(request, context);
+describe('BaseStrategy memory — end-user isolation (fail closed)', () => {
+  let strategy: TestStrategy;
 
+  const highQualityResult = {
+    strategyUsed: 'single',
+    modelsUsed: [
+      {
+        modelName: 'm',
+        request: { messages: [{ role: 'user', content: 'private question of user A' }] },
+      },
+    ],
+    finalResponse: {
+      choices: [{ message: { role: 'assistant', content: 'x'.repeat(80) } }],
+    },
+    totalCost: 0,
+    totalDuration: 0,
+    qualityScore: 0.95,
+    metadata: { reasoning_traces: [{ reasoning: 'r'.repeat(80) }] },
+  } as unknown as OrchestrationResult;
+
+  beforeEach(() => {
+    searchMock.mockReset();
+    storeMock.mockReset();
+    strategy = new TestStrategy();
+  });
+
+  it('does not search when the engine did not clear the request (memoryAllowed unset)', async () => {
+    const request = makeRequest();
+    const result = await strategy.enrichWithMemories(request, makeContext({ memoryAllowed: undefined }));
     expect(searchMock).not.toHaveBeenCalled();
     expect(result).toBe(request);
   });
 
-  it('re-searches (full, unscoped) when the engine never resolved a search for this request (e.g. MEMORY_CONTEXT_ENABLED=false) — fallback preserved', async () => {
-    searchMock.mockResolvedValue([
-      { entry: { id: 'm1', type: 'semantic', content: 'fact' }, similarity: 0.8 },
-    ]);
+  it('never falls back to the key owner in userId when no end-user subject was stamped', async () => {
     const request = makeRequest();
-    // memorySearched undefined — engine-level lookup never ran/resolved.
-    const context = makeContext({ memorySearched: undefined, memoryEnriched: undefined });
-
-    const result = await strategy.enrichWithMemories(request, context);
-
-    expect(searchMock).toHaveBeenCalledTimes(1);
-    const callArgs = searchMock.mock.calls[0][0];
-    expect(callArgs.type).toBeUndefined();
-    expect(callArgs).not.toHaveProperty('userId');
-    expect(result).not.toBe(request); // memory block was prepended
+    await strategy.enrichWithMemories(request, makeContext({ memorySubjectId: undefined }));
+    await strategy.enrichWithMemories(request, makeContext({ memorySubjectId: 'user1' }));
+    expect(searchMock).not.toHaveBeenCalled();
   });
 
-  it('still short-circuits very short messages (<10 chars) without a search, regardless of the new flag', async () => {
-    const request = makeRequest('hi');
-    const context = makeContext({ memorySearched: false, memoryEnriched: false });
-
-    const result = await strategy.enrichWithMemories(request, context);
-
+  it('does not search without an organization (no default-org fallback)', async () => {
+    await strategy.enrichWithMemories(makeRequest(), makeContext({ organizationId: '' }));
     expect(searchMock).not.toHaveBeenCalled();
-    expect(result).toBe(request);
+  });
+
+  it('recordExecution never stores model output, even for a cleared request', async () => {
+    await strategy.recordExecution(makeContext(), highQualityResult);
+    await strategy.recordExecution(makeContext({ memoryAllowed: undefined }), highQualityResult);
+    expect(storeMock).not.toHaveBeenCalled();
   });
 });

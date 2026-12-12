@@ -15,7 +15,7 @@
  * catalog provider and reports what actually changed — replacing the stale
  * `docs/provider-runtime-matrix.csv` snapshot with a freshly measured one.
  *
- * ── Why this is NOT a single green/red (rewritten 2026-09-04, LOTE AK) ────
+ * ── Why this is NOT a single green/red (rewritten 2026-09-04) ────
  *
  * The original version collapsed every provider to one traffic light derived
  * from a single question: "did /models return ≥1 model?". That conflates at

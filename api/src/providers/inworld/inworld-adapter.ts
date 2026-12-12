@@ -23,6 +23,7 @@ import {
   OpenAICompatibleHubAdapter,
   type OpenAICompatibleHubAdapterConfig,
 } from '../openai-compatible-hub/openai-compatible-hub-adapter';
+import type { ProviderStreamUsageMode } from '@/providers/catalog/provider-catalog.types';
 import type { Model } from '@/types';
 import type {
   AudioTTSRequest,
@@ -54,7 +55,15 @@ export interface InworldSTTResponse extends AudioSTTResponse {
 }
 
 export class InworldAdapter extends OpenAICompatibleHubAdapter {
-  constructor(config: { apiKey: string; baseUrl?: string }) {
+  constructor(config: {
+    apiKey: string;
+    baseUrl?: string;
+    // 2026-11 (streamUsage batch 5): the narrow { apiKey, baseUrl } shape
+    // above predates the catalog's `streamUsage` capability and had no way
+    // to pass it through — widened just enough to carry it, not the full
+    // buildHubConfig shape Inworld's TTS/STT paths don't need.
+    metadata?: { streamUsage?: ProviderStreamUsageMode };
+  }) {
     const hubConfig: OpenAICompatibleHubAdapterConfig = {
       name: 'inworld',
       apiKey: config.apiKey,
@@ -66,6 +75,7 @@ export class InworldAdapter extends OpenAICompatibleHubAdapter {
         authScheme: 'Basic',
         chatCompletionsPath: '/v1/chat/completions',
         modelListPath: '/router/v1/models',
+        streamUsage: config.metadata?.streamUsage,
       },
     };
     super(hubConfig);

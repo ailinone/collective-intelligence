@@ -8,8 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Capacity-scaling plan (docs/CAPACITY-SCALING-PLAN-10K-USERS.md, Track 1
- * §2.3) regression suite: the catalog hot-path cache (`getAllCatalogModels`)
+ * Regression suite: the catalog hot-path cache (`getAllCatalogModels`)
  * used to run its full-catalog Postgres query (all non-disabled models —
  * 111k+ rows and growing, no static cap) independently, undeduplicated, on
  * a 4-minute timer in EVERY `ci_api` replica AND `ci_worker`.
@@ -125,7 +124,7 @@ function storedMeta() {
   return parseCatalogSnapshotMeta(fakeRedisStore.get(CATALOG_REDIS_META_KEY) ?? null);
 }
 
-describe('model-catalog-service fleet-wide Redis snapshot (capacity-scaling plan Track 1 §2.3)', () => {
+describe('model-catalog-service fleet-wide Redis snapshot', () => {
   it('election-winner simulation: the elected refresh queries Postgres once; a second replica hydrates from Redis without querying Postgres at all', async () => {
     findManyMock.mockResolvedValue([makeRecord('model-a', 'provA')]);
 

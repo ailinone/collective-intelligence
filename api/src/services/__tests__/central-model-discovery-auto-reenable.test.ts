@@ -168,7 +168,9 @@ describe('central-model-discovery-service: updateExistingModel auto-re-enable', 
     );
 
     expect(changed).toBe(true);
-    const call = modelUpdateMock.mock.calls[0][0] as { data: Record<string, unknown> };
+    // initializeSources() of OTHER tests' services can fire a late
+    // prisma.model.update into this test's mock — select OUR call by uid.
+    const call = modelUpdateMock.mock.calls.map((c) => c[0] as { where: { uid: string }; data: Record<string, unknown> }).find((c) => c.where?.uid === 'uid-1')!;
     expect(call.data.status).toBe('active');
   });
 
@@ -195,7 +197,9 @@ describe('central-model-discovery-service: updateExistingModel auto-re-enable', 
     // this fix must NOT do is add `status` to the payload when the model was
     // already active.
     expect(modelUpdateMock).toHaveBeenCalledTimes(1);
-    const call = modelUpdateMock.mock.calls[0][0] as { data: Record<string, unknown> };
+    // initializeSources() of OTHER tests' services can fire a late
+    // prisma.model.update into this test's mock — select OUR call by uid.
+    const call = modelUpdateMock.mock.calls.map((c) => c[0] as { where: { uid: string }; data: Record<string, unknown> }).find((c) => c.where?.uid === 'uid-1')!;
     expect(call.data.status).toBeUndefined();
   });
 
@@ -226,5 +230,121 @@ describe('central-model-discovery-service: updateExistingModel auto-re-enable', 
       expect.objectContaining({ previousStatus: 'disabled' }),
       expect.stringContaining('re-enable')
     );
+  });
+});
+
+describe('central-model-discovery-service: updateExistingModel clears stale pricingSource=unknown tag on reprice', () => {
+  // The persisted payload goes through JSON.stringify, so the contract is
+  // "the key is DROPPED" (undefined value), not "null" — JSON null would
+  // still round-trip as a key.
+
+  beforeEach(() => {
+    modelUpdateMock.mockReset().mockResolvedValue({});
+  });
+
+  it('a row priced > 0 by a fetcher loses its sweep unknown tag; prior tag preserved for audit', async () => {
+    const existing = fakeExisting({
+      inputCostPer1k: 0,
+      outputCostPer1k: 0,
+      metadata: { pricingSource: 'unknown' },
+    });
+    const discovered = fakeDiscovered({
+      pricing: { inputCostPer1M: 1, outputCostPer1M: 2, currency: 'USD' },
+      metadata: {},
+    });
+
+    const changed = await getUpdateExistingModel()(
+      existing,
+      discovered,
+      'some-provider',
+      'test-source',
+      fakeSource()
+    );
+
+    expect(changed).toBe(true);
+    // initializeSources() of OTHER tests' services can fire a late
+    // prisma.model.update into this test's mock — select OUR call by uid.
+    const call = modelUpdateMock.mock.calls.map((c) => c[0] as { where: { uid: string }; data: Record<string, unknown> }).find((c) => c.where?.uid === 'uid-1')!;
+    const metadata = JSON.parse(JSON.stringify(call.data.metadata)) as Record<string, unknown>;
+    expect(metadata.pricingSource).toBeUndefined();
+    expect(metadata.priorPricingSource).toBe('unknown');
+    expect(metadata.pricingKnownAt).toEqual(expect.any(String));
+    // the reprice itself took effect
+    expect(Number(call.data.inputCostPer1k)).toBeGreaterThan(0);
+  });
+
+  it('a fetcher that re-emits unknown ALONGSIDE a real price is also cleared', async () => {
+    const existing = fakeExisting({
+      inputCostPer1k: 0,
+      outputCostPer1k: 0,
+      metadata: {},
+    });
+    const discovered = fakeDiscovered({
+      pricing: { inputCostPer1M: 3, outputCostPer1M: 4, currency: 'USD' },
+      metadata: { pricingSource: 'unknown' },
+    });
+
+    await getUpdateExistingModel()(
+      existing,
+      discovered,
+      'some-provider',
+      'test-source',
+      fakeSource()
+    );
+
+    // initializeSources() of OTHER tests' services can fire a late
+    // prisma.model.update into this test's mock — select OUR call by uid.
+    const call = modelUpdateMock.mock.calls.map((c) => c[0] as { where: { uid: string }; data: Record<string, unknown> }).find((c) => c.where?.uid === 'uid-1')!;
+    const metadata = JSON.parse(JSON.stringify(call.data.metadata)) as Record<string, unknown>;
+    expect(metadata.pricingSource).toBeUndefined();
+    expect(metadata.priorPricingSource).toBe('unknown');
+  });
+
+  it('parity: a still-zero-priced row keeps its unknown tag untouched', async () => {
+    const existing = fakeExisting({
+      inputCostPer1k: 0,
+      outputCostPer1k: 0,
+      metadata: { pricingSource: 'unknown' },
+    });
+    const discovered = fakeDiscovered({
+      pricing: { inputCostPer1M: 0, outputCostPer1M: 0, currency: 'USD' },
+      metadata: {},
+    });
+
+    await getUpdateExistingModel()(
+      existing,
+      discovered,
+      'some-provider',
+      'test-source',
+      fakeSource()
+    );
+
+    // initializeSources() of OTHER tests' services can fire a late
+    // prisma.model.update into this test's mock — select OUR call by uid.
+    const call = modelUpdateMock.mock.calls.map((c) => c[0] as { where: { uid: string }; data: Record<string, unknown> }).find((c) => c.where?.uid === 'uid-1')!;
+    const metadata = JSON.parse(JSON.stringify(call.data.metadata)) as Record<string, unknown>;
+    expect(metadata.pricingSource).toBe('unknown');
+    expect(metadata.priorPricingSource).toBeUndefined();
+  });
+
+  it('parity: a priced row without the tag gains no audit keys', async () => {
+    const existing = fakeExisting({ metadata: {} });
+    const discovered = fakeDiscovered();
+
+    await getUpdateExistingModel()(
+      existing,
+      discovered,
+      'some-provider',
+      'test-source',
+      fakeSource()
+    );
+
+    // initializeSources() of OTHER tests' services can fire a late
+    // prisma.model.update into this test's mock — select OUR call by uid.
+    const call = modelUpdateMock.mock.calls.map((c) => c[0] as { where: { uid: string }; data: Record<string, unknown> }).find((c) => c.where?.uid === 'uid-1')!;
+    const metadata = JSON.parse(JSON.stringify(call.data.metadata)) as Record<string, unknown>;
+    expect(metadata.pricingSource).toBeUndefined();
+    expect(metadata.priorPricingSource).toBeUndefined();
+    expect(metadata.pricingKnownAt).toBeUndefined();
   });
 });

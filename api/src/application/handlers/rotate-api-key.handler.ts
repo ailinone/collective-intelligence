@@ -23,6 +23,8 @@ import { BaseDomainEvent } from '@/domain/events/base-domain-event';
 import { prisma } from '@/database/client';
 import { narrowAs } from '@/utils/type-guards';
 import { writeEventsToOutbox } from '@/infrastructure/events/outbox-writer';
+import { resolveRotationGracePeriodDays } from '@/services/api-key-rotation';
+import { invalidateApiKeyAuthCacheForUser } from '@/api/middleware/api-key-auth-middleware';
 
 export interface RotateApiKeyResult {
   success: boolean;
@@ -58,8 +60,15 @@ export class RotateApiKeyHandler {
         };
       }
 
-      // 3. Rotate API key (creates new key, starts grace period)
-      const newKey = userAggregate.rotateApiKey(command.apiKeyId, command.reason);
+      // 3. Rotate API key (creates new key; the old one expires at the end of the grace period,
+      //    or is revoked at once when the rotation is for security reasons)
+      const gracePeriodDays = resolveRotationGracePeriodDays(
+        undefined,
+        apiKey.toPersistence().gracePeriodDays
+      );
+      const newKey = userAggregate.rotateApiKey(command.apiKeyId, command.reason, {
+        gracePeriodDays,
+      });
 
       // 4. Save aggregate + outbox events in SINGLE atomic transaction (C1 fix)
       await prisma.$transaction(async (tx) => {
@@ -73,10 +82,11 @@ export class RotateApiKeyHandler {
         );
       });
 
-      // 5. Calculate grace period end
-      const gracePeriodDays = apiKey.toPersistence().gracePeriodDays;
-      const gracePeriodEnds = new Date();
-      gracePeriodEnds.setDate(gracePeriodEnds.getDate() + gracePeriodDays);
+      // 5. The cached auth context still has the old key as active with no expiry.
+      invalidateApiKeyAuthCacheForUser(command.userId);
+
+      // 6. When the old key stops authenticating (now, for a security rotation).
+      const gracePeriodEnds = apiKey.toPersistence().expiresAt ?? new Date();
 
       // NO eventBus.publishMany() here — outbox poller handles delivery (C1 fix)
 

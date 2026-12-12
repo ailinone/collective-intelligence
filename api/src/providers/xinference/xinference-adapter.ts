@@ -16,7 +16,7 @@
  * `/v1/audio/transcriptions` — AND adds a **`/v1/rerank`** endpoint for
  * cross-encoder reranker models (bge-reranker, Cohere-style rerank).
  *
- * Rerank isn't part of the OpenAI spec. Since LOTE AP the base
+ * Rerank isn't part of the OpenAI spec. The base
  * `ProviderAdapter` carries a portable `rerank(model, request)` contract, so
  * this adapter overrides it and callers no longer narrow to
  * `XinferenceAdapter`; `rerankNative()` keeps the vendor wire shape. The
@@ -143,7 +143,7 @@ export class XinferenceAdapter extends OpenAICompatibleHubAdapter {
   }
 
   /**
-   * Shared `ProviderAdapter.rerank` contract (LOTE AP). Flattens Xinference's
+   * Shared `ProviderAdapter.rerank` contract. Flattens Xinference's
    * Cohere-shaped `results[].document.text` object into the portable bare
    * string and guarantees descending order (the runtime documents it but the
    * contract promises it).

@@ -52,3 +52,69 @@ describe('prepaid-wallet billing flag interlock', () => {
     expect(() => validateConfig()).not.toThrow();
   });
 });
+
+/**
+ * Usage-invoicing x prepaid-wallet double-billing interlock (audit 2026-11-27).
+ *
+ * billing-usage-reconciliation-job.ts invoices every org's `chat.completion`
+ * UsageEvent for the previous UTC day when STRIPE_ENABLED, with Stripe's default
+ * `charge_automatically`. UsageEvent carries no "already debited from the prepaid
+ * wallet" marker and billing-usage-aggregation.ts sums them ALL, so with the wallet
+ * gate on the SAME usage is paid twice: once from the wallet at request time, once
+ * by the daily Stripe invoice. The two flags above only guard the two WALLET
+ * mechanisms against each other; this guard covers the Stripe-invoice leg.
+ */
+const STRIPE = 'STRIPE_ENABLED';
+const OVERRIDE = 'ALLOW_STRIPE_USAGE_INVOICING_WITH_PREPAID_WALLET';
+
+describe('stripe usage invoicing x prepaid wallet interlock', () => {
+  it('refuses to boot when STRIPE_ENABLED and PREPAID_WALLET_GATE_ENABLED are both on', () => {
+    vi.stubEnv(STRIPE, 'true');
+    vi.stubEnv(GATE, 'true');
+    vi.stubEnv(OVERRIDE, '');
+    expect(() => validateConfig()).toThrow(/ALLOW_STRIPE_USAGE_INVOICING_WITH_PREPAID_WALLET/);
+    expect(() => validateConfig()).toThrow(/twice|double/i);
+  });
+
+  it.each(['TRUE', '1'])('treats STRIPE_ENABLED=%s like config does (getEnvBoolean) — still refuses', (v) => {
+    vi.stubEnv(STRIPE, v);
+    vi.stubEnv(GATE, 'true');
+    vi.stubEnv(OVERRIDE, '');
+    expect(() => validateConfig()).toThrow(/ALLOW_STRIPE_USAGE_INVOICING_WITH_PREPAID_WALLET/);
+  });
+
+  it('boots when the operator sets the explicit override', () => {
+    vi.stubEnv(STRIPE, 'true');
+    vi.stubEnv(GATE, 'true');
+    vi.stubEnv(OVERRIDE, 'true');
+    expect(() => validateConfig()).not.toThrow();
+  });
+
+  it.each(['', 'false', '0', 'yes'])('a non-"true" override (%j) does not unlock the boot', (v) => {
+    vi.stubEnv(STRIPE, 'true');
+    vi.stubEnv(GATE, 'true');
+    vi.stubEnv(OVERRIDE, v);
+    expect(() => validateConfig()).toThrow(/ALLOW_STRIPE_USAGE_INVOICING_WITH_PREPAID_WALLET/);
+  });
+
+  it('STRIPE_ENABLED alone (wallet gate off) is the supported invoicing configuration', () => {
+    vi.stubEnv(STRIPE, 'true');
+    vi.stubEnv(GATE, '');
+    vi.stubEnv(OVERRIDE, '');
+    expect(() => validateConfig()).not.toThrow();
+  });
+
+  it('is INERT under the CURRENT production flag set (STRIPE_ENABLED unset) — production keeps booting', () => {
+    // Read from the live container env 2026-11-27: STRIPE_ENABLED is NOT set.
+    vi.stubEnv(STRIPE, '');
+    vi.stubEnv(OVERRIDE, '');
+    vi.stubEnv(GATE, 'true');
+    vi.stubEnv('PLAN_QUOTA_ENFORCEMENT_ENABLED', 'true');
+    vi.stubEnv('PREPAID_WALLET_GATE_RESERVE_FAIL_MODE', 'open');
+    vi.stubEnv('BILLING_USAGE_REPORT_ENABLED', 'true');
+    vi.stubEnv('AILIN_AUTO_PER_USER_BILLING_ENABLED', 'true');
+    vi.stubEnv(TIER, '');
+    expect(() => validateConfig()).not.toThrow();
+  });
+});
+

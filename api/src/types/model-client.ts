@@ -91,7 +91,7 @@ export interface VideoGenRequest {
   size?: string;
   /**
    * Open bag for adapter-specific fields with no dedicated typed slot above.
-   * LOTE AS (2026-09-06): `video-orchestration-service.ts#generateVideo`
+   * 2026-09-06: `video-orchestration-service.ts#generateVideo`
    * mirrors duration/aspectRatio/size/audio/video into this bag too (using
    * each adapter's own key convention, e.g. RunwayML's `ratio` vs the
    * canonical `aspectRatio`), because some adapters (RunwayML, BytePlus,
@@ -131,10 +131,10 @@ export interface AudioTTSResponse {
 }
 
 /**
- * Music generation (LOTE AX, 2026-09-06) — distinct from `AudioTTSRequest`:
+ * Music generation (2026-09-06) — distinct from `AudioTTSRequest`:
  * no spoken text, an optional structured composition plan instead of a bare
  * prompt, and a duration measured in minutes rather than a sentence. Modeled
- * on ElevenLabs Music (`POST /v1/music`), the first (and, as of this LOTE,
+ * on ElevenLabs Music (`POST /v1/music`), the first (and, currently,
  * only) provider wired to this contract — the shape is intentionally the
  * vendor-neutral subset every documented music API would need (prompt OR a
  * structured plan, length, seed, instrumental-only flag), not an ElevenLabs
@@ -176,6 +176,8 @@ export interface AudioSTTResponse {
 
 export interface ModerationRequest {
   text: string;
+  /** Image references (URL or data URL) to classify with the text. Honored only by adapters with `supportsImageModeration`. */
+  images?: string[];
   options?: Record<string, unknown>;
 }
 
@@ -211,7 +213,7 @@ export interface ModerationResponse {
 }
 
 /**
- * Cross-encoder DOCUMENT reranking (LOTE AP, 2026-09-05).
+ * Cross-encoder DOCUMENT reranking (2026-09-05).
  *
  * Not to be confused with the RRF "semantic rerank" in
  * `core/selection/dynamic-model-selector.ts`, which reorders candidate

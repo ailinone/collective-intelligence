@@ -114,6 +114,22 @@ const DEFAULT_ACCESS: Record<StrategyFamily, boolean> = {
   // MEDIA_PLANNER_ENABLED / per-org canary flag inside the orchestration
   // engine, so a sold cell still executes nothing while that flag is off.
   'media-planner': true,
+  // SOTA wave-3 collectives (2026-10-22): same posture as media-planner —
+  // default-allow at the ACCESS layer, high-risk class (NOT low-risk), and
+  // each stays behind its own per-family runtime gate
+  // (collective-strategy-gate.ts) so a sold cell executes nothing while its
+  // flag is off.
+  debate: true,
+  'blind-debate': true,
+  'devil-advocate-consensus': true,
+  'safety-quorum': true,
+  'war-room': true,
+  'persona-exploration': true,
+  hierarchical: true,
+  compositor: true,
+  // Default-allow at the ACCESS layer, high-risk class (NOT low-risk): its
+  // sandbox execution stays behind COLLECTIVE_EXECUTION_VERIFIER_ENABLED.
+  'verified-code': true,
 };
 
 /**

@@ -73,6 +73,11 @@ function makeRequest(opts: { apiKey: string; userId: string; orgId: string; tier
     headers: { 'x-api-key': opts.apiKey },
     ip: '10.0.0.9',
     query: {},
+    // What the auth hook attaches AFTER validating the key. The limiter takes
+    // its identity ONLY from these validated fields, never from the raw header.
+    apiKey: { id: opts.apiKey, name: 'test-key', permissions: null },
+    userId: opts.userId,
+    organizationId: opts.orgId,
     tenantContext: {
       organizationId: opts.orgId,
       userId: opts.userId,

@@ -19,12 +19,24 @@
  *     into systems' FORBIDDEN_KEYS (apikey, token, content, messages, ...);
  *   - env gating (no URL/key -> no fetch) and never-throws behavior.
  */
-import { createHash } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// The tenant content-capture policy reads the database; these tests decide it directly.
+const captureDecision = vi.hoisted(() => ({ allow: true, seen: [] as unknown[] }));
+vi.mock('../privacy/content-capture-policy', () => ({
+  contentCaptureDecisions: vi.fn(async (subjects: unknown[]) => {
+    captureDecision.seen.push(...subjects);
+    return subjects.map(() => captureDecision.allow);
+  }),
+}));
+
 import { chunkItems, pushAnonymousChatOperational, pushOperationalRequestBatch, pushOperationalTrace } from '../systems-push';
 import type { RequestLogData } from '../request-logger';
 
-const hashIp = (ip: string) => createHash('sha256').update(ip).digest('hex');
+// R1-39: the IP pseudonym is an HMAC under IP_HASH_PEPPER (set in beforeEach), not a plain SHA-256.
+const PEPPER = ['pepper', 'for', 'push', 'tests'].join('-');
+const hashIp = (ip: string) => createHmac('sha256', PEPPER).update(`ip:${ip}`).digest('hex');
 
 const baseLog: RequestLogData = {
   organizationId: 'org-1',
@@ -68,6 +80,9 @@ describe('systems-push', () => {
     fetchMock.mockReset().mockResolvedValue({ ok: true, status: 202 } as Response);
     process.env.SYSTEMS_OPERATIONS_URL = 'http://systems_api:5100/api/operations/';
     process.env.SYSTEMS_INGEST_API_KEY = 'test-key';
+    process.env.IP_HASH_PEPPER = PEPPER;
+    captureDecision.allow = true;
+    captureDecision.seen.length = 0;
   });
 
   afterEach(() => {
@@ -266,6 +281,42 @@ describe('systems-push', () => {
       const [item] = JSON.parse(fetchMock.mock.calls[0][1].body).requests;
       expect(item.trace_payloads).toEqual(payloads);
       for (const p of item.trace_payloads) expect(Object.keys(p).every((k) => ['kind', 'stage_sequence', 'text'].includes(k))).toBe(true);
+    });
+
+    it('drops the content plane when the tenant policy does not allow capture (R1-39)', async () => {
+      captureDecision.allow = false;
+      const payloads = [{ kind: 'input', text: 'hello' }];
+      await pushOperationalRequestBatch([{ ...baseLog, apiKeyId: 'key-9', systemsTrace: { ...trace, payloads } as never }]);
+      const [item] = JSON.parse(fetchMock.mock.calls[0][1].body).requests;
+      expect(item).not.toHaveProperty('trace_payloads');
+      expect(item.stages).toHaveLength(2); // structure still ships
+      expect(captureDecision.seen).toEqual([{ organizationId: 'org-1', apiKeyId: 'key-9', apiKeyUnknown: false }]);
+    });
+
+    it('redacts secrets and personal data inside captured content (R1-39)', async () => {
+      const email = ['client', 'example.net'].join('@');
+      const key = ['sk', 'proj', 'K'.repeat(30)].join('-');
+      const payloads = [{ kind: 'input', text: `my mail is ${email} and key ${key}` }];
+      await pushOperationalRequestBatch([{ ...baseLog, systemsTrace: { ...trace, payloads } as never }]);
+      const [item] = JSON.parse(fetchMock.mock.calls[0][1].body).requests;
+      expect(item.trace_payloads[0].text).not.toContain(email);
+      expect(item.trace_payloads[0].text).not.toContain(key);
+      expect(item.trace_payloads[0].text).toContain('my mail is');
+    });
+
+    it('the streaming path, which does not know the key, asks as an unknown key (R1-39)', async () => {
+      captureDecision.allow = false;
+      pushOperationalTrace({
+        requestId: 'eng-zdr',
+        endpoint: '/v1/chat/completions',
+        status: 'success',
+        organizationId: 'org-1',
+        trace: { ...trace, payloads: [{ kind: 'output', text: 'answer' }] },
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const [item] = JSON.parse(fetchMock.mock.calls[0][1].body).requests;
+      expect(item).not.toHaveProperty('trace_payloads');
+      expect(captureDecision.seen).toEqual([{ organizationId: 'org-1', apiKeyId: undefined, apiKeyUnknown: true }]);
     });
 
     it('pushOperationalTrace posts one item for the streaming path and is a no-op without env', async () => {

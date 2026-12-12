@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Pure helper extracted so Tier 1's RunwayML hook (LOTE AZ, 2026-09-23) is
+ * Pure helper extracted so Tier 1's RunwayML hook (2026-09-23) is
  * unit-testable without exercising the whole `discoverAllModels()` pipeline.
  * Called from `central-model-discovery-service.ts#addCatalogProviderSources()`'s
  * execution-only pinned-fallback closure, once per emitted RunwayML model,

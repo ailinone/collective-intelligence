@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Collective Intelligence
 
+> **STATUS (2026-11-28): the comparative claims in this document ("outperforms", "superiority", benchmark figures) are NOT established.** The only comparison against frontier models that was published (July 2026) is corrected and withdrawn, and the April figures cannot be recomputed from this repository: see `reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md` and `docs/ARTICLE-CI-BENCHMARK.md`. Each public numeric claim is mapped to its evidence artifact, with status, in `reports/evidence/claims.yaml`. The own model family (`ailin-1`) has no trained weights, and no coordinator ensemble is in operation (`model-stack/README.md`).
+
+
 Collective Intelligence (CI) in this project means multiple actors contributing to one governed result:
 
 - users and applications
@@ -79,9 +82,14 @@ Collective Intelligence is grounded in established theory:
 From Ailin's benchmark v3 (2,394 executions across 66 tasks; experiment
 `5cf023a1` — preliminary, see caveats):
 
-- **Orchestration gain (strongest finding)**: collective orchestration over
-  budget models scored **+77% quality vs the same budget models alone**
-  (0.698 vs 0.394, Cohen's d = 0.919 — large effect)
+- **Orchestration gain (RETRACTED 2026-11-28, not a finding)**: the April
+  v3 run reported **+77% quality** for collective orchestration over budget
+  models alone (0.698 vs 0.394, Cohen's d = 0.919). The collective arm used
+  strong models and the comparison arm used two budget models, so the gap
+  does not isolate orchestration; against the Tier 1 singles the same run
+  reports d = 0.052, p = 0.706 (negligible). Raw data are not in the
+  repository: NOT VERIFIABLE. See the status note of
+  `docs/ARTICLE-CI-BENCHMARK.md`.
 - **Consensus Strategy**: 0.863 average quality on completed runs — above
   every individual Tier 1 model measured (GPT-5.4: 0.631, Grok-4: 0.724) —
   but on a small sample (n=12) with a low completion rate during the

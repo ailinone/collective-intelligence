@@ -38,7 +38,15 @@
  *     Histogram of the ensemble's winner-share confidence per success
  *     call. Shape of this distribution tells us whether the cascade is
  *     short-circuiting too aggressively (left-skewed at 1.0) or never
- *     converging (centered around 0.5).
+ *     converging (centered around 0.5). It mixes confidence kinds, and in
+ *     teacher-proxy mode the values are the teacher's self-report or a fixed
+ *     default, not winner-share, so read it together with the series below.
+ *
+ *   coord_ensemble_shadow_confidence_kind_total{strategy, decisionType, confidenceKind}
+ *     Count of successful shadow calls by what their confidence is:
+ *     self_reported_llm | heuristic | vote_share | calibrated | unknown.
+ *     `unknown` covers producers that predate the field. Observability only:
+ *     nothing reads it to decide.
  *
  * Naming: prefix `coord_ensemble_shadow_` so a single Grafana panel
  * query (`coord_ensemble_shadow_*`) brings everything related into one
@@ -46,6 +54,7 @@
  */
 
 import promClient from 'prom-client';
+import { resolveEnsembleConfidenceKind } from './ensemble-coordinator-types';
 import type { ShadowEnsembleSnapshot } from './ensemble-coordinator-shadow';
 
 function getOrCreate<T extends promClient.Metric>(name: string, createFn: () => T): T {
@@ -98,6 +107,16 @@ const shadowConfidence = getOrCreate(
     })
 );
 
+const shadowConfidenceKindTotal = getOrCreate(
+  'coord_ensemble_shadow_confidence_kind_total',
+  () =>
+    new promClient.Counter({
+      name: 'coord_ensemble_shadow_confidence_kind_total',
+      help: 'Successful shadow calls by the kind of their confidence value.',
+      labelNames: ['strategy', 'decisionType', 'confidenceKind'],
+    })
+);
+
 /**
  * Single entry point — strategies pass the snapshot from
  * `onShadowResult`, this module records every relevant metric. Pure
@@ -122,6 +141,12 @@ export function recordShadowMetrics(
     if (snapshot.confidence !== undefined) {
       shadowConfidence.observe(labels, snapshot.confidence);
     }
+    // Resolved through the closed vocabulary so the label can only take one of
+    // five values, whatever a producer sent.
+    shadowConfidenceKindTotal.inc({
+      ...labels,
+      confidenceKind: resolveEnsembleConfidenceKind(snapshot.confidenceKind),
+    });
     if (snapshot.divergence) {
       shadowRoleMatchTotal.inc({
         ...labels,

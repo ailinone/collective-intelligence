@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "description": "Recorded selector inputs (R1-16). Each scenario is the set of signals the model selector reads for a candidate (runtime performance summary, core tracker error rate, balance, provider) and the ordering any correct selector must produce. Values are synthetic and chosen so that one candidate dominates on the signal under test; nothing here was captured from customer traffic.",
+  "scenarios": [
+    {
+      "id": "success-and-quality-dominate",
+      "criteria": { "taskType": "code-generation" },
+      "candidates": [
+        { "id": "vendor-a/strong", "provider": "openai", "balance": "has-credits",
+          "runtime": { "successRate": 0.97, "avgResponseTime": 2500, "avgCost": 0.002, "avgQualityScore": 0.92, "reliability": 0.95, "sampleSize": 120 } },
+        { "id": "vendor-b/weak", "provider": "anthropic", "balance": "has-credits",
+          "runtime": { "successRate": 0.55, "avgResponseTime": 2500, "avgCost": 0.002, "avgQualityScore": 0.41, "reliability": 0.5, "sampleSize": 120 } }
+      ],
+      "expectedOrder": ["vendor-a/strong", "vendor-b/weak"]
+    },
+    {
+      "id": "broken-model-sinks",
+      "criteria": { "taskType": "general" },
+      "candidates": [
+        { "id": "vendor-c/broken", "provider": "openai", "balance": "has-credits",
+          "core": { "errorRate": 0.9, "sampleCount": 8 },
+          "runtime": { "successRate": 0.99, "avgResponseTime": 1000, "avgCost": 0.001, "avgQualityScore": 0.95, "reliability": 0.98, "sampleSize": 60 } },
+        { "id": "vendor-d/healthy", "provider": "google", "balance": "has-credits",
+          "core": { "errorRate": 0.02, "sampleCount": 40 },
+          "runtime": { "successRate": 0.9, "avgResponseTime": 1500, "avgCost": 0.001, "avgQualityScore": 0.8, "reliability": 0.88, "sampleSize": 60 } }
+      ],
+      "expectedOrder": ["vendor-d/healthy", "vendor-c/broken"]
+    },
+    {
+      "id": "cheaper-wins-at-equal-quality",
+      "criteria": { "taskType": "analysis" },
+      "candidates": [
+        { "id": "vendor-e/pricey", "provider": "openai", "balance": "has-credits",
+          "runtime": { "successRate": 0.95, "avgResponseTime": 2000, "avgCost": 0.08, "avgQualityScore": 0.85, "reliability": 0.93, "sampleSize": 80 } },
+        { "id": "vendor-f/cheap", "provider": "openai", "balance": "has-credits",
+          "runtime": { "successRate": 0.95, "avgResponseTime": 2000, "avgCost": 0.0008, "avgQualityScore": 0.85, "reliability": 0.93, "sampleSize": 80 } }
+      ],
+      "expectedOrder": ["vendor-f/cheap", "vendor-e/pricey"]
+    },
+    {
+      "id": "no-credits-is-last-resort",
+      "criteria": { "taskType": "reasoning" },
+      "candidates": [
+        { "id": "vendor-g/dry", "provider": "openai", "balance": "no-credits",
+          "runtime": { "successRate": 0.95, "avgResponseTime": 2000, "avgCost": 0.002, "avgQualityScore": 0.9, "reliability": 0.93, "sampleSize": 80 } },
+        { "id": "vendor-h/funded", "provider": "anthropic", "balance": "has-credits",
+          "runtime": { "successRate": 0.93, "avgResponseTime": 2000, "avgCost": 0.002, "avgQualityScore": 0.88, "reliability": 0.91, "sampleSize": 80 } }
+      ],
+      "expectedOrder": ["vendor-h/funded", "vendor-g/dry"]
+    },
+    {
+      "id": "speed-preference-picks-the-fast-one",
+      "criteria": { "taskType": "qa", "preferSpeed": true },
+      "candidates": [
+        { "id": "vendor-i/slow", "provider": "google", "balance": "has-credits",
+          "runtime": { "successRate": 0.95, "avgResponseTime": 16000, "avgCost": 0.002, "avgQualityScore": 0.88, "reliability": 0.93, "sampleSize": 80 } },
+        { "id": "vendor-j/quick", "provider": "google", "balance": "has-credits",
+          "runtime": { "successRate": 0.95, "avgResponseTime": 700, "avgCost": 0.002, "avgQualityScore": 0.88, "reliability": 0.93, "sampleSize": 80 } }
+      ],
+      "expectedOrder": ["vendor-j/quick", "vendor-i/slow"]
+    },
+    {
+      "id": "measured-beats-unmeasured",
+      "criteria": { "taskType": "documentation" },
+      "candidates": [
+        { "id": "vendor-k/unknown", "provider": "openai", "balance": "unknown",
+          "runtime": { "successRate": 0, "avgResponseTime": 0, "avgCost": 0, "avgQualityScore": 0, "reliability": 0, "sampleSize": 0 } },
+        { "id": "vendor-l/measured", "provider": "openai", "balance": "has-credits",
+          "runtime": { "successRate": 0.94, "avgResponseTime": 1800, "avgCost": 0.002, "avgQualityScore": 0.86, "reliability": 0.92, "sampleSize": 90 } }
+      ],
+      "expectedOrder": ["vendor-l/measured", "vendor-k/unknown"]
+    }
+  ]
+}

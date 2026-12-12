@@ -32,7 +32,7 @@
  *   - Real provider calls take minutes and cost money.
  *   - The benchmark needs stable production-like infrastructure, which
  *     unit test runners do not have.
- *   - Keeping it as a CLI matches the Lote 3 design contract: "the harness
+ *   - Keeping it as a CLI matches the phase 3 design contract: "the harness
  *     is a tool, not an automated toggle".
  *
  * To extend the task suite (recommended for a real run):
@@ -41,7 +41,7 @@
  *   2. Replace `REPRESENTATIVE_TASKS` below with the union.
  *   3. Rerun.
  *
- * Status note: the in-session audit run that produced Lote 3 built this
+ * Status note: the in-session audit run that produced phase 3 built this
  * harness but could not execute it from the developer environment that had
  * no provider credentials. The file has been left as a committable runner
  * so any operator with staging credentials can execute it on demand with

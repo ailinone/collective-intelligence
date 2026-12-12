@@ -9,7 +9,7 @@
 
 /**
  * Unit tests for AnthropicAdapter prompt-caching minimum-size gating
- * (LOTE AX, 2026-09).
+ * (2026-09).
  *
  * Anthropic's own documented minimum cacheable prompt length is real,
  * model-tier-dependent, and enforced silently: a `cache_control` block below
@@ -81,7 +81,7 @@ function systemOfTokens(tokens: number): string {
   return 'x'.repeat(tokens * 4 + 40);
 }
 
-describe('AnthropicAdapter — prompt-caching minimum-size gating (LOTE AX)', () => {
+describe('AnthropicAdapter — prompt-caching minimum-size gating', () => {
   it('omits cache_control when the system prefix is below the model minimum (Sonnet 5: 1,024 tokens)', async () => {
     const { adapter, calls } = buildAdapter();
     await adapter.chatCompletion(

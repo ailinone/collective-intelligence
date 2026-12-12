@@ -29,7 +29,8 @@ const ORCH = join(__dirname, '..');
 const read = (rel: string): string => readFileSync(join(ORCH, rel), 'utf8');
 
 const baseStrategy = read('base-strategy.ts');
-const chatRoutes = read(join('..', '..', 'routes', 'chat', 'chat-routes.ts'));
+// The streaming fast path now lives in the single-model stream module.
+const chatRoutes = read(join('streaming', 'single-model-stream.ts'));
 const collectives = [
   'strategies/quality-multipass-strategy.ts',
   'strategies/debate-strategy.ts',

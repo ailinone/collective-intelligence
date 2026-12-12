@@ -96,7 +96,13 @@ export {
 // A.3: Reward hacking detection
 export {
   RewardHackingDetector,
+  RewardHackingDetectorRegistry,
   getRewardHackingDetector,
+  getRewardHackingMitigationMode,
+  rewardHackingKey,
+  type RewardHackingMitigationAction,
+  type RewardHackingMitigationMode,
+  type RewardHackingMitigationResult,
   type RewardHackingReport,
 } from './reward-hacking-detector';
 

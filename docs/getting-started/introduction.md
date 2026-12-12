@@ -11,6 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Introduction
 
+> **STATUS (2026-11-28): the comparative claims in this document ("outperforms", "superiority", benchmark figures) are NOT established.** The only comparison against frontier models that was published (July 2026) is corrected and withdrawn, and the April figures cannot be recomputed from this repository: see `reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md` and `docs/ARTICLE-CI-BENCHMARK.md`. Each public numeric claim is mapped to its evidence artifact, with status, in `reports/evidence/claims.yaml`. The own model family (`ailin-1`) has no trained weights, and no coordinator ensemble is in operation (`model-stack/README.md`).
+
+
 Ailin¹ Collective Intelligence (CI) API is a state-of-the-art orchestration platform powered by proprietary Ailin intelligence. It coordinates 1,251 AI models from 15+ providers worldwide, making real-time decisions about which strategies and models maximize quality, cost efficiency, and resilience for each request.
 
 Standard OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/responses`, `/v1/models`, `/v1/embeddings`) are preserved for seamless integration, while the platform adds:
@@ -29,7 +32,10 @@ statistically significant** (p=0.706) and awaits the v4 re-run:
 
 - **Orchestration multiplies cheap models**: collective strategies over
   budget models scored **+77% quality versus the same models alone**
-  (Cohen's d = 0.919) — the strongest, most robust finding to date
+  (Cohen's d = 0.919) — **retracted 2026-11-28: not a finding.** The
+  collective arm used strong models, so the gap does not isolate
+  orchestration, and the raw data are not in the repository (NOT
+  VERIFIABLE); see the status note of `docs/ARTICLE-CI-BENCHMARK.md`
 - **Consensus (0.863 avg quality, small sample)** scored above every
   individual Tier 1 model measured when it completed; **Debate (0.780)** is
   the best quality-reliability trade-off among collective strategies

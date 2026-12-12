@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Capability-attribute persistence overlay — LOTE AZ (2026-09-23).
+ * Capability-attribute persistence overlay (2026-09-23).
  *
  * `ProviderCatalogEntry.capabilityAttributes` (provider-catalog.types.ts) is
  * a static, compiled TS literal — nothing at runtime can write to it. This

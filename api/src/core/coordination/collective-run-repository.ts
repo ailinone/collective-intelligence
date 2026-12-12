@@ -31,11 +31,13 @@
 import { Prisma } from '@/generated/prisma/index.js';
 import { prisma } from '@/database/client';
 import { logger } from '@/utils/logger';
+import { redactPii } from './signal-validator';
 import type {
   CoordinationConfig,
   CoordinationResult,
   CoordinationSignal,
   CoordinationState,
+  SignalParentRef,
 } from './coordination-types';
 import type { CollectiveSpan } from './collective-trace';
 import type { ShadowEnsembleSnapshot } from './ensemble-coordinator-shadow';
@@ -88,6 +90,11 @@ export interface CollectiveSignalRecord {
   modelId: string;
   providerId: string;
   role: string | null;
+  /** 0007a — 0-based position in the strategy's execution pool (null for
+   *  out-of-pool roles and rows persisted before the column existed). */
+  participantIndex: number | null;
+  /** 0007b — textual parent edges [{round, agentId}]; null = no basis. */
+  parents: Prisma.JsonValue;
   decisionType: string;
   decisionValue: Prisma.JsonValue;
   decisionConfidence: number;
@@ -98,6 +105,21 @@ export interface CollectiveSignalRecord {
   outputTokens: number | null;
   costUsd: number | null;
   createdAt: Date;
+}
+
+// ─── PII redaction at the durable boundary (CI-CHAT-0023) ───────────────
+
+/**
+ * Every strategy-derived free-text field stored in `decision_value` or
+ * `decision_rationale` passes through `redactPii` before it reaches the
+ * durable layer. The sensitivity path already redacts via
+ * `validateCoordinationSignal`; these builders receive raw strategy
+ * output, so the redaction happens here instead. No truncation — model
+ * outputs are stored in full today and redaction is length-preserving
+ * modulo pattern replacement.
+ */
+function redactPersistedText(text: string): string {
+  return redactPii(text).redacted;
 }
 
 // ─── Type-safe coercions ────────────────────────────────────────────────
@@ -139,6 +161,75 @@ function asJsonInput(value: unknown): Prisma.InputJsonValue {
   const serialized = JSON.stringify(value ?? null);
   const parsed: unknown = JSON.parse(serialized);
   return parsed as Prisma.InputJsonValue;
+}
+
+/**
+ * 0007b — serialize derived parent edges. No basis to derive →
+ * `undefined` (key omitted → SQL NULL, matching Prisma 7's nullable-JSON
+ * input contract); `[]` (explicit root) is stored as `[]`.
+ */
+function parentsToJson(refs: SignalParentRef[] | null): Prisma.InputJsonValue | undefined {
+  return refs ? asJsonInput(refs) : undefined;
+}
+
+/**
+ * 0007b — shape-guard the explicit `s.parents` on the family path
+ * (defense-in-depth parity with deriveGenericParents): valid
+ * `{round, agentId}` refs survive, malformed entries are dropped, an
+ * empty array stays an explicit root, and a list with zero valid refs
+ * becomes `null` (no basis — the family path has no round-N-1
+ * derivation to fall back on).
+ */
+function sanitizeFamilyParents(
+  parents: ReadonlyArray<SignalParentRef> | undefined
+): SignalParentRef[] | null {
+  if (!parents || !Array.isArray(parents)) return null;
+  if (parents.length === 0) return [];
+  const valid = parents.filter(isValidParentRef);
+  return valid.length > 0 ? valid : null;
+}
+
+/**
+ * Shape guard for the `s.parents` passthrough: a ref is only persisted
+ * if it is a `{round, agentId}` pair that can resolve against the run's
+ * signals. Malformed entries are dropped rather than written to JSONB —
+ * the composite `(round, agentId)` contract in coordination-types is
+ * what downstream DAG reconstruction relies on.
+ */
+export function isValidParentRef(r: unknown): r is SignalParentRef {
+  return (
+    typeof r === 'object' &&
+    r !== null &&
+    typeof (r as SignalParentRef).round === 'number' &&
+    Number.isFinite((r as SignalParentRef).round) &&
+    typeof (r as SignalParentRef).agentId === 'string' &&
+    (r as SignalParentRef).agentId.length > 0
+  );
+}
+
+/**
+ * 0007b — parent edges for the generic (sensitivity-consensus) path,
+ * derived in the builder so strategies stay untouched. An explicit
+ * `s.parents` passes through (shape-validated; `[]` stays an explicit
+ * root); otherwise round N links to every signal of round N-1
+ * (round 1 is a root with no derivable basis).
+ */
+function deriveGenericParents(
+  signals: ReadonlyArray<CoordinationSignal>,
+  s: CoordinationSignal
+): SignalParentRef[] | null {
+  if (s.parents && Array.isArray(s.parents)) {
+    if (s.parents.length === 0) return s.parents;
+    const valid = s.parents.filter(isValidParentRef);
+    if (valid.length > 0) return valid;
+    // Every entry malformed → no trustworthy explicit basis; fall
+    // through to the round-N−1 derivation so the DAG stays connected.
+  }
+  if (s.round <= 1) return null;
+  const refs = signals
+    .filter((p) => p.round === s.round - 1)
+    .map((p) => ({ round: p.round, agentId: p.agentId }));
+  return refs.length > 0 ? refs : null;
 }
 
 // ─── Mapping helpers ────────────────────────────────────────────────────
@@ -214,6 +305,8 @@ export function buildCollectiveSignalCreatePayloads(
     modelId: s.modelId,
     providerId: s.providerId,
     role: s.role ?? null,
+    participantIndex: s.participantIndex ?? null,
+    parents: parentsToJson(deriveGenericParents(signals, s)),
     decisionType: s.decision.type,
     decisionValue: asJsonInput(s.decision.value),
     decisionConfidence: new Prisma.Decimal(s.decision.confidence.toFixed(2)),
@@ -401,6 +494,32 @@ export function buildTriRoleRunCreatePayload(
 }
 
 /**
+ * 0007b — parent edges mirroring tri-role's exact prompt-visibility
+ * rules (buildSolverRequest/buildAuditorRequest): the planner is always
+ * in context; an auditor at turn k sees the planner and the solver's
+ * turn k-1 output; a solver at turn k ≥ 3 sees the planner plus the
+ * auditor's turn k-1 feedback ONLY when that verdict said `revise`
+ * (the feedback block is conditional on REVISE — the verdict lives on
+ * the PREVIOUS auditor turn of the transcript, not on the solver's).
+ */
+function deriveTriRoleParents(
+  transcript: ReadonlyArray<TriRoleTurnInput>,
+  t: TriRoleTurnInput
+): SignalParentRef[] {
+  const planner: SignalParentRef = { round: 1, agentId: 'planner-turn-1' };
+  if (t.role === 'planner') return [];
+  if (t.role === 'auditor') {
+    return [planner, { round: t.turn - 1, agentId: `solver-turn-${t.turn - 1}` }];
+  }
+  const parents: SignalParentRef[] = [planner];
+  const prevAuditor = transcript.find((p) => p.role === 'auditor' && p.turn === t.turn - 1);
+  if (prevAuditor?.verdict?.status === 'revise') {
+    parents.push({ round: t.turn - 1, agentId: `auditor-turn-${t.turn - 1}` });
+  }
+  return parents;
+}
+
+/**
  * Build the tri-role per-turn `CollectiveSignal` create payloads. Pure
  * function — exported for testability.
  */
@@ -413,12 +532,12 @@ export function buildTriRoleSignalCreatePayloads(
     const decisionType = t.role === 'auditor' && t.verdict ? `verdict-${t.verdict.status}` : t.role;
 
     const decisionValue: Record<string, unknown> = {
-      responseText: t.responseText,
+      responseText: redactPersistedText(t.responseText),
       ...(t.verdict
         ? {
             verdict: {
               status: t.verdict.status,
-              feedback: t.verdict.feedback,
+              feedback: redactPersistedText(t.verdict.feedback),
               inferred: t.verdict.inferred,
             },
           }
@@ -427,7 +546,7 @@ export function buildTriRoleSignalCreatePayloads(
       // downstream trainer doesn't need to cross-reference the
       // metadata.collectiveTraceSpans array to recover it.
       ...(t.schedulerName ? { schedulerName: t.schedulerName } : {}),
-      ...(t.decisionReason ? { decisionReason: t.decisionReason } : {}),
+      ...(t.decisionReason ? { decisionReason: redactPersistedText(t.decisionReason) } : {}),
       // Phase 2c shadow ensemble — null when shadow disabled/timed-out
       // /errored OR for non-turn-1 turns of tri-role (we only fire
       // shadow on turn 1). Null is preserved (not omitted) so F3.3
@@ -441,6 +560,7 @@ export function buildTriRoleSignalCreatePayloads(
       modelId: t.modelId,
       providerId: t.providerId,
       role: t.role,
+      parents: parentsToJson(deriveTriRoleParents(transcript, t)),
       decisionType,
       decisionValue: asJsonInput(decisionValue),
       // tri-role decisions are deterministic from the role + transcript
@@ -448,7 +568,7 @@ export function buildTriRoleSignalCreatePayloads(
       // verdicts we lower the confidence to 0.5 so the trainer can
       // weight uncertain signals down.
       decisionConfidence: new Prisma.Decimal(t.verdict?.inferred ? '0.50' : '1.00'),
-      decisionRationale: t.verdict?.feedback ?? null,
+      decisionRationale: t.verdict ? redactPersistedText(t.verdict.feedback) : null,
       sensitivities: asJsonInput([]),
       latencyMs: t.durationMs,
       inputTokens: t.inputTokens,
@@ -540,6 +660,8 @@ export interface DebateSignalInput {
   modelId: string;
   providerId: string;
   role: 'debater' | 'moderator';
+  /** 0007a — 0-based position within the round's fan-out (debaters only). */
+  participantIndex?: number;
   /**
    * `'opening'`     — opening statement (round 1)
    * `'response'`    — response to other debaters (round ≥ 2)
@@ -643,25 +765,54 @@ export function buildDebateRunCreatePayload(
   };
 }
 
+/**
+ * Single source of the debate agentId convention — used by BOTH the
+ * payload builder and parent derivation so the two can never diverge.
+ */
+function debateAgentId(s: DebateSignalInput): string {
+  return `${s.role}-${s.agentName}-round-${s.round}`;
+}
+
+/**
+ * 0007b — parent edges mirroring debate's actual context assembly:
+ * openings are roots; responses AND the moderator synthesis both consume
+ * the FULL debate history — buildDebateHistory injects every position of
+ * every prior round into the prompt (a response additionally quotes a
+ * `respondingTo` excerpt, which is among those signals). Parents are
+ * therefore every debater signal of strictly earlier rounds.
+ */
+function deriveDebateParents(
+  signals: ReadonlyArray<DebateSignalInput>,
+  s: DebateSignalInput
+): SignalParentRef[] | null {
+  if (s.decisionType === 'opening') return [];
+  const refs = signals
+    .filter((p) => p.role === 'debater' && p.round < s.round)
+    .map((p) => ({ round: p.round, agentId: debateAgentId(p) }));
+  return refs.length > 0 ? refs : null;
+}
+
 export function buildDebateSignalCreatePayloads(
   signals: ReadonlyArray<DebateSignalInput>
 ): ReadonlyArray<Omit<Prisma.CollectiveSignalUncheckedCreateInput, 'runId'>> {
   return signals.map((s) => {
     const decisionValue: Record<string, unknown> = {
-      text: s.text,
+      text: redactPersistedText(s.text),
       ...(s.respondingTo ? { respondingTo: s.respondingTo } : {}),
       ...(s.schedulerName ? { schedulerName: s.schedulerName } : {}),
-      ...(s.decisionReason ? { decisionReason: s.decisionReason } : {}),
+      ...(s.decisionReason ? { decisionReason: redactPersistedText(s.decisionReason) } : {}),
       // Phase 2c shadow ensemble — only the synthesis signal carries a
       // non-null snapshot (mirrors moderatorScheduler/moderatorReason).
       ...(s.shadowEnsemble !== undefined ? { shadowEnsemble: s.shadowEnsemble } : {}),
     };
     return {
       round: s.round,
-      agentId: `${s.role}-${s.agentName}-round-${s.round}`,
+      agentId: debateAgentId(s),
       modelId: s.modelId,
       providerId: s.providerId,
       role: s.role,
+      participantIndex: s.participantIndex ?? null,
+      parents: parentsToJson(deriveDebateParents(signals, s)),
       decisionType: s.decisionType,
       decisionValue: asJsonInput(decisionValue),
       // Debate signals are model outputs without an explicit confidence
@@ -745,6 +896,9 @@ export interface ExpertPanelSignalInput {
   modelId: string;
   providerId: string;
   role: 'expert' | 'reviewer' | 'coordinator';
+  /** 0007a — 0-based position in the experts array (experts and
+   *  reviewers share the pool; unset for the coordinator). */
+  participantIndex?: number;
   decisionType: 'expert-opinion' | 'cross-review' | 'synthesis';
   text: string;
   /** Domain assigned to the expert (consultations only). */
@@ -822,25 +976,61 @@ export function buildExpertPanelRunCreatePayload(
   };
 }
 
+/**
+ * Single source of the expert-panel agentId convention — used by BOTH
+ * the payload builder and parent derivation so the two can never
+ * diverge.
+ */
+function expertPanelAgentId(s: ExpertPanelSignalInput): string {
+  return `${s.role}-${s.agentName}-round-${s.round}`;
+}
+
+/**
+ * 0007b — parent edges mirroring expert-panel's context assembly.
+ * Resolved by role/decisionType, never by hard-coded round (the
+ * synthesis lands on round 2 or 3 depending on crossReviewEnabled):
+ * consultations are roots; a cross-review's parent is the consultation
+ * of the expert it reviewed; the coordinator synthesis consumes ONLY
+ * the consultation opinions — cross-reviews never enter it.
+ */
+function deriveExpertPanelParents(
+  signals: ReadonlyArray<ExpertPanelSignalInput>,
+  s: ExpertPanelSignalInput
+): SignalParentRef[] | null {
+  if (s.decisionType === 'expert-opinion') return [];
+  if (s.decisionType === 'cross-review') {
+    if (!s.reviewedExpert) return null;
+    const target = signals.find(
+      (p) => p.decisionType === 'expert-opinion' && p.agentName === s.reviewedExpert
+    );
+    return target ? [{ round: target.round, agentId: expertPanelAgentId(target) }] : null;
+  }
+  return signals
+    .filter((p) => p.decisionType === 'expert-opinion')
+    .map((p) => ({ round: p.round, agentId: expertPanelAgentId(p) }));
+}
+
 export function buildExpertPanelSignalCreatePayloads(
   signals: ReadonlyArray<ExpertPanelSignalInput>
 ): ReadonlyArray<Omit<Prisma.CollectiveSignalUncheckedCreateInput, 'runId'>> {
   return signals.map((s) => {
     const decisionValue: Record<string, unknown> = {
-      text: s.text,
+      text: redactPersistedText(s.text),
       ...(s.domain ? { domain: s.domain } : {}),
       ...(s.reviewedExpert ? { reviewedExpert: s.reviewedExpert } : {}),
       ...(s.schedulerName ? { schedulerName: s.schedulerName } : {}),
-      ...(s.decisionReason ? { decisionReason: s.decisionReason } : {}),
+      ...(s.decisionReason ? { decisionReason: redactPersistedText(s.decisionReason) } : {}),
       // Phase 2c shadow ensemble — only the synthesis signal carries it.
       ...(s.shadowEnsemble !== undefined ? { shadowEnsemble: s.shadowEnsemble } : {}),
     };
     return {
       round: s.round,
-      agentId: `${s.role}-${s.agentName}-round-${s.round}`,
+      agentId: expertPanelAgentId(s),
       modelId: s.modelId,
       providerId: s.providerId,
       role: s.role,
+      parents: parentsToJson(deriveExpertPanelParents(signals, s)),
+      participantIndex: s.participantIndex ?? null,
       decisionType: s.decisionType,
       decisionValue: asJsonInput(decisionValue),
       decisionConfidence: new Prisma.Decimal('1.00'),
@@ -900,6 +1090,200 @@ export async function persistExpertPanelRun(
   }
 }
 
+// ─── Wave-3 family persistence (CI-CHAT-0018) ───────────────────────────
+
+/**
+ * One participant contribution inside a wave-3 family strategy
+ * (war-room, devil-advocate-consensus, safety-quorum, persona-exploration,
+ * blind-debate). Normalized structural shape so the repository stays
+ * decoupled from each strategy's internal execution types.
+ */
+export interface FamilySignalInput {
+  /** 1-based execution round (blind-debate is single-round; war-room uses phases). */
+  round: number;
+  agentName: string;
+  modelId: string;
+  providerId: string;
+  role: string;
+  decisionType: string;
+  /** Raw model output — redacted via redactPii before storage (0023 parity). */
+  text: string;
+  /** 0007a — 0-based position within the round's fan-out. */
+  participantIndex?: number;
+  /** Explicit parent edges (e.g. hierarchical dependsOn); omitted → null (no basis). */
+  parents?: ReadonlyArray<SignalParentRef>;
+  durationMs?: number;
+  costUsd?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  decisionConfidence?: number;
+  decisionRationale?: string;
+}
+
+export interface PersistFamilyRunInput {
+  organizationId: string;
+  requestId?: string;
+  /**
+   * Optional caller-supplied runId (must be a UUID — the column is
+   * @db.Uuid). When omitted the DB default gen_random_uuid() generates it.
+   */
+  runId?: string;
+  strategy: string;
+  rounds: number;
+  stopReason: string;
+  totalCostUsd: number;
+  totalLatencyMs: number;
+  totalTokens: number;
+  /** Defaults to 1 when stopReason === 'completed', else 0 (debate semantics). */
+  convergenceScore?: number;
+  finalDecisionType?: string;
+  finalConfidence?: number;
+  config?: Record<string, unknown>;
+  participatingModels: ReadonlyArray<{ modelId: string; modelName: string; providerId: string }>;
+  /** Extra strategy-specific metadata merged under metadata (spans take precedence). */
+  metadata?: Record<string, unknown>;
+  traceSpans?: ReadonlyArray<CollectiveSpan>;
+  signals: ReadonlyArray<FamilySignalInput>;
+}
+
+function familyAgentId(s: FamilySignalInput): string {
+  return `${s.role}-${s.agentName}-round-${s.round}`;
+}
+
+/**
+ * Build the `CollectiveRun` create payload for a wave-3 family run. Pure —
+ * exported for unit-testability of the mapping logic.
+ */
+export function buildFamilyRunCreatePayload(
+  input: PersistFamilyRunInput
+): Prisma.CollectiveRunUncheckedCreateInput {
+  const convergence = input.convergenceScore ?? (input.stopReason === 'completed' ? 1 : 0);
+
+  return {
+    organizationId: input.organizationId,
+    requestId: input.requestId ?? null,
+    strategy: input.strategy,
+    config: asJsonInput(input.config ?? {}),
+    rounds: input.rounds,
+    stopReason: input.stopReason,
+    convergenceScore: new Prisma.Decimal(convergence.toFixed(3)),
+    decisionFlipRate: new Prisma.Decimal('0.000'),
+    dissent: new Prisma.Decimal('0.000'),
+    totalCostUsd: new Prisma.Decimal(input.totalCostUsd.toFixed(6)),
+    totalLatencyMs: Math.round(input.totalLatencyMs),
+    totalTokens: Math.round(input.totalTokens),
+    finalDecisionType: input.finalDecisionType ?? 'synthesis',
+    finalConfidence: new Prisma.Decimal((input.finalConfidence ?? 1).toFixed(2)),
+    metadata: asJsonInput({
+      participatingModels: input.participatingModels,
+      ...(input.metadata ?? {}),
+      ...(input.traceSpans && input.traceSpans.length > 0
+        ? { collectiveTraceSpans: input.traceSpans.map((s) => ({ ...s })) }
+        : {}),
+    }),
+  };
+}
+
+/**
+ * Build the per-signal `CollectiveSignal` create payloads for a wave-3
+ * family run. Free-text fields pass through redactPersistedText.
+ */
+export function buildFamilySignalCreatePayloads(
+  signals: ReadonlyArray<FamilySignalInput>
+): ReadonlyArray<Omit<Prisma.CollectiveSignalUncheckedCreateInput, 'runId'>> {
+  return signals.map((s) => ({
+    round: s.round,
+    agentId: familyAgentId(s),
+    modelId: s.modelId,
+    providerId: s.providerId,
+    role: s.role,
+    participantIndex: s.participantIndex ?? null,
+    parents: parentsToJson(sanitizeFamilyParents(s.parents)),
+    decisionType: s.decisionType,
+    decisionValue: asJsonInput({ text: redactPersistedText(s.text) }),
+    decisionConfidence: new Prisma.Decimal((s.decisionConfidence ?? 1).toFixed(2)),
+    decisionRationale: s.decisionRationale ? redactPersistedText(s.decisionRationale) : null,
+    sensitivities: asJsonInput([]),
+    latencyMs: s.durationMs ?? null,
+    inputTokens: s.inputTokens ?? null,
+    outputTokens: s.outputTokens ?? null,
+    costUsd: new Prisma.Decimal((s.costUsd ?? 0).toFixed(6)),
+  }));
+}
+
+/**
+ * Persist a wave-3 family run + per-signal audit trail. Same gating and
+ * best-effort contract as persistCollectiveRun / persistDebateRun /
+ * persistTriRoleRun / persistExpertPanelRun: any failure is logged and
+ * returns null without blocking the orchestration response.
+ */
+export async function persistFamilyRun(
+  input: PersistFamilyRunInput
+): Promise<{ runId: string } | null> {
+  if (!input.organizationId) {
+    log.warn('persistFamilyRun: missing organizationId — skipping persist');
+    return null;
+  }
+
+  // CI-CHAT-0018 residue fix: the old default `family-<nanoid>` is not a UUID,
+  // so tx.collectiveRun.create({ id }) always failed with 22P02 and was
+  // swallowed by the catch — wave-3 family runs never persisted at all.
+  // Caller-supplied ids go into a @db.Uuid column: reject non-UUIDs up front.
+  if (
+    input.runId &&
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.runId)
+  ) {
+    log.warn(
+      { organizationId: input.organizationId, strategy: input.strategy, runId: input.runId },
+      'persistFamilyRun: runId is not a UUID — skipping persist'
+    );
+    return null;
+  }
+
+  try {
+    const runPayload = buildFamilyRunCreatePayload(input);
+    const signalPayloads = buildFamilySignalCreatePayloads(input.signals);
+
+    const result = await prisma.$transaction(async (tx) => {
+      // No caller id → omit `id` so the @db.Uuid column default
+      // (gen_random_uuid()) generates a valid one.
+      const run = await tx.collectiveRun.create({
+        data: input.runId ? { ...runPayload, id: input.runId } : runPayload,
+      });
+      if (signalPayloads.length > 0) {
+        await tx.collectiveSignal.createMany({
+          data: signalPayloads.map((p) => ({ ...p, runId: run.id })),
+        });
+      }
+      return { runId: run.id };
+    });
+
+    log.info(
+      {
+        runId: result.runId,
+        organizationId: input.organizationId,
+        strategy: input.strategy,
+        signalCount: signalPayloads.length,
+        rounds: input.rounds,
+        stopReason: input.stopReason,
+      },
+      'FamilyRun persisted'
+    );
+
+    return result;
+  } catch (error) {
+    log.warn(
+      {
+        organizationId: input.organizationId,
+        strategy: input.strategy,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      'persistFamilyRun failed — continuing without persistence'
+    );
+    return null;
+  }
+}
+
 /**
  * Fetch a run by id, ENFORCING tenant isolation. Returns `null` when
  * the row does not exist OR when the org id does not match — the two
@@ -952,6 +1336,8 @@ export async function getCollectiveRun(
       modelId: s.modelId,
       providerId: s.providerId,
       role: s.role,
+      participantIndex: s.participantIndex ?? null,
+      parents: s.parents,
       decisionType: s.decisionType,
       decisionValue: s.decisionValue,
       decisionConfidence: toFiniteNumber(s.decisionConfidence),

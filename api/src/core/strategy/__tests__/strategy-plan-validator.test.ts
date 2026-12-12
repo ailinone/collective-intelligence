@@ -216,6 +216,31 @@ describe('validateStrategyPlan — local_required rule', () => {
     ).toBe(true);
   });
 
+  it('a route with no kind metadata does not count as local (fail closed)', () => {
+    const unknownRoute = validateStrategyPlan(
+      makePlan({ strategy: 'single_best', selectedRouteIds: ['r-unknown'] }),
+      { privacyMode: 'local_required', routeKindById: new Map() }
+    );
+    expect(unknownRoute.valid).toBe(false);
+    expect(unknownRoute.errors).toContain('local_required_route_kind_unknown:r-unknown');
+
+    const noMetadataAtAll = validateStrategyPlan(
+      makePlan({
+        strategy: 'single_best',
+        selectedRouteIds: ['r-local'],
+        fallbackRouteIds: ['r-other'],
+      }),
+      { privacyMode: 'local_required' }
+    );
+    expect(noMetadataAtAll.valid).toBe(false);
+    expect(noMetadataAtAll.errors).toEqual(
+      expect.arrayContaining([
+        'local_required_route_kind_unknown:r-local',
+        'local_required_route_kind_unknown:r-other',
+      ])
+    );
+  });
+
   it('accepts plan with only local routes', () => {
     const v = validateStrategyPlan(
       makePlan({

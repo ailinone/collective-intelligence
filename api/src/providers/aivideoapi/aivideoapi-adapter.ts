@@ -124,6 +124,14 @@ import type {
 } from '@/types/model-client';
 import { narrowAs } from '@/utils/type-guards';
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
+import {
+  readPaidJobControl,
+  resolvePaidPollWindow,
+  throwIfCancelled,
+  waitUnlessCancelled,
+  type PaidJobControl,
+} from '@/utils/paid-job-poll';
 
 export interface AivideoapiAdapterConfig extends BaseProviderConfig {
   baseUrl?: string;
@@ -380,7 +388,13 @@ export class AivideoapiAdapter extends ProviderAdapter {
       );
     }
 
-    const terminal = await this.pollTask(taskId, orchestrationDeadlineAt);
+    markPaidSubmitAccepted();
+
+    const terminal = await this.pollTask(
+      taskId,
+      orchestrationDeadlineAt,
+      readPaidJobControl(options)
+    );
     const status = extractStatus(terminal);
     if (status !== TERMINAL_SUCCESS) {
       const err = terminal.error || terminal.error_code || terminal.errorCode || status || 'unknown';
@@ -467,18 +481,24 @@ export class AivideoapiAdapter extends ProviderAdapter {
    */
   protected async pollTask(
     taskId: string,
-    orchestrationDeadlineAt?: number
+    orchestrationDeadlineAt?: number,
+    control: PaidJobControl = {}
   ): Promise<AivideoapiTaskPayload> {
     const pollStartedAt = Date.now();
-    const ownDeadline = pollStartedAt + this.pollTimeoutMs;
-    const cutShortByOrchestration =
-      typeof orchestrationDeadlineAt === 'number' && orchestrationDeadlineAt < ownDeadline;
-    const deadline = cutShortByOrchestration ? orchestrationDeadlineAt : ownDeadline;
+    const window = resolvePaidPollWindow({
+      ownDeadline: pollStartedAt + this.pollTimeoutMs,
+      orchestrationDeadlineAt,
+      paidJobDeadlineAt: control.paidJobDeadlineAt,
+    });
+    const cutShortByOrchestration = window.bound === 'search_deadline';
+    const deadline = window.deadline;
+    const pollContext = `aivideoapi: task ${taskId}`;
 
     let lastPayload: AivideoapiTaskPayload | undefined;
     let lastError: string | undefined;
 
     for (;;) {
+      throwIfCancelled(control.signal, pollContext);
       try {
         lastPayload = await this.fetchJson<AivideoapiTaskPayload>(
           `/status?uuid=${encodeURIComponent(taskId)}`,
@@ -496,14 +516,16 @@ export class AivideoapiAdapter extends ProviderAdapter {
         const elapsedMs = Date.now() - pollStartedAt;
         const budgetNote = cutShortByOrchestration
           ? `cut short by the overall fallback search deadline (own poll budget is ${this.pollTimeoutMs}ms)`
-          : `${this.pollTimeoutMs}ms poll budget`;
+          : window.bound === 'paid_job_deadline'
+            ? 'paid job deadline'
+            : `${this.pollTimeoutMs}ms poll budget`;
         const lastStatus = lastPayload ? extractStatus(lastPayload) || 'unknown' : 'unknown';
         throw new Error(
           `aivideoapi: task ${taskId} still "${lastStatus}" after ${elapsedMs}ms, ${budgetNote}` +
             (lastError ? ` (last poll error: ${lastError})` : '')
         );
       }
-      await this.sleep(this.pollIntervalMs);
+      await waitUnlessCancelled(this.sleep(this.pollIntervalMs), control.signal, pollContext);
     }
   }
 

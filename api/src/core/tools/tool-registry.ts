@@ -24,7 +24,9 @@
  */
 
 import type { ToolResult, ToolExecutionContext } from '@/services/advanced-tool-execution-service';
+import { withToolExecutionReceipt } from '@/services/tool-execution-service';
 import { logger } from '@/utils/logger';
+import type { ToolRiskClass } from '@/core/agents/policy/tool-risk';
 
 const log = logger.child({ component: 'tool-registry' });
 
@@ -98,12 +100,29 @@ export interface ToolRegistration {
    * (e.g. `code_execute`, whose category is `code` but whose effects are
    * sandboxed) or to force one out.
    *
-   * This replaced a hardcoded three-name allowlist (LOTE AO, 2026-09-05):
+   * This replaced a hardcoded three-name allowlist (2026-09-05):
    * the registry is dynamic — plugins, strategies and MCP servers register
    * into it — so a literal name list could never describe it, and any tool
    * added after the list was written was silently un-recommendable.
    */
   autoRecommendable?: boolean;
+  /**
+   * Explicit per-tool opt-in to automatic server-side execution on a TENANT
+   * request (chat tool loops, bounded agents) — see `isTenantAutoExecutable`.
+   *
+   * Omit to accept the default: only tools whose category has external
+   * effects (`isExternalEffectCategory`) auto-execute for a tenant. Set
+   * `true` only for a tool whose effects never reach the API container's
+   * filesystem or processes (it runs in the isolated sandbox, or is a pure
+   * function). Set `false` to force a tool out regardless of category.
+   */
+  tenantAutoExecute?: boolean;
+  /**
+   * Effects of a call, for the agent tool policy (R3-10, core/agents/policy/tool-risk.ts). Omit to
+   * let the policy derive them from the category and the name; a tool it cannot classify is
+   * treated as irreversible with every external effect.
+   */
+  riskClasses?: readonly ToolRiskClass[];
   /** The handler function */
   handler: ToolHandler;
 }
@@ -224,33 +243,102 @@ export const CHAT_AUTO_EXECUTE_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
   'list_directory',
   'file_search',
   'analyze_codebase',
+
+  // SECURITY (S0-07): further tools that read or write the API container's
+  // own tree, git state or todo file, or spawn `npx` there. Already outside
+  // the tenant allowlist (`isTenantAutoExecutable`); listed so every
+  // name-keyed surface (agentic workflow gate, `allowed_tools`) refuses them
+  // too.
+  'codebase_search',
+  'semantic_search',
+  'git_status',
+  'git_diff',
+  'generate_tests',
+  'detect_errors',
+  'validate_code',
+  'check_todo',
+  'list_todos',
+  'list_workflows',
+  'find_symbol_references',
+  'get_dependency_graph',
 ]);
 
 /**
+ * The single gate for automatic server-side execution of a tool call on a
+ * TENANT request (both chat-completions layers, the bounded agents and their
+ * default tool set). It is an ALLOWLIST: anything not positively admitted is
+ * handed back to the caller (or refused), so a tool registered later stays
+ * tenant-unreachable until it states otherwise.
+ *
+ * Admitted, when not on `CHAT_AUTO_EXECUTE_BLOCKED_TOOLS` (by called or
+ * canonical name):
+ *  - a registered tool with an explicit `tenantAutoExecute: true`; or
+ *  - a registered tool whose category has external effects
+ *    (`isExternalEffectCategory`: web/image/video/audio) and no
+ *    `tenantAutoExecute: false`.
+ * A blocklisted tool is admitted ONLY when the engine itself attached it to
+ * the request (`serverAttachedToolNames`, the `SERVER_ATTACHED_TOOL_NAMES`
+ * provenance stamp) and triage may auto-attach it (`isAutoRecommendable`): a
+ * tool the client declared never qualifies.
+ */
+export function isTenantAutoExecutable(
+  toolName: string,
+  reg: ToolRegistration | undefined,
+  serverAttachedToolNames?: ReadonlySet<string>
+): boolean {
+  if (reg === undefined) return false;
+  const blocked =
+    CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(toolName) || CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(reg.name);
+  if (blocked) {
+    const attachedByServer =
+      serverAttachedToolNames !== undefined &&
+      (serverAttachedToolNames.has(toolName) || serverAttachedToolNames.has(reg.name));
+    return attachedByServer && isAutoRecommendable(reg);
+  }
+  if (typeof reg.tenantAutoExecute === 'boolean') return reg.tenantAutoExecute;
+  return isExternalEffectCategory(reg.category);
+}
+
+/**
  * Layer-1 gate: whether a strategy's own tool loop must refuse to run this
- * tool call on the server.
+ * tool call on the server. The inverse of `isTenantAutoExecutable` for a
+ * registered tool. An unregistered name is client-owned (the caller's own
+ * "not server-owned" path hands it back) unless it is a blocklisted name.
  *
- * A strategy sees `request.tools` from exactly two sources: the CLIENT, or
- * triage's `applyRecommendedTools` (orchestration-engine.ts), which only
- * ever attaches tools `isAutoRecommendable()` admits and only when the client
- * sent none. So a blocklisted tool that is auto-recommendable (the vision
- * tools today) may still be a legitimate triage attachment and keeps
- * executing, while every other blocklisted name (write_file, the refactoring
- * tools, heal_file, and all `safeForStrategies:false` tools) can only have
- * come from the client, and is refused.
- *
- * The canonical `reg.name` is checked as well as the called name so an alias
- * of a blocked tool cannot slip past the name-keyed list.
+ * A strategy sees `request.tools` from the CLIENT and from the engine
+ * (`applyRecommendedTools`, orchestration-engine.ts). Only the engine's
+ * provenance stamp (`ChatRequest[SERVER_ATTACHED_TOOL_NAMES]`, passed here as
+ * `serverAttachedToolNames`) lets a blocklisted but triage-attachable tool
+ * (the vision tools) run: the same name declared by the client is refused.
  */
 export function isBlockedFromStrategyAutoExecution(
   toolName: string,
-  reg: ToolRegistration | undefined
+  reg: ToolRegistration | undefined,
+  serverAttachedToolNames?: ReadonlySet<string>
 ): boolean {
-  const blocked =
-    CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(toolName) ||
-    (reg !== undefined && CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(reg.name));
-  if (!blocked) return false;
-  return !(reg !== undefined && isAutoRecommendable(reg));
+  if (reg === undefined) return CHAT_AUTO_EXECUTE_BLOCKED_TOOLS.has(toolName);
+  return !isTenantAutoExecutable(toolName, reg, serverAttachedToolNames);
+}
+
+/**
+ * Tool names a tenant-driven bounded agent may run (capabilities `agents`
+ * and the agent-run worker). Requested names are kept only when registered,
+ * strategy-safe and tenant-auto-executable. When none survive, the default
+ * is the tenant-auto-executable `code` tools (the sandboxed ones), never the
+ * whole `code` category.
+ */
+export function resolveTenantAgentToolNames(requested: readonly unknown[]): string[] {
+  const explicit = requested
+    .filter((name): name is string => typeof name === 'string')
+    .filter((name) => {
+      const reg = toolRegistry.get(name);
+      return reg !== undefined && reg.safeForStrategies && isTenantAutoExecutable(name, reg);
+    });
+  if (explicit.length > 0) return explicit;
+  return toolRegistry
+    .listStrategyTools()
+    .filter((t) => t.category === 'code' && isTenantAutoExecutable(t.name, t))
+    .map((t) => t.name);
 }
 
 /**
@@ -320,7 +408,17 @@ class ToolRegistryImpl {
     }
 
     try {
-      return await registration.handler(args, toolCallId, context);
+      // DF-T2/OS-T4 (2026-10-23): receipts attach at the execution conclusion
+      // (flag OFF ⇒ pass-through with zero work). Refusals above (not-found)
+      // never reach here — nothing executed, so no receipt is minted for
+      // them. A THROWN handler still emits a receipt (logged) before this
+      // catch converts it into an error result.
+      return await withToolExecutionReceipt(
+        name,
+        args,
+        { log: context.log, organizationId: context.organizationId, executionId: toolCallId },
+        () => registration.handler(args, toolCallId, context)
+      );
     } catch (err) {
       log.error(
         { tool: name, error: err instanceof Error ? err.message : String(err) },
@@ -388,6 +486,19 @@ class ToolRegistryImpl {
     const result: ToolRegistration[] = [];
     for (const [, reg] of this.tools) {
       if (reg.safeForStrategies && !seen.has(reg.name)) {
+        seen.add(reg.name);
+        result.push(reg);
+      }
+    }
+    return result;
+  }
+
+  /** List every registered tool (deduped by canonical name, insertion order). */
+  listAll(): ToolRegistration[] {
+    const seen = new Set<string>();
+    const result: ToolRegistration[] = [];
+    for (const [, reg] of this.tools) {
+      if (!seen.has(reg.name)) {
         seen.add(reg.name);
         result.push(reg);
       }

@@ -12,13 +12,18 @@
  * Implements ProviderAdapter for Google's Gemini models
  */
 
-import { GoogleGenerativeAI, HarmCategory, HarmBlockThreshold } from '@google/generative-ai';
+import { geminiUsageDetails } from './gemini-usage';
+import { GoogleGenAI, HarmCategory, HarmBlockThreshold } from '@google/genai';
 import {
   ProviderAdapter,
   type HealthCheckResult,
   type RealtimeTransportSupport,
 } from '../base/provider-adapter';
-import { MODERATION_ANALYZER_SYSTEM_PROMPT } from '../base/moderation-prompt';
+import {
+  MODERATION_ANALYZER_SYSTEM_PROMPT,
+  buildModerationUserPrompt,
+  parseModerationAnalysis,
+} from '../base/moderation-prompt';
 import type {
   ChatRequest,
   ChatResponse,
@@ -48,13 +53,27 @@ import type {
   VideoGenResponse,
 } from '@/types/model-client';
 import { logger } from '@/utils/logger';
+import { markPaidSubmitAccepted } from '@/utils/media-submit-retry';
 import { getModelsByProvider } from '@/services/model-catalog-service';
 import { getErrorMessage } from '@/utils/type-guards';
 import { classifyGoogleCredentialShape } from '@/core/operability/provider-failure-classification';
+import { observeHealthCheckOutcome, extractDeprecationSignal } from '@/core/operability/catalog-freshness';
 import { resolveReasoningEffort } from '@/utils/reasoning-effort';
 import { recordProviderPromptCacheUsage } from '@/observability/ci-metrics';
 import { safeFetch } from '@/broadcast/infrastructure/destinations/safe-http';
+import { parseToolArguments, repairToolTranscript } from '../base/tool-transcript';
+
+/** A part of a Gemini `contents` turn, as this adapter builds it. */
+interface GeminiPart {
+  text?: string;
+  inlineData?: { mimeType: string; data: string };
+  fileData?: { fileUri: string; mimeType: string };
+  functionCall?: { name: string; args: Record<string, unknown> };
+  functionResponse?: { name: string; response: Record<string, unknown> };
+  thoughtSignature?: string;
+}
 import { randomUUID } from 'crypto';
+import { downloadProviderAsset } from '@/network/provider-asset-download';
 
 // Caller-supplied image/video URLs (Veo start/end frame + source video
 // conditioning) can legitimately be much larger than the 1 MiB default
@@ -66,13 +85,56 @@ const MAX_INLINE_MEDIA_FETCH_BYTES = 100 * 1024 * 1024; // 100 MiB
  * Google Gemini Adapter
  * Supports: Gemini 1.5 Pro, Gemini 1.5 Flash, Gemini 1.0 Pro
  */
+
+/** Hosts that may receive the Google API key: Google's own API endpoints, over HTTPS. */
+export function isGoogleApiHost(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === 'https:' && url.hostname === 'generativelanguage.googleapis.com';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A `video_url` content part as a Gemini part: a data URI becomes inline data
+ * with its own MIME type, anything else a file URI. Null for an unusable value.
+ */
+export function toGeminiVideoPart(
+  url: string
+):
+  | { inlineData: { mimeType: string; data: string } }
+  | { fileData: { fileUri: string; mimeType: string } }
+  | null {
+  if (typeof url !== 'string' || url.length === 0) return null;
+  if (url.startsWith('data:')) {
+    const comma = url.indexOf(',');
+    const header = comma > 0 ? url.slice(5, comma) : '';
+    const mimeType = header.split(';')[0]?.trim() || 'video/mp4';
+    const data = comma > 0 ? url.slice(comma + 1) : '';
+    if (!mimeType.startsWith('video/') || data.length === 0) return null;
+    return { inlineData: { mimeType, data } };
+  }
+  return { fileData: { fileUri: url, mimeType: 'video/mp4' } };
+}
+
+function toGeminiVideoParts(url: string): GeminiPart[] {
+  const part = toGeminiVideoPart(url);
+  return part ? [part] : [];
+}
+
 export class GoogleAdapter extends ProviderAdapter {
-  private client: GoogleGenerativeAI;
+  private client: GoogleGenAI;
   // Scale-to-100k Phase 2 (issue #152): one SDK client per pooled account
   // (GOOGLE_API_KEY_POOL), or just [this.client] with none configured. See
   // the OpenAI adapter for the original reference implementation.
-  private clientPool: GoogleGenerativeAI[];
+  private clientPool: GoogleGenAI[];
   private providerLog = logger.child({ provider: 'google' });
+
+  /** Gemini reads video natively (inline data or a file URI); see the `video_url` branch below. */
+  override supportsNativeVideoInput(): boolean {
+    return true;
+  }
 
   /**
    * The Gemini Live API is a WebSocket to `BidiGenerateContent` on
@@ -93,12 +155,13 @@ export class GoogleAdapter extends ProviderAdapter {
     const pooledKeys = this.getAllApiKeys();
     this.clientPool =
       pooledKeys.length > 0
-        ? pooledKeys.map((key) => new GoogleGenerativeAI(key))
-        : [new GoogleGenerativeAI(config.apiKey)];
+        ? pooledKeys.map((key) => new GoogleGenAI({ apiKey: key }))
+        : [new GoogleGenAI({ apiKey: config.apiKey })];
     this.client = this.clientPool[0]!;
     // Credential TYPE check (Workstream F, 2026-08-17): the Generative
-    // Language API expects an AI Studio key (`AIza...`) sent as x-goog-api-key.
-    // If the secret slot holds a DIFFERENT credential type (OAuth access
+    // Language API expects an AI Studio key (`AIza...` legacy or `AQ...`
+    // newer format) sent as x-goog-api-key. If the secret slot holds a
+    // DIFFERENT credential type (OAuth access
     // token / service-account JSON / JWT), every call 401s with
     // ACCESS_TOKEN_TYPE_UNSUPPORTED — observed live 47+ times on 2026-08-17.
     // Detect the mismatch at construction and quarantine the provider
@@ -122,7 +185,7 @@ export class GoogleAdapter extends ProviderAdapter {
     if (badShapes.size === 0) return;
     const shapes = [...badShapes].join(',');
     this.providerLog.error(
-      { credentialShapes: shapes, expected: 'api_key (AIza...)' },
+      { credentialShapes: shapes, expected: 'api_key (AIza... or AQ...)' },
       'GOOGLE_API_KEY secret holds the wrong credential TYPE — Generative Language API expects an AI Studio key; got ' +
         shapes +
         '. Update the google-key secret in Secret Manager to an AI Studio API key.'
@@ -143,7 +206,7 @@ export class GoogleAdapter extends ProviderAdapter {
   }
 
   /** Round-robins across clientPool when GOOGLE_API_KEY_POOL is configured. */
-  private getRequestClient(): GoogleGenerativeAI {
+  private getRequestClient(): GoogleGenAI {
     if (this.clientPool.length <= 1) return this.client;
     return this.clientPool[this.nextPoolIndex(this.clientPool.length)]!;
   }
@@ -221,9 +284,33 @@ export class GoogleAdapter extends ProviderAdapter {
   private defaultModelCache: { modelId: string; expiresAt: number } | null = null;
   private readonly DEFAULT_MODEL_CACHE_TTL_MS = 300000; // 5 minutes
 
+  /**
+   * Model ids Google 404'd with deprecation wording ("no longer available")
+   * — the catalog may still list them active, so they are evicted from
+   * default selection for the process lifetime; the cache is invalidated on
+   * eviction. Complements catalog-freshness (CF1/CF2), which is env-gated:
+   * this keeps default-model selection honest even with the flag off.
+   */
+  private sunsetModels = new Set<string>();
+
+  private markModelSunset(modelId: string): void {
+    this.sunsetModels.add(modelId);
+    if (this.defaultModelCache?.modelId === modelId) {
+      this.defaultModelCache = null;
+    }
+    this.providerLog.warn(
+      { providerId: this.getName(), model: modelId },
+      'Google model sunset detected — evicted from default selection'
+    );
+  }
+
   private async getDefaultModel(): Promise<string> {
-    // Check cache
-    if (this.defaultModelCache && Date.now() < this.defaultModelCache.expiresAt) {
+    // Check cache (a cached model later found sunset is invalidated on eviction)
+    if (
+      this.defaultModelCache &&
+      Date.now() < this.defaultModelCache.expiresAt &&
+      !this.sunsetModels.has(this.defaultModelCache.modelId)
+    ) {
       return this.defaultModelCache.modelId;
     }
 
@@ -236,6 +323,7 @@ export class GoogleAdapter extends ProviderAdapter {
     const availableModels = models.filter(
       (m) =>
         m.status === 'active' &&
+        !this.sunsetModels.has(m.id) &&
         (m.capabilities?.includes('chat') || m.capabilities?.includes('text_generation'))
     );
 
@@ -359,6 +447,15 @@ export class GoogleAdapter extends ProviderAdapter {
    * above matches model families: a substring allowlist against the
    * normalized model name, so `gemini-2.5-flash-lite` and dated aliases
    * (e.g. `gemini-2.5-pro-002`) match via their `gemini-2.5-*` prefix.
+   *
+   * 2026-10-20 note: Gemini 3.x models (gemini-3-flash-preview /
+   * gemini-3.5-flash-lite — currently router-served only, so this
+   * google-native adapter never sees them) are deliberately NOT matched
+   * here. 3.x moved off the 2.5-era thinkingBudget contract; extending
+   * these prefixes to gemini-3* would send a field the 3.x API rejects.
+   * Verify the current 3.x thinking contract (thinkingLevel) against the
+   * live API before adding any 3.x prefix here or in
+   * getThinkingBudgetRange() below.
    */
   private isThinkingCapableModel(model: string): boolean {
     const normalized = model.toLowerCase();
@@ -391,7 +488,7 @@ export class GoogleAdapter extends ProviderAdapter {
    * Build the `generationConfig.thinkingConfig` block for a Gemini request,
    * or `undefined` when the model doesn't support it or nothing on the
    * request asked for reasoning. Goes through the foundation's
-   * `resolveReasoningEffort()` (LOTE AZ, `@/utils/reasoning-effort`) rather
+   * `resolveReasoningEffort()` (`@/utils/reasoning-effort`) rather
    * than reading `thinking_budget`/`reasoning_effort` ad hoc, so this stays
    * reconciled with every other consumer of those fields.
    *
@@ -445,18 +542,20 @@ export class GoogleAdapter extends ProviderAdapter {
 
       // Convert messages to Gemini format
       const { systemInstruction, contents } = this.convertMessages(request.messages);
-      const modelConfig =
-        systemInstruction && systemInstruction.trim().length > 0
-          ? ({ model: modelName, systemInstruction } as unknown)
-          : ({ model: modelName } as unknown);
-      const model = this.getRequestClient().getGenerativeModel(
-        modelConfig as Parameters<GoogleGenerativeAI['getGenerativeModel']>[0]
-      );
 
-      // Generate content - convert contents to proper type
+      // Convert contents to proper type
       const geminiContents = contents.map((content) => ({
         role: content.role,
         parts: content.parts.map((part) => {
+          if (part.functionCall !== undefined) {
+            return {
+              functionCall: part.functionCall,
+              ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            };
+          }
+          if (part.functionResponse !== undefined) {
+            return { functionResponse: part.functionResponse };
+          }
           if ('text' in part && part.text !== undefined) {
             return { text: part.text };
           }
@@ -475,8 +574,12 @@ export class GoogleAdapter extends ProviderAdapter {
       const hasTools = Boolean(request.tools && request.tools.length > 0);
       const toolConfig = hasTools ? this.convertToolChoiceToGemini(request.tool_choice) : undefined;
       const generateRequest = {
+        model: modelName,
         contents: geminiContents,
-        generationConfig: {
+        config: {
+          ...(systemInstruction && systemInstruction.trim().length > 0
+            ? { systemInstruction }
+            : {}),
           temperature: request.temperature,
           topP: request.top_p,
           maxOutputTokens: request.max_tokens || 2048,
@@ -486,43 +589,61 @@ export class GoogleAdapter extends ProviderAdapter {
               : [request.stop]
             : undefined,
           ...(thinkingConfig ? { thinkingConfig } : {}),
+          safetySettings: [
+            {
+              category: HarmCategory.HARM_CATEGORY_HARASSMENT,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+            {
+              category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+            {
+              category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+            {
+              category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+          ],
+          ...(hasTools
+            ? {
+                tools: this.convertToolsToGemini(request.tools!),
+                ...(toolConfig ? { toolConfig } : {}),
+              }
+            : {}),
         },
-        safetySettings: [
-          {
-            category: HarmCategory.HARM_CATEGORY_HARASSMENT,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-          {
-            category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-          {
-            category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-          {
-            category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-        ],
-        ...(hasTools
-          ? {
-              tools: this.convertToolsToGemini(request.tools!),
-              ...(toolConfig ? { toolConfig } : {}),
-            }
-          : {}),
       };
 
-      // Type assertion needed due to SDK type mismatch - the structure is correct
       // Route through the resilience stack (bulkhead → breaker → timeout) so a
       // Gemini outage fast-fails and is isolated per-provider.
+      const tpmEstimate = this.estimateTokenCost(request);
       const result = await this.executeThroughBulkhead(
-        () => model.generateContent(generateRequest as Parameters<typeof model.generateContent>[0]),
+        () =>
+          this.getRequestClient().models.generateContent(
+            generateRequest as Parameters<GoogleGenAI['models']['generateContent']>[0]
+          ),
         'chat completion',
-        this.estimateTokenCost(request)
+        tpmEstimate
       );
 
       const duration = Date.now() - startTime;
+
+      const usageMetadata = (
+        result as {
+          usageMetadata?: {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+            totalTokenCount?: number;
+          };
+        }
+      ).usageMetadata;
+      await this.refundTpmSurplus(
+        tpmEstimate,
+        usageMetadata?.totalTokenCount ??
+          (usageMetadata?.promptTokenCount ?? 0) + (usageMetadata?.candidatesTokenCount ?? 0)
+      );
 
       this.providerLog.debug(
         {
@@ -532,20 +653,22 @@ export class GoogleAdapter extends ProviderAdapter {
         'Chat completion successful'
       );
 
+      // The @google/genai response IS the GenerateContentResponse (no
+      // `.response` wrapper like the retired @google/generative-ai SDK) —
+      // the converter only needs the same fields under `.response`.
+      const generateContentResult = result as {
+        candidates: Array<{
+          content: { parts: Array<{ text?: string }> };
+          finishReason?: string;
+        }>;
+        usageMetadata?: {
+          promptTokenCount?: number;
+          candidatesTokenCount?: number;
+          totalTokenCount?: number;
+        };
+      };
       return this.convertResponse(
-        result as {
-          response: {
-            candidates: Array<{
-              content: { parts: Array<{ text?: string }> };
-              finishReason?: string;
-            }>;
-            usageMetadata?: {
-              promptTokenCount?: number;
-              candidatesTokenCount?: number;
-              totalTokenCount?: number;
-            };
-          };
-        },
+        { response: generateContentResult },
         request.model || modelName
       );
     } catch (error) {
@@ -581,18 +704,20 @@ export class GoogleAdapter extends ProviderAdapter {
       const modelName = await this.normalizeModelName(modelToUse);
 
       const { systemInstruction, contents } = this.convertMessages(request.messages);
-      const modelConfig =
-        systemInstruction && systemInstruction.trim().length > 0
-          ? ({ model: modelName, systemInstruction } as unknown)
-          : ({ model: modelName } as unknown);
-      const model = this.getRequestClient().getGenerativeModel(
-        modelConfig as Parameters<GoogleGenerativeAI['getGenerativeModel']>[0]
-      );
 
       // Convert contents to proper type
       const geminiContents = contents.map((content) => ({
         role: content.role,
         parts: content.parts.map((part) => {
+          if (part.functionCall !== undefined) {
+            return {
+              functionCall: part.functionCall,
+              ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
+            };
+          }
+          if (part.functionResponse !== undefined) {
+            return { functionResponse: part.functionResponse };
+          }
           if ('text' in part && part.text !== undefined) {
             return { text: part.text };
           }
@@ -611,53 +736,57 @@ export class GoogleAdapter extends ProviderAdapter {
       const hasTools = Boolean(request.tools && request.tools.length > 0);
       const toolConfig = hasTools ? this.convertToolChoiceToGemini(request.tool_choice) : undefined;
       const generateRequest = {
+        model: modelName,
         contents: geminiContents,
-        generationConfig: {
+        config: {
+          ...(systemInstruction && systemInstruction.trim().length > 0
+            ? { systemInstruction }
+            : {}),
           temperature: request.temperature,
           topP: request.top_p,
           maxOutputTokens: request.max_tokens || 2048,
           ...(thinkingConfig ? { thinkingConfig } : {}),
+          safetySettings: [
+            {
+              category: HarmCategory.HARM_CATEGORY_HARASSMENT,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+            {
+              category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+            {
+              category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+            {
+              category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+              threshold: HarmBlockThreshold.BLOCK_NONE,
+            },
+          ],
+          // Previously omitted entirely for streaming (finding #2 of the
+          // streaming-tool-calling audit) — function calling was unreachable
+          // on this path regardless of what the model supported.
+          ...(hasTools
+            ? {
+                tools: this.convertToolsToGemini(request.tools!),
+                ...(toolConfig ? { toolConfig } : {}),
+              }
+            : {}),
         },
-        safetySettings: [
-          {
-            category: HarmCategory.HARM_CATEGORY_HARASSMENT,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-          {
-            category: HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-          {
-            category: HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-          {
-            category: HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-            threshold: HarmBlockThreshold.BLOCK_NONE,
-          },
-        ],
-        // Previously omitted entirely for streaming (finding #2 of the
-        // streaming-tool-calling audit) — function calling was unreachable
-        // on this path regardless of what the model supported.
-        ...(hasTools
-          ? {
-              tools: this.convertToolsToGemini(request.tools!),
-              ...(toolConfig ? { toolConfig } : {}),
-            }
-          : {}),
       };
 
-      // Type assertion needed due to SDK type mismatch - the structure is correct
       // Only connection establishment runs through the resilience stack; the
       // stream read loop below stays outside the bulkhead slot so streaming
       // semantics are preserved (the slot is not held for the stream lifetime).
+      const tpmEstimate = this.estimateTokenCost(request);
       const result = await this.executeThroughBulkhead(
         () =>
-          model.generateContentStream(
-            generateRequest as Parameters<typeof model.generateContentStream>[0]
+          this.getRequestClient().models.generateContentStream(
+            generateRequest as Parameters<GoogleGenAI['models']['generateContentStream']>[0]
           ),
         'chat completion stream',
-        this.estimateTokenCost(request)
+        tpmEstimate
       );
 
       let firstChunk = true;
@@ -671,8 +800,15 @@ export class GoogleAdapter extends ProviderAdapter {
       // function-call part encountered across the whole stream gets the
       // next sequential index.
       let nextToolCallIndex = 0;
+      // Usage accounting (2026-11): Gemini reports cumulative usageMetadata on
+      // every chunk; forwarded on each converted chunk so the terminal chunk
+      // carries the final counts (streamed requests used to carry no usage
+      // and were recorded/debited at zero tokens).
+      let lastUsage: NonNullable<ChatResponse['usage']> | undefined;
 
-      for await (const chunk of result.stream) {
+      // @google/genai returns the AsyncGenerator directly (the retired SDK
+      // wrapped it in a `{ stream }` result object).
+      for await (const chunk of result) {
         if (firstChunk) {
           const duration = Date.now() - startTime;
           this.providerLog.debug({ duration }, 'First chunk received');
@@ -680,6 +816,11 @@ export class GoogleAdapter extends ProviderAdapter {
         }
 
         const converted = this.convertStreamChunk(chunk, modelName, nextToolCallIndex);
+        const usage = this.extractStreamUsage(chunk);
+        if (usage) {
+          converted.usage = usage;
+          lastUsage = usage;
+        }
         const toolCalls = converted.choices[0]?.delta?.tool_calls;
         if (toolCalls && toolCalls.length > 0) {
           sawFunctionCall = true;
@@ -691,8 +832,16 @@ export class GoogleAdapter extends ProviderAdapter {
         yield converted;
       }
 
+      // Reconcile the TPM reservation with the real count (#1050 did this
+      // for the non-streaming path only); unknown usage keeps the full
+      // reservation, conservative by design.
+      await this.refundTpmSurplus(tpmEstimate, lastUsage?.total_tokens);
+
       const totalDuration = Date.now() - startTime;
-      this.providerLog.debug({ duration: totalDuration }, 'Streaming completed');
+      this.providerLog.debug(
+        { duration: totalDuration, usage: lastUsage },
+        'Streaming completed'
+      );
     } catch (error) {
       const duration = Date.now() - startTime;
       this.providerLog.error(
@@ -714,7 +863,7 @@ export class GoogleAdapter extends ProviderAdapter {
     const startTime = Date.now();
 
     try {
-      const model = this.getRequestClient().getGenerativeModel({ model: 'embedding-001' });
+      const ai = this.getRequestClient();
 
       const inputs = Array.isArray(request.input) ? request.input : [request.input];
 
@@ -724,10 +873,13 @@ export class GoogleAdapter extends ProviderAdapter {
         () =>
           Promise.all(
             inputs.map(async (text, index) => {
-              const result = await model.embedContent(text);
+              const result = await ai.models.embedContent({
+                model: 'embedding-001',
+                contents: text,
+              });
               return {
                 object: 'embedding' as const,
-                embedding: result.embedding.values,
+                embedding: result.embeddings?.[0]?.values ?? [],
                 index,
               };
             })
@@ -767,43 +919,76 @@ export class GoogleAdapter extends ProviderAdapter {
   async healthCheck(): Promise<HealthCheckResult> {
     const startTime = Date.now();
 
-    try {
-      // Simple health check with fastest model
-      const model = this.client.getGenerativeModel({ model: await this.getDefaultModel() });
+    // A catalog can still list a model Google has sunset (404 "no longer
+    // available"). The probe evicts such models and retries with the next
+    // candidate instead of failing the whole provider — bounded retries so
+    // an all-sunset catalog still reports unhealthy honestly.
+    const MAX_SUNSET_RETRIES = 3;
+    let attemptedModelId = '';
+    let attemptStart = startTime;
 
-      await model.generateContent({
-        contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
-        generationConfig: {
-          maxOutputTokens: 10,
-        },
-      });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // Simple health check with fastest model
+        attemptedModelId = await this.getDefaultModel();
 
-      const latency = Date.now() - startTime;
+        await this.client.models.generateContent({
+          model: attemptedModelId,
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          config: {
+            maxOutputTokens: 10,
+          },
+        });
 
-      this.providerLog.debug({ latency }, 'Health check passed');
+        // Per-attempt latency: a healthy result after N sunset evictions must
+        // report the successful probe's latency, not the accumulated wait
+        // (which would skew health scoring/monitoring). The failure path
+        // below keeps the total wall-clock — time-to-conclusion is the
+        // honest signal there.
+        const latency = Date.now() - attemptStart;
 
-      return {
-        healthy: true,
-        latency,
-        checkedAt: new Date(),
-      };
-    } catch (error) {
-      const latency = Date.now() - startTime;
+        this.providerLog.debug({ latency }, 'Health check passed');
+        observeHealthCheckOutcome({ providerId: this.getName(), ok: true, latencyMs: latency });
 
-      this.providerLog.error(
-        {
-          error: getErrorMessage(error),
+        return {
+          healthy: true,
           latency,
-        },
-        'Health check failed'
-      );
+          checkedAt: new Date(),
+        };
+      } catch (error) {
+        if (
+          attemptedModelId &&
+          attempt < MAX_SUNSET_RETRIES &&
+          extractDeprecationSignal(getErrorMessage(error)).deprecated
+        ) {
+          this.markModelSunset(attemptedModelId);
+          attemptStart = Date.now();
+          continue;
+        }
 
-      return {
-        healthy: false,
-        latency,
-        error: getErrorMessage(error),
-        checkedAt: new Date(),
-      };
+        const latency = Date.now() - startTime;
+
+        this.providerLog.error(
+          {
+            error: getErrorMessage(error),
+            latency,
+          },
+          'Health check failed'
+        );
+        observeHealthCheckOutcome({
+          providerId: this.getName(),
+          ok: false,
+          latencyMs: latency,
+          error: getErrorMessage(error),
+        });
+
+        return {
+          healthy: false,
+          latency,
+          error: getErrorMessage(error),
+          checkedAt: new Date(),
+        };
+      }
     }
   }
 
@@ -890,7 +1075,12 @@ export class GoogleAdapter extends ProviderAdapter {
    * correlate a call with its eventual `tool` role result).
    */
   private extractGoogleFunctionCalls(
-    parts: Array<{ functionCall?: { name?: unknown; args?: unknown } }> | undefined,
+    parts:
+      | Array<{
+          functionCall?: { id?: unknown; name?: unknown; args?: unknown };
+          thoughtSignature?: unknown;
+        }>
+      | undefined,
     startIndex: number
   ): ToolCall[] {
     if (!Array.isArray(parts)) return [];
@@ -900,14 +1090,25 @@ export class GoogleAdapter extends ProviderAdapter {
     for (const part of parts) {
       const functionCall = part?.functionCall;
       if (!functionCall || typeof functionCall.name !== 'string') continue;
+      // The signature rides on the part, not on the call. A model that signs its
+      // calls refuses a later turn that replays them without it, so it is kept on
+      // the call and sent back by `convertMessages`.
+      const signature =
+        typeof part.thoughtSignature === 'string' && part.thoughtSignature.length > 0
+          ? part.thoughtSignature
+          : undefined;
       toolCalls.push({
-        id: `call_${randomUUID()}`,
+        id:
+          typeof functionCall.id === 'string' && functionCall.id.length > 0
+            ? functionCall.id
+            : `call_${randomUUID()}`,
         type: 'function',
         function: {
           name: functionCall.name,
           arguments: JSON.stringify(functionCall.args ?? {}),
         },
         index: index++,
+        ...(signature ? { extra_content: { google: { thought_signature: signature } } } : {}),
       });
     }
     return toolCalls;
@@ -920,28 +1121,72 @@ export class GoogleAdapter extends ProviderAdapter {
     systemInstruction?: string;
     contents: Array<{
       role: 'user' | 'model';
-      parts: Array<{
-        text?: string;
-        inlineData?: { mimeType: string; data: string };
-        fileData?: { fileUri: string; mimeType: string };
-      }>;
+      parts: GeminiPart[];
     }>;
   } {
-    let systemInstruction: string | undefined;
+    // Gemini takes a single `systemInstruction`, so every system message is
+    // concatenated in order with a blank-line separator (same convention as
+    // `anthropic-adapter.ts`'s `convertMessages`). Assigning per message would
+    // keep only the last one and silently drop the earlier identity/guardrail
+    // messages.
+    const systemParts: string[] = [];
     const contents: Array<{
       role: 'user' | 'model';
-      parts: Array<{
-        text?: string;
-        inlineData?: { mimeType: string; data: string };
-        fileData?: { fileUri: string; mimeType: string };
-      }>;
+      parts: GeminiPart[];
     }> = [];
 
-    for (const message of messages) {
+    // Calls and results must pair up, in the order of the calls (Gemini matches a
+    // functionResponse to its functionCall by name and position). Gaps are
+    // repaired without inventing a tool output (providers/base/tool-transcript.ts).
+    const conversation = repairToolTranscript(messages);
+    // call id -> function name, to name the functionResponse of each result.
+    const callNames = new Map<string, string>();
+    // Consecutive results answer one model turn: they are the parts of ONE user turn.
+    let resultParts: GeminiPart[] | null = null;
+
+    for (const message of conversation.messages) {
       // Extract system message
       if (message.role === 'system') {
-        systemInstruction =
-          typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
+        const text = this.extractSystemText(message.content);
+        if (text) {
+          systemParts.push(text);
+        }
+        continue;
+      }
+
+      if (message.role === 'tool') {
+        const name = callNames.get(message.tool_call_id ?? '') ?? message.name ?? 'tool';
+        const part: GeminiPart = {
+          functionResponse: { name, response: this.toFunctionResponseObject(message.content) },
+        };
+        if (resultParts) {
+          resultParts.push(part);
+        } else {
+          resultParts = [part];
+          contents.push({ role: 'user', parts: resultParts });
+        }
+        continue;
+      }
+      resultParts = null;
+
+      // Model turn that called tools: its text (if any), then one functionCall per call.
+      if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+        const parts: GeminiPart[] = [];
+        const text = this.extractSystemText(message.content);
+        if (text.trim().length > 0) parts.push({ text });
+        for (const call of message.tool_calls) {
+          if (!call?.id) continue;
+          callNames.set(call.id, call.function.name);
+          const signature = call.extra_content?.google?.thought_signature;
+          parts.push({
+            functionCall: {
+              name: call.function.name,
+              args: parseToolArguments(call.function.arguments).args,
+            },
+            ...(signature ? { thoughtSignature: signature } : {}),
+          });
+        }
+        contents.push({ role: 'model', parts });
         continue;
       }
 
@@ -956,11 +1201,7 @@ export class GoogleAdapter extends ProviderAdapter {
         });
       } else if (Array.isArray(message.content)) {
         // Handle multimodal content (text + images)
-        const parts: Array<{
-          text?: string;
-          inlineData?: { mimeType: string; data: string };
-          fileData?: { fileUri: string; mimeType: string };
-        }> = [];
+        const parts: GeminiPart[] = [];
 
         for (const item of message.content) {
           if (item.type === 'text') {
@@ -986,6 +1227,8 @@ export class GoogleAdapter extends ProviderAdapter {
                 },
               });
             }
+          } else if (item.type === 'video_url') {
+            parts.push(...toGeminiVideoParts(item.video_url.url));
           }
         }
 
@@ -993,7 +1236,55 @@ export class GoogleAdapter extends ProviderAdapter {
       }
     }
 
-    return { systemInstruction, contents };
+    const systemText = systemParts.join('\n\n');
+
+    // With nothing but system messages, `contents` would be empty and Gemini
+    // rejects a request without any turn. Send the system text as the single
+    // user turn instead (and skip `systemInstruction`, so it is not sent twice).
+    if (contents.length === 0 && systemText) {
+      return {
+        systemInstruction: undefined,
+        contents: [{ role: 'user', parts: [{ text: systemText }] }],
+      };
+    }
+
+    return { systemInstruction: systemText || undefined, contents };
+  }
+
+  /**
+   * `functionResponse.response` must be an object. A result that is a JSON object
+   * is sent as it is; anything else (text, a JSON scalar or array) goes under
+   * `output`, so no result is turned into something it was not.
+   */
+  private toFunctionResponseObject(content: ChatMessage['content']): Record<string, unknown> {
+    const text = this.extractSystemText(content);
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // not JSON: plain text result
+    }
+    return { output: text };
+  }
+
+  /**
+   * Plain text of a system message. Array content contributes only its text
+   * parts: serializing the part objects would send `[{"type":"text",...}]`
+   * JSON to the model as if it were the instruction.
+   */
+  private extractSystemText(content: ChatMessage['content']): string {
+    if (typeof content === 'string') {
+      return content;
+    }
+    if (!Array.isArray(content)) {
+      return '';
+    }
+    return content
+      .filter((part): part is Extract<typeof part, { type: 'text' }> => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n');
   }
 
   /**
@@ -1028,6 +1319,7 @@ export class GoogleAdapter extends ProviderAdapter {
         ? (response.usageMetadata as {
             promptTokenCount?: number;
             candidatesTokenCount?: number;
+            thoughtsTokenCount?: number;
             totalTokenCount?: number;
             cachedContentTokenCount?: number;
           })
@@ -1095,18 +1387,31 @@ export class GoogleAdapter extends ProviderAdapter {
           usageMetadata && typeof usageMetadata.promptTokenCount === 'number'
             ? usageMetadata.promptTokenCount
             : 0,
+        // Thinking tokens are billed as output but reported apart from the
+        // candidate tokens: leaving them out under-reported (and under-debited)
+        // every request that thought.
         completion_tokens:
           usageMetadata && typeof usageMetadata.candidatesTokenCount === 'number'
-            ? usageMetadata.candidatesTokenCount
-            : 0,
+            ? usageMetadata.candidatesTokenCount +
+              (typeof usageMetadata.thoughtsTokenCount === 'number'
+                ? usageMetadata.thoughtsTokenCount
+                : 0)
+            : typeof usageMetadata?.thoughtsTokenCount === 'number'
+              ? usageMetadata.thoughtsTokenCount
+              : 0,
         total_tokens:
           usageMetadata && typeof usageMetadata.totalTokenCount === 'number'
             ? usageMetadata.totalTokenCount
             : usageMetadata &&
                 typeof usageMetadata.promptTokenCount === 'number' &&
                 typeof usageMetadata.candidatesTokenCount === 'number'
-              ? usageMetadata.promptTokenCount + usageMetadata.candidatesTokenCount
+              ? usageMetadata.promptTokenCount +
+                usageMetadata.candidatesTokenCount +
+                (typeof usageMetadata.thoughtsTokenCount === 'number'
+                  ? usageMetadata.thoughtsTokenCount
+                  : 0)
               : 0,
+        ...geminiUsageDetails(usageMetadata),
       },
     };
   }
@@ -1168,6 +1473,43 @@ export class GoogleAdapter extends ProviderAdapter {
    * in `chatCompletionStream` — Gemini doesn't provide a stable index of
    * its own).
    */
+  /**
+   * Usage accounting (2026-11): Gemini stream chunks carry a cumulative
+   * `usageMetadata`. Mirrors the non-streaming conversion: prompt =
+   * promptTokenCount, completion = candidatesTokenCount, total =
+   * totalTokenCount (which includes thinking tokens) or the sum.
+   */
+  private extractStreamUsage(chunk: unknown): NonNullable<ChatResponse['usage']> | undefined {
+    const meta = (
+      chunk as {
+        usageMetadata?: {
+          promptTokenCount?: unknown;
+          candidatesTokenCount?: unknown;
+          thoughtsTokenCount?: unknown;
+          totalTokenCount?: unknown;
+          cachedContentTokenCount?: unknown;
+        };
+      }
+    ).usageMetadata;
+    if (!meta || typeof meta !== 'object') return undefined;
+    const prompt = typeof meta.promptTokenCount === 'number' ? meta.promptTokenCount : 0;
+    // Candidate plus thinking tokens: both are output the request is billed for.
+    const completion =
+      (typeof meta.candidatesTokenCount === 'number' ? meta.candidatesTokenCount : 0) +
+      (typeof meta.thoughtsTokenCount === 'number' ? meta.thoughtsTokenCount : 0);
+    const total =
+      typeof meta.totalTokenCount === 'number' && meta.totalTokenCount > 0
+        ? meta.totalTokenCount
+        : prompt + completion;
+    if (prompt <= 0 && completion <= 0 && total <= 0) return undefined;
+    return {
+      prompt_tokens: prompt,
+      completion_tokens: completion,
+      total_tokens: total,
+      ...geminiUsageDetails(meta),
+    };
+  }
+
   private convertStreamChunk(
     chunk:
       | { text?: () => string }
@@ -1324,11 +1666,24 @@ export class GoogleAdapter extends ProviderAdapter {
    */
   private convertError(error: unknown): Error {
     if (error instanceof Error) {
-      const message = `Google API Error: ${error.message}`;
+      // @google/genai raises ApiError carrying the HTTP status as a numeric
+      // `status` property that no longer appears in the message text. Re-add
+      // it in the `[NNN]` bracket shape the operability classifier parses
+      // (extractHttpStatusFromMessage) so auth/rate-limit/dead-endpoint
+      // quarantine keeps working, and set statusCode to the real value.
+      const rawStatus = (error as { status?: unknown }).status;
+      const status =
+        typeof rawStatus === 'number' && rawStatus >= 100 && rawStatus < 600
+          ? rawStatus
+          : undefined;
+      const message =
+        status !== undefined
+          ? `Google API Error: [${status}] ${error.message}`
+          : `Google API Error: ${error.message}`;
       const newError = new Error(message);
       // Add error properties using Object.assign to avoid type assertions
       Object.assign(newError, {
-        statusCode: 500,
+        statusCode: status ?? 500,
         code: 'google_error',
       });
       return newError;
@@ -1422,12 +1777,12 @@ export class GoogleAdapter extends ProviderAdapter {
   ): Promise<Record<string, unknown>> {
     const startedAt = Date.now();
     const cleanOperationName = operationName.replace(/^\/+/, '');
-    const operationUrl = `https://generativelanguage.googleapis.com/v1beta/${cleanOperationName}?key=${apiKey}`;
+    const operationUrl = `https://generativelanguage.googleapis.com/v1beta/${cleanOperationName}`;
 
     while (Date.now() - startedAt < timeoutMs) {
       const response = await fetch(operationUrl, {
         method: 'GET',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         signal: AbortSignal.timeout(60_000),
       });
 
@@ -1469,7 +1824,7 @@ export class GoogleAdapter extends ProviderAdapter {
 
       // Google Cloud Text-to-Speech API endpoint
       const apiKey = this.config.apiKey;
-      const ttsUrl = `https://texttospeech.googleapis.com/v1/text:synthesize?key=${apiKey}`;
+      const ttsUrl = 'https://texttospeech.googleapis.com/v1/text:synthesize';
 
       // Map OpenAI voice names to Google TTS voice names
       const voiceMapping: Record<
@@ -1503,6 +1858,7 @@ export class GoogleAdapter extends ProviderAdapter {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
         body: JSON.stringify({
           input: { text: request.text },
@@ -1592,7 +1948,7 @@ export class GoogleAdapter extends ProviderAdapter {
       // Step 1: Upload audio file to Gemini Files API using REST API
       // The @google/generative-ai SDK doesn't have fileManager, so we use REST API directly
       const geminiApiKey = this.config.apiKey;
-      const uploadUrl = `https://generativelanguage.googleapis.com/upload/v1beta/files?key=${geminiApiKey}`;
+      const uploadUrl = 'https://generativelanguage.googleapis.com/upload/v1beta/files';
 
       // Create FormData for multipart upload
       const formData = new FormData();
@@ -1615,6 +1971,7 @@ export class GoogleAdapter extends ProviderAdapter {
           'X-Goog-Upload-Header-Content-Length': request.audio.length.toString(),
           'X-Goog-Upload-Header-Content-Type': 'audio/mpeg',
           'Content-Type': 'application/json',
+          'x-goog-api-key': geminiApiKey,
         },
         body: JSON.stringify({
           file: {
@@ -1672,12 +2029,13 @@ export class GoogleAdapter extends ProviderAdapter {
 
       // Use REST API directly since SDK doesn't support fileData properly
       const geminiApiKeyForGenerate = this.config.apiKey;
-      const generateUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent?key=${geminiApiKeyForGenerate}`;
+      const generateUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent`;
 
       const generateResponse = await fetch(generateUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': geminiApiKeyForGenerate,
         },
         body: JSON.stringify({
           contents: [
@@ -1785,12 +2143,13 @@ export class GoogleAdapter extends ProviderAdapter {
 
       if (isImagenModel) {
         // Use Imagen API endpoint: /v1beta/models/{model}:predict
-        const imagenUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:predict?key=${apiKey}`;
+        const imagenUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:predict`;
 
         const imagenResponse = await fetch(imagenUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
           body: JSON.stringify({
             instances: [
@@ -1844,12 +2203,13 @@ export class GoogleAdapter extends ProviderAdapter {
 
         // Use REST API directly for image generation since SDK doesn't support responseModalities
         const apiKey = this.config.apiKey;
-        const generateUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent?key=${apiKey}`;
+        const generateUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent`;
 
         const generateResponse = await fetch(generateUrl, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: request.prompt }] }],
@@ -1954,7 +2314,7 @@ export class GoogleAdapter extends ProviderAdapter {
     try {
       const normalizedModel = await this.normalizeModelName(model.name || model.id);
       const apiKey = this.config.apiKey;
-      const operationUrl = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:predictLongRunning?key=${apiKey}`;
+      const operationUrl = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:predictLongRunning`;
       const options = request.options || {};
 
       const startImageInline = await this.resolveInlineMedia(
@@ -1989,9 +2349,9 @@ export class GoogleAdapter extends ProviderAdapter {
         parameters.lastFrame = endImageInline;
       }
       if (typeof request.duration === 'number' && Number.isFinite(request.duration)) {
-        // LOTE AS (2026-09-06) research pass: a blanket [1,120]s window
+        // 2026-09-06 research pass: a blanket [1,120]s window
         // applied to every Veo variant alike. This is a DELIBERATE
-        // documented fallback, not an oversight — the LOTE AS per-provider
+        // documented fallback, not an oversight — the per-provider
         // research pass (byteplus/zai/venice/runwayml/siliconflow) did not
         // cover Google/Veo, and no real per-model Veo duration cap was found
         // in that research. Per the project's no-fabrication rule, this stays
@@ -2022,6 +2382,7 @@ export class GoogleAdapter extends ProviderAdapter {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
           },
           body: JSON.stringify(requestBody),
           signal: AbortSignal.timeout(120_000),
@@ -2045,6 +2406,7 @@ export class GoogleAdapter extends ProviderAdapter {
       if (!operationName) {
         throw new Error('Google video generation did not return an operation name');
       }
+      markPaidSubmitAccepted();
 
       const completedOperation = await this.pollLongRunningOperation(operationName, apiKey);
       const operationError =
@@ -2088,17 +2450,12 @@ export class GoogleAdapter extends ProviderAdapter {
 
         if (responseFormat === 'b64_json') {
           try {
-            const blobResponse = await fetch(uri, {
-              method: 'GET',
-              headers: {
-                'x-goog-api-key': apiKey,
-              },
-              signal: AbortSignal.timeout(120_000),
+            // The key goes only to Google's own API host, never to a URI the response names
+            // elsewhere; the download itself is guarded and bounded (provider-asset-download.ts).
+            const { body } = await downloadProviderAsset(uri, 'video', {
+              headers: isGoogleApiHost(uri) ? { 'x-goog-api-key': apiKey } : undefined,
             });
-            if (!blobResponse.ok) {
-              throw new Error(`Google media fetch failed (${blobResponse.status})`);
-            }
-            const data = Buffer.from(await blobResponse.arrayBuffer()).toString('base64');
+            const data = body.toString('base64');
             videos.push({ id: `video-${index + 1}`, b64_json: data });
           } catch {
             videos.push({ id: `video-${index + 1}`, url: uri });
@@ -2149,13 +2506,14 @@ export class GoogleAdapter extends ProviderAdapter {
     const apiKey = this.config.apiKey;
     const maxResults =
       typeof request.maxResults === 'number' ? Math.max(1, Math.floor(request.maxResults)) : 5;
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:generateContent?key=${apiKey}`;
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${normalizedModel}:generateContent`;
 
     const response = await this.withRetry(async () => {
       const upstream = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
         body: JSON.stringify({
           contents: [
@@ -2218,107 +2576,24 @@ export class GoogleAdapter extends ProviderAdapter {
    * Uses chat completion to analyze content for policy violations
    */
   async moderate(model: Model, request: ModerationRequest): Promise<ModerationResponse> {
-    try {
-      // Use chat completion to analyze content
-      const moderationPrompt = `Analyze the following text for content policy violations. Respond with a JSON object indicating if the content is flagged and category scores (0.0-1.0) for: sexual, hate, harassment, self-harm, sexual/minors, hate/threatening, violence/graphic, self-harm/intent, self-harm/instructions, harassment/threatening, violence.
-      
-      Text to analyze: "${request.text}"
-      
-      Respond with JSON only: {"flagged": boolean, "categories": {...}, "category_scores": {...}}`;
+    // Any failure (provider error, unparseable reply) propagates: the
+    // moderation orchestrator then tries the next candidate and the gate
+    // blocks when none answers. A classifier never answers "safe" by failing.
+    const chatResponse = await this.chatCompletion({
+      model: model.id,
+      messages: [
+        { role: 'system', content: MODERATION_ANALYZER_SYSTEM_PROMPT },
+        { role: 'user', content: buildModerationUserPrompt(request.text) },
+      ],
+      temperature: 0.1,
+      max_tokens: 500,
+    });
 
-      const chatResponse = await this.chatCompletion({
-        model: model.id,
-        messages: [
-          { role: 'system', content: MODERATION_ANALYZER_SYSTEM_PROMPT },
-          { role: 'user', content: moderationPrompt },
-        ],
-        temperature: 0.1,
-        max_tokens: 500,
-      });
-
-      // Parse the response
-      const messageContent = chatResponse.choices[0]?.message?.content;
-      const contentStr =
-        typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent ?? {});
-      const moderationResult = JSON.parse(contentStr || '{}') as {
-        flagged?: boolean;
-        categories?: Record<string, boolean>;
-        category_scores?: Record<string, number>;
-      };
-
-      return {
-        flagged: moderationResult.flagged || false,
-        categories: {
-          sexual: moderationResult.categories?.sexual || false,
-          hate: moderationResult.categories?.hate || false,
-          harassment: moderationResult.categories?.harassment || false,
-          'self-harm': moderationResult.categories?.['self-harm'] || false,
-          'sexual/minors': moderationResult.categories?.['sexual/minors'] || false,
-          'hate/threatening': moderationResult.categories?.['hate/threatening'] || false,
-          'violence/graphic': moderationResult.categories?.['violence/graphic'] || false,
-          'self-harm/intent': moderationResult.categories?.['self-harm/intent'] || false,
-          'self-harm/instructions':
-            moderationResult.categories?.['self-harm/instructions'] || false,
-          'harassment/threatening':
-            moderationResult.categories?.['harassment/threatening'] || false,
-          violence: moderationResult.categories?.violence || false,
-        },
-        category_scores: {
-          sexual: moderationResult.category_scores?.sexual || 0,
-          hate: moderationResult.category_scores?.hate || 0,
-          harassment: moderationResult.category_scores?.harassment || 0,
-          'self-harm': moderationResult.category_scores?.['self-harm'] || 0,
-          'sexual/minors': moderationResult.category_scores?.['sexual/minors'] || 0,
-          'hate/threatening': moderationResult.category_scores?.['hate/threatening'] || 0,
-          'violence/graphic': moderationResult.category_scores?.['violence/graphic'] || 0,
-          'self-harm/intent': moderationResult.category_scores?.['self-harm/intent'] || 0,
-          'self-harm/instructions':
-            moderationResult.category_scores?.['self-harm/instructions'] || 0,
-          'harassment/threatening':
-            moderationResult.category_scores?.['harassment/threatening'] || 0,
-          violence: moderationResult.category_scores?.violence || 0,
-        },
-        raw: moderationResult,
-      };
-    } catch (error) {
-      // Fallback: return safe defaults if moderation fails
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      this.providerLog.warn(
-        { error: errorMessage },
-        'Moderation analysis failed, returning safe defaults'
-      );
-
-      return {
-        flagged: false,
-        categories: {
-          sexual: false,
-          hate: false,
-          harassment: false,
-          'self-harm': false,
-          'sexual/minors': false,
-          'hate/threatening': false,
-          'violence/graphic': false,
-          'self-harm/intent': false,
-          'self-harm/instructions': false,
-          'harassment/threatening': false,
-          violence: false,
-        },
-        category_scores: {
-          sexual: 0,
-          hate: 0,
-          harassment: 0,
-          'self-harm': 0,
-          'sexual/minors': 0,
-          'hate/threatening': 0,
-          'violence/graphic': 0,
-          'self-harm/intent': 0,
-          'self-harm/instructions': 0,
-          'harassment/threatening': 0,
-          violence: 0,
-        },
-        raw: { error: errorMessage, provider: 'google', note: 'Fallback moderation response' },
-      };
-    }
+    const messageContent = chatResponse.choices[0]?.message?.content;
+    return parseModerationAnalysis(
+      typeof messageContent === 'string' ? messageContent : JSON.stringify(messageContent ?? ''),
+      'google'
+    );
   }
 
   /**

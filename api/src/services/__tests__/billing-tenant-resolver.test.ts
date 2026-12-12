@@ -24,14 +24,18 @@
  *  - id 404 => negative-cached, no DB write, caller falls back;
  *  - id unreachable => null, NO negative cache (an outage is not a fact);
  *  - no userId => the network leg never runs (nothing to address id with);
+ *  - an organization is only ever mapped to the tenant of one of ITS OWN
+ *    users: a user acting on a shared key (the chat platform organization)
+ *    must never pin that organization to their personal tenant;
  *  - the id M2M client is built with audience=ailin-id + scope=tenants:read
  *    (id REJECTS a client_credentials request without audience).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { dbFindUniqueMock, dbUpdateMock } = vi.hoisted(() => ({
+const { dbFindUniqueMock, dbUpdateMock, userFindUniqueMock } = vi.hoisted(() => ({
   dbFindUniqueMock: vi.fn(),
   dbUpdateMock: vi.fn(),
+  userFindUniqueMock: vi.fn(),
 }));
 const { redisGetMock, redisSetexMock } = vi.hoisted(() => ({
   redisGetMock: vi.fn(),
@@ -49,6 +53,9 @@ vi.mock('@/database/client', () => ({
     organization: {
       findUnique: (...args: unknown[]) => dbFindUniqueMock(...args),
       update: (...args: unknown[]) => dbUpdateMock(...args),
+    },
+    user: {
+      findUnique: (...args: unknown[]) => userFindUniqueMock(...args),
     },
   },
 }));
@@ -95,6 +102,8 @@ beforeEach(() => {
 
   dbFindUniqueMock.mockReset().mockResolvedValue(null);
   dbUpdateMock.mockReset().mockResolvedValue({});
+  // By default the asking user belongs to the organization being resolved.
+  userFindUniqueMock.mockReset().mockResolvedValue({ organizationId: 'org-1' });
   redisGetMock.mockReset().mockResolvedValue(null);
   redisSetexMock.mockReset().mockResolvedValue('OK');
   mockBuildAuthHeader.mockReset().mockResolvedValue({ Authorization: 'Bearer mock-id-token' });
@@ -238,6 +247,55 @@ describe('billableTenantId', () => {
     await expect(billableTenantId('org-1', 'user-1')).resolves.toBe('org-1');
     expect(mockCreateProvider).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('an organization is never mapped through someone else\'s user', () => {
+  // Production, 2026-10-07: a chat user acting on the platform's shared key had
+  // their personal tenant written onto the PLATFORM organization. From then on
+  // billing counted the platform's chat traffic against that person.
+  const tenantLookup = () =>
+    vi.fn().mockResolvedValue(fakeResponse(200, { tenant_id: 'tenant-of-the-acting-user' }));
+
+  beforeEach(() => {
+    process.env.BILLING_TENANT_MAPPING_ENABLED = 'true';
+  });
+
+  it('a user of ANOTHER organization maps nothing and id is not even asked', async () => {
+    userFindUniqueMock.mockResolvedValue({ organizationId: 'the-acting-users-own-org' });
+    const fetchMock = tenantLookup();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(billableTenantId('org-1', 'acting-user')).resolves.toBe('org-1');
+
+    expect(userFindUniqueMock).toHaveBeenCalledWith({
+      where: { id: 'acting-user' },
+      select: { organizationId: true },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dbUpdateMock).not.toHaveBeenCalled();
+    // Per user, not a fact about the organization: no negative cache either.
+    expect(redisSetexMock).not.toHaveBeenCalled();
+  });
+
+  it('an id ci does not know maps nothing', async () => {
+    userFindUniqueMock.mockResolvedValue(null);
+    const fetchMock = tenantLookup();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(billableTenantId('org-1', 'unknown-user')).resolves.toBe('org-1');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dbUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it('when membership cannot be read, nothing is persisted and the call still proceeds', async () => {
+    userFindUniqueMock.mockRejectedValue(new Error('database down'));
+    const fetchMock = tenantLookup();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(billableTenantId('org-1', 'user-1')).resolves.toBe('org-1');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dbUpdateMock).not.toHaveBeenCalled();
   });
 });
 

@@ -16,6 +16,7 @@
  */
 
 import type { DynamicModelSelectorConfig } from '../core/selection/dynamic-model-selector';
+import { deepMergePlain, getSelectionCalibration } from './selection-calibration';
 
 const _createConfig = (): DynamicModelSelectorConfig => ({
   cacheExpiryMs: 300000, // 5 minutes
@@ -173,66 +174,18 @@ export function loadModelSelectionConfigFromEnv(): Partial<DynamicModelSelectorC
 }
 
 /**
- * Create complete configuration by merging defaults with environment overrides
+ * Create complete configuration by merging, in order of precedence (last wins):
+ * the defaults above, the versioned calibration file's `selector.configOverrides`
+ * (config/selection-calibration.ts), environment variables, then `overrides`.
  */
 export function createModelSelectionConfig(
   overrides?: Partial<DynamicModelSelectorConfig>
 ): DynamicModelSelectorConfig {
   const envConfig = loadModelSelectionConfigFromEnv();
+  const calibrated = getSelectionCalibration().selector.configOverrides;
 
-  return {
-    ...defaultModelSelectionConfig,
-    ...envConfig,
-    ...overrides,
-    limits: {
-      ...defaultModelSelectionConfig.limits,
-      ...envConfig.limits,
-      ...overrides?.limits,
-    },
-    costEstimation: {
-      ...defaultModelSelectionConfig.costEstimation,
-      ...envConfig.costEstimation,
-      ...overrides?.costEstimation,
-    },
-    latencyReference: {
-      ...defaultModelSelectionConfig.latencyReference,
-      ...envConfig.latencyReference,
-      ...overrides?.latencyReference,
-    },
-    neutralBonuses: {
-      ...defaultModelSelectionConfig.neutralBonuses,
-      ...envConfig.neutralBonuses,
-      ...overrides?.neutralBonuses,
-    },
-    scoringWeights: {
-      ...defaultModelSelectionConfig.scoringWeights,
-      ...envConfig.scoringWeights,
-      ...overrides?.scoringWeights,
-      realTime: {
-        ...defaultModelSelectionConfig.scoringWeights.realTime,
-        ...envConfig.scoringWeights?.realTime,
-        ...overrides?.scoringWeights?.realTime,
-      },
-      historical: {
-        ...defaultModelSelectionConfig.scoringWeights.historical,
-        ...envConfig.scoringWeights?.historical,
-        ...overrides?.scoringWeights?.historical,
-      },
-      fallback: {
-        ...defaultModelSelectionConfig.scoringWeights.fallback,
-        ...envConfig.scoringWeights?.fallback,
-        ...overrides?.scoringWeights?.fallback,
-      },
-    },
-    qualityDefaults: {
-      ...defaultModelSelectionConfig.qualityDefaults,
-      ...envConfig.qualityDefaults,
-      ...overrides?.qualityDefaults,
-    },
-    performanceTracking: {
-      ...defaultModelSelectionConfig.performanceTracking,
-      ...envConfig.performanceTracking,
-      ...overrides?.performanceTracking,
-    },
-  };
+  let merged = deepMergePlain(defaultModelSelectionConfig, calibrated);
+  merged = deepMergePlain(merged, envConfig);
+  merged = deepMergePlain(merged, overrides);
+  return merged;
 }

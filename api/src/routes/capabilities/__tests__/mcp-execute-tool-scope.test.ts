@@ -186,7 +186,8 @@ describe('POST /v1/capabilities/mcp/execute — tool scope (security regression)
       method: 'POST',
       url: '/v1/capabilities/mcp/execute',
       headers: { 'x-test-principal': principal },
-      payload,
+      // The paid-route admission needs a ceiling: an MCP call has no catalog price.
+      payload: { max_cost: 0.5, ...payload },
     });
   }
 

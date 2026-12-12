@@ -25,11 +25,13 @@
  * Mode C: { model: 'auto', strategy: 'auto' }
  */
 
+import { applySubcallCostGate, subcallCostMetadata, subcallCostVerdict } from './subcall-cost-integrity';
 import { prisma } from '@/database/client';
 import { Prisma } from '@/generated/prisma';
 import { logger } from '@/utils/logger';
 import { toInputJson } from '@/utils/json';
 import { narrowAs } from '@/utils/type-guards';
+import { deriveExecutionSeed } from './execution-seed';
 import {
   JUDGE_OUTPUT_CONTRACT_INSTRUCTIONS,
   normalizeJudgeOutput,
@@ -46,7 +48,25 @@ import {
 } from '@/core/orchestration/verification/answer-check-resolver';
 import { extractFinalAnswer } from '@/core/orchestration/verification/best-of-n-verifier';
 import { EXPERIMENT_SUITE } from './experiment-suite';
+import {
+  armIdentityFromProvider,
+  reportsNoProviderUsage,
+  servedModelFromSubcalls,
+} from './arm-identity';
+import {
+  evaluateErrorRateBreaker,
+  isTransientFailureSummary,
+  resolveErrorRateBreakerOptions,
+} from './experiment-error-rate-breaker';
+import type { ModelAttemptRecord } from './policy';
 import { registerExperimentBenchmarkTools } from './experiment-tool-catalog';
+import { VOTER_ROLES } from './collective-gain';
+import {
+  ORACLE_HEADROOM_ARM_SUFFIX,
+  assertNoOracleInEvaluatedArm,
+  isOracleHeadroomArm,
+  oracleConstraintsFor,
+} from './arm-oracle-guard';
 import {
   gradeToolCallingResponse,
   isToolCallingTask,
@@ -59,6 +79,7 @@ import type {
   ExperimentState,
   ExperimentPhase,
   ExperimentTask,
+  VoterGradeRecord,
   ExecutionMode,
   FailureMode,
   ModeConfig,
@@ -258,7 +279,7 @@ const API_CONFIG = {
     (process.env.EVAL_API_BASE_URL
       ? `${process.env.EVAL_API_BASE_URL}/v1/chat/completions`
       : 'http://localhost:3000/v1/chat/completions'),
-  bearerToken: process.env.BOOTSTRAP_BEARER_TOKEN ?? process.env.EVAL_BEARER_TOKEN ?? '',
+  bearerToken: process.env.EVAL_BEARER_TOKEN ?? process.env.BOOTSTRAP_BEARER_TOKEN ?? '',
 };
 
 // ─── State ─────────────────────────────────────────────────────────────────
@@ -721,7 +742,26 @@ export async function getExperimentResults(
       readMeta(row.structuredMetadata).heuristicScoreRaw != null
         ? Number(readMeta(row.structuredMetadata).heuristicScoreRaw)
         : null,
+    policyInvalid: readPolicyInvalid(row.structuredMetadata),
+    policyViolationKinds: readPolicyViolationKinds(row.structuredMetadata),
   }));
+}
+
+/** True only when the persisted policyValidation explicitly recorded the
+ *  trajectory as INVALID (absent/legacy metadata → not flagged). */
+function readPolicyInvalid(raw: unknown): boolean | undefined {
+  const pv = readMeta(raw).policyValidation as { valid?: unknown } | undefined;
+  if (!pv || typeof pv !== 'object') return undefined;
+  return pv.valid === false ? true : undefined;
+}
+
+function readPolicyViolationKinds(raw: unknown): string[] | undefined {
+  const pv = readMeta(raw).policyValidation as { violations?: unknown } | undefined;
+  if (!pv || !Array.isArray(pv.violations)) return undefined;
+  const kinds = pv.violations
+    .map((v) => (v && typeof v === 'object' ? (v as { kind?: unknown }).kind : null))
+    .filter((k): k is string => typeof k === 'string');
+  return kinds.length > 0 ? kinds : undefined;
 }
 
 /** Safely read the structured_metadata JSON blob as a plain object. */
@@ -781,6 +821,11 @@ async function runExperimentLoop(
   // every worker in every queue skips its remaining items (with full
   // recordSkip accounting, same as today) on its very next loop tick.
   let budgetExhausted = false;
+  // Error-rate circuit breaker (experiment-error-rate-breaker.ts): once any
+  // worker trips it, every queue drains on its next tick and the run
+  // finalizes as 'paused' with progress.abortReason, never as 'completed'.
+  let errorRateTripped = false;
+  const errorRateBreaker = resolveErrorRateBreakerOptions();
   // Task universe: an explicit config.tasks (e.g. loaded HumanEval/GSM8K)
   // overrides the built-in suite; taskIndices still narrows it when set.
   const taskUniverse = config.tasks ?? EXPERIMENT_SUITE;
@@ -929,6 +974,21 @@ async function runExperimentLoop(
               'Worker stopped — experiment budget exceeded (signaled by another queue)'
             );
             recordSkip(progress, 'experiment_budget_exceeded', items.length - queueIndex);
+            return;
+          }
+          if (errorRateTripped) {
+            // Drain this queue exactly once (queueIndex jumps to the end) so
+            // sibling workers exit via the while-condition without double
+            // counting the skipped remainder.
+            const remaining = items.length - queueIndex;
+            queueIndex = items.length;
+            if (remaining > 0) {
+              log.warn(
+                { experimentId, workerId, queueType, remaining },
+                'Worker stopped - error-rate circuit breaker tripped (signaled by another queue)'
+              );
+              recordSkip(progress, 'error_rate_circuit_breaker', remaining);
+            }
             return;
           }
 
@@ -1150,6 +1210,31 @@ async function runExperimentLoop(
             progress.currentMode = getModeType(item.mode);
             progress.currentRepetition = item.rep;
             if (!result.success) progress.errors++;
+            const breaker = evaluateErrorRateBreaker(progress, errorRateBreaker);
+            if (breaker.tripped && !errorRateTripped) {
+              errorRateTripped = true;
+              progress.abortReason = 'error_rate_circuit_breaker';
+              progress.errorRate = breaker.errorRate;
+              const remaining = items.length - queueIndex;
+              queueIndex = items.length;
+              recordSkip(progress, 'error_rate_circuit_breaker', remaining);
+              log.error(
+                {
+                  experimentId,
+                  queueType,
+                  completed: progress.completed,
+                  errors: progress.errors,
+                  errorRate: breaker.errorRate,
+                  maxErrorRate: errorRateBreaker.maxErrorRate,
+                  minSamples: errorRateBreaker.minSamples,
+                  remainingSkipped: remaining,
+                  lastError: result.responseSummary?.slice(0, 200),
+                },
+                'Error-rate circuit breaker tripped - pausing experiment (infra-dead, not completed)'
+              );
+              await updateProgress(experimentId, progress);
+              return;
+            }
             if (currentPhase === 'warmup' || currentPhase === 'sanity-check')
               progress.warmupCompleted++;
             else progress.frozenCompleted++;
@@ -1203,6 +1288,24 @@ async function runExperimentLoop(
         'Experiment completed WITH SKIPS — plan not fully executed (see skipReasons)'
       );
     }
+    if (errorRateTripped) {
+      log.error(
+        {
+          experimentId,
+          completed: progress.completed,
+          errors: progress.errors,
+          errorRate: progress.errorRate,
+          skipped: progress.skipped ?? 0,
+          skipReasons: progress.skipReasons,
+          totalCost: progress.totalCostUsd,
+          judgeCost: progress.judgeCostUsd ?? 0,
+          durationMs,
+        },
+        'Experiment PAUSED by the error-rate circuit breaker - its rows measure infrastructure, not strategies; fix the cause and resume'
+      );
+      await finalizeExperiment(experimentId, 'paused', progress);
+      return;
+    }
     log.info(
       {
         experimentId,
@@ -1246,14 +1349,12 @@ async function executeSingleRunWithRetry(
       phase,
       freezeLearning
     );
+    result.attemptCount = attempt + 1;
     if (result.success) return result;
 
     // Only retry transient errors, not client errors (4xx)
     const summary = result.responseSummary ?? '';
-    const isTransient =
-      /status 5|500|502|503|504|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EPIPE|status 429|rate[._-]limit|fetch failed|Failed to fetch|NetworkError|socket hang up/i.test(
-        summary
-      );
+    const isTransient = isTransientFailureSummary(summary);
     if (!isTransient || attempt >= RETRY_DELAYS.length) return result;
 
     log.warn(
@@ -1487,109 +1588,22 @@ async function executeSingleRun(
       headers['X-Ablation-Disable'] = mode.disableComponents.join(',');
     }
 
-    // Build request body with strategy-specific fields
-    const requestBody: Record<string, unknown> = {
+    // Register the deterministic benchmark tools FIRST (idempotent) so the
+    // server's agentic loop (base-strategy.executeModelWithTools) can actually
+    // EXECUTE them via the registry and feed the real (fictional) datum back —
+    // without this the loop would only feed an "unknown tool" error back and no
+    // model could ever reach the checked answer.
+    if (task.tools && task.tools.length > 0) await registerExperimentBenchmarkTools();
+    const requestBody = buildArmRequestBody({
+      task,
+      mode,
       model,
       strategy,
-      no_cache: true,
-      messages: [{ role: 'user', content: task.prompt }],
-      // C3 P0.4: Force benchmark scoring policy
-      scoring_policy: 'benchmark',
-      // Full-flow capture: every subcall (voter/coordinator/synthesis) returns
-      // its actual output text + extracted reasoning + prompt-variant
-      // provenance, persisted per row in structuredMetadata.subcalls — the
-      // benchmark must be auditable from input through the WHOLE strategy
-      // flow, not just the final answer and per-subcall cost/latency.
-      include_subcall_content: true,
-      // Freeze learning during the frozen phase (body flag — the header is inert
-      // server-side). Keeps the measured system fixed so cross-phase comparisons
-      // are not contaminated by mid-run bandit/learning drift.
-      ...(freezeLearning ? { freeze_learning: true } : {}),
-    };
-    // Output ceiling: only send an explicit max_tokens when the operator forced
-    // one (task/env). Otherwise OMIT it so the engine derives the ceiling from
-    // the selected model's own maxOutputTokens (frontier-parity, per-model, no
-    // static pin) instead of the runner guessing a number it can't know.
-    const taskMaxTokens = resolveTaskMaxTokens(task);
-    if (taskMaxTokens !== undefined) requestBody.max_tokens = taskMaxTokens;
-    if (requestParams.quality_target != null)
-      requestBody.quality_target = requestParams.quality_target;
-    if (requestParams.ailin_constraints)
-      requestBody.ailin_constraints = requestParams.ailin_constraints;
-
-    // C3 P0.2: Pass ablation disable list in request body
-    if (mode.mode === 'ablation' && mode.disableComponents.length > 0) {
-      requestBody.ablation_disable = mode.disableComponents;
-    }
-
-    // Strategy-specific: task-level strategy override takes precedence — but
-    // ONLY when the value is accepted by the chat schema (2026-07-04, c3-v4
-    // defect B leg 1): tasks carrying strategy 'compositor' (95, 96, 112-115)
-    // are not a valid /v1/chat/completions strategy enum member, so the
-    // override 400'd EVERY arm on those tasks (33 arms × 6 tasks × reps —
-    // the bulk of the run's 'Request validation failed' rows). Schema-invalid
-    // task strategies now leave the arm's own strategy in place.
-    //
-    // AND never override a SINGLE arm's strategy (review F11): applying a task's
-    // collective strategy (e.g. 'debate') to a single-model/single-budget arm
-    // silently turns that "single" into a collective run, contaminating the very
-    // single-vs-collective attribution the experiment measures. A single arm
-    // must always run as its one model; only collective-family arms adopt the
-    // task's strategy.
-    if (shouldApplyTaskStrategyOverride(mode, task.strategy)) {
-      requestBody.strategy = task.strategy;
-    }
-
-    // Best-of-N (#2): forward the task's objective answer check so the
-    // collective can SELECT the checker-verified candidate over the LLM judge.
-    // Merges into any existing ailin_constraints without clobbering it.
-    if (task.answerCheck) {
-      const existing = (requestBody.ailin_constraints as Record<string, unknown> | undefined) ?? {};
-      requestBody.ailin_constraints = {
-        ...existing,
-        answer_check: task.answerCheck,
-        ...(task.answerCheckAmong ? { answer_check_among: task.answerCheckAmong } : {}),
-        ...(task.answerCheckScope ? { answer_check_scope: task.answerCheckScope } : {}),
-        // Completion signals travel with the check so the collective's SELECTION
-        // is held to the same completeness gates as the grading (a token-cap-
-        // clipped candidate must not be picked as "verified").
-        ...(task.answerCheckCompletionAnyOf?.length
-          ? { answer_check_completion_any_of: task.answerCheckCompletionAnyOf }
-          : {}),
-      };
-    }
-
-    // Compositor: pass strategyPipeline or strategyWorkflow from task config
-    if (task.strategyConfig?.strategyPipeline) {
-      requestBody.strategyPipeline = task.strategyConfig.strategyPipeline;
-    }
-    if (task.strategyConfig?.strategyWorkflow) {
-      requestBody.strategyWorkflow = task.strategyConfig.strategyWorkflow;
-    }
-
-    // Tool-calling: forward the task's tool spec so the model must decide to call
-    // a function. The FINAL result is graded objectively via answer_check (only
-    // reachable by actually calling the tool).
-    if (task.tools && task.tools.length > 0) {
-      // Register the deterministic benchmark tools FIRST (idempotent) so the
-      // server's agentic loop (base-strategy.executeModelWithTools) can actually
-      // EXECUTE them via the registry and feed the real (fictional) datum back —
-      // without this the loop would only feed an "unknown tool" error back and no
-      // model could ever reach the checked answer.
-      await registerExperimentBenchmarkTools();
-      requestBody.tools = task.tools;
-      requestBody.tool_choice = task.toolChoice ?? 'auto';
-      // Require function_calling so a model that cannot call tools is never
-      // selected for a tool task (it would fail the task for the wrong reason).
-      const existing = (requestBody.ailin_constraints as Record<string, unknown> | undefined) ?? {};
-      const existingCaps = Array.isArray(existing.requiredCapabilities)
-        ? (existing.requiredCapabilities as string[])
-        : [];
-      requestBody.ailin_constraints = {
-        ...existing,
-        requiredCapabilities: [...new Set([...existingCaps, 'chat', 'function_calling'])],
-      };
-    }
+      requestParams,
+      freezeLearning,
+    });
+    // Fail-closed: an evaluated arm carrying the grader's specification is never sent.
+    assertNoOracleInEvaluatedArm(requestBody, mode, getModeKey(mode));
 
     const fetchTimeout = AbortSignal.timeout(300_000); // 5 min per execution
     const resp = await fetch(API_CONFIG.apiBase, {
@@ -1691,6 +1705,21 @@ async function executeSingleRun(
     // a clipped, non-runnable file still contains them). Absent/unknown
     // finish_reason is treated as not-truncated; the completion-signal gate in
     // gradeObjectiveAnswer covers providers that never report it.
+    // A 2xx answer that reports no provider usage was not produced by a provider
+    // (identity short-circuits, placeholders): success=true with 0 tokens is the
+    // defect that let 106 of 1,278 July rows count as answers.
+    if (reportsNoProviderUsage(json.usage, Boolean(isToolTask && observedToolCalls?.length))) {
+      return buildFailedResult(
+        experimentId,
+        task,
+        mode,
+        repetition,
+        latencyMs,
+        phase,
+        'Empty response: zero tokens reported, no provider produced this answer'
+      );
+    }
+
     const finishReason = json.choices?.[0]?.finish_reason ?? null;
     const truncated = finishReason === 'length';
     if (truncated) {
@@ -1714,7 +1743,8 @@ async function executeSingleRun(
     // judgeScore is only meaningful when the LLM judge actually produced it;
     // for objective grades (answer_check / code_execution / tool_call) there is no judge.
     const judgeScoreCol: number | null = scored.scoreSource === 'llm_judge' ? scored.score : null;
-    const heuristicScoreRaw: number | null = scored.judgeFailed ? scored.score : null;
+    const heuristicScoreRaw: number | null =
+      scored.judgeFailed && scored.scoreSource !== 'code_execution' ? scored.score : null;
 
     // Extract metadata from ailin_metadata (the correct field)
     const meta = json.ailin_metadata as Record<string, unknown> | undefined;
@@ -1742,6 +1772,8 @@ async function executeSingleRun(
     const subcalls = (meta?.subcalls ?? []) as Array<{
       model_id: string;
       model_name: string;
+      provider_model?: string | null;
+      provider?: string | null;
       role: string;
       cost_usd: number;
       latency_ms: number;
@@ -1755,6 +1787,13 @@ async function executeSingleRun(
       content_truncated?: boolean;
     }>;
     const decisionSource = (meta?.decision_source ?? null) as string | null;
+    // As-served identity as the PROVIDER reports it (single-model arms only).
+    const servedModelReported =
+      mode.mode === 'single-model' ? servedModelFromSubcalls(subcalls) : undefined;
+    const providerIdentity =
+      mode.mode === 'single-model'
+        ? armIdentityFromProvider(mode.modelId, servedModelReported)
+        : undefined;
 
     // Build rich summary: response preview + execution metadata
     const subcallSummary =
@@ -1777,6 +1816,7 @@ async function executeSingleRun(
       verified_count: number;
       total_count: number;
       verified_model_id: string | null;
+      source?: string | null;
     } | null;
     const metaSummary = [
       `[models: ${modelsUsed.length > 0 ? [...new Set(modelsUsed)].join(', ') : (resolvedModel ?? 'unknown')}]`,
@@ -1786,7 +1826,7 @@ async function executeSingleRun(
       `[chain: ${fallbackChain.length > 0 ? fallbackChain.join(' → ') : 'direct'}]`,
       aggregationMethod ? `[aggregation: ${aggregationMethod}]` : '',
       verification
-        ? `[verified: ${verification.decision}/${verification.method} ${verification.verified_count}/${verification.total_count}${verification.verified_model_id ? ` by ${verification.verified_model_id}` : ''}]`
+        ? `[verified: ${verification.decision}/${verification.method}${verification.source === 'internal_self_consistency' ? ' WEAK:internal' : ''} ${verification.verified_count}/${verification.total_count}${verification.verified_model_id ? ` by ${verification.verified_model_id}` : ''}]`
         : '',
       cacheHit ? '[CACHE HIT]' : '',
       scored.scoreSource === 'tool_call' ? `[tool-grade: objective → ${scored.score}]` : '',
@@ -1859,7 +1899,17 @@ async function executeSingleRun(
       judgeModelId: scored.judgeModelId ?? (scored.judgeUsed ? JUDGE_IDENTITY.modelId : null),
       heuristicScoreRaw,
       armKey: getModeKey(mode), // resume-stable arm identity (review F9)
+      ...(mode.mode === 'single-model'
+        ? {
+            servedModelReported: servedModelReported ?? null,
+            armIdentityConfirmed: providerIdentity?.confirmed ?? null,
+            reasoningEffort: mode.reasoningEffort ?? null,
+          }
+        : {}),
       subcalls: subcalls.length > 0 ? subcalls : undefined,
+      ...(mode.mode !== 'single-model' && mode.mode !== 'single-budget'
+        ? { voterGrades: gradeVoterSubcalls(subcalls, task) }
+        : {}),
     };
   } catch (err) {
     const errorText = String(err);
@@ -1896,6 +1946,30 @@ function countWords(text: string): number {
  *  - minWords/maxWords → blend the judge score with a length-compliance factor.
  *  - otherwise → the LLM judge alone.
  */
+/**
+ * A run that never produced a verdict on the code (sandbox unavailable, harness
+ * fault, request refused) is NOT a wrong answer. It is an unmeasured task: the
+ * score is void (`judgeFailed`, so `qualityScore` is null and every analysis
+ * leaves it out of the denominator), never a 0.
+ *
+ * A wall-clock stop is its own status: for a task graded on the candidate's code
+ * it is a run that did not finish in the budget every arm gets (scored 0, the
+ * way a failed test is), but for a ground-truth scorer, whose program is ours,
+ * it is not a verdict on the answer either.
+ */
+export function isUnmeasuredExecution(status: string | undefined): boolean {
+  return status === 'unavailable' || status === 'error' || status === 'refused';
+}
+
+const UNMEASURED_EXECUTION: ScoreOutcome = {
+  score: 0,
+  judgeUsed: false,
+  judgeFailed: true,
+  scoreSource: 'code_execution',
+  judgeModelId: null,
+  judgeCostUsd: 0,
+};
+
 interface ScoreOutcome {
   score: number;
   judgeUsed: boolean;
@@ -1920,6 +1994,38 @@ interface ScoreOutcome {
  * still contains them while being non-runnable. 'final'-scope grades are
  * unaffected — a FINAL line that survived the cut is still the model's answer.
  */
+/**
+ * R1-21: grade each voter of a collective execution on its own answer, with the same runner-side
+ * checker that grades the final answer (never sent to the arm, R1-13). Only answer-check tasks
+ * are graded per voter: code and ground-truth tasks would need one sandbox run per voter.
+ */
+export function gradeVoterSubcalls(
+  subcalls: ReadonlyArray<{
+    model_id: string;
+    role: string;
+    success: boolean;
+    content?: string | null;
+    voter_score?: number | null;
+    content_truncated?: boolean;
+  }>,
+  task: ExperimentTask
+): VoterGradeRecord[] {
+  return subcalls
+    .filter((s) => VOTER_ROLES.has(s.role))
+    .map((s) => {
+      const graded =
+        s.success && typeof s.content === 'string' && s.content.length > 0
+          ? gradeObjectiveAnswer(s.content, task, s.content_truncated === true)
+          : null;
+      return {
+        model_id: s.model_id,
+        role: s.role,
+        voter_score: typeof s.voter_score === 'number' && Number.isFinite(s.voter_score) ? s.voter_score : null,
+        correct: graded === null ? (s.success ? null : false) : graded >= 1,
+      };
+    });
+}
+
 export function gradeObjectiveAnswer(
   content: string,
   task: ExperimentTask,
@@ -2065,6 +2171,13 @@ async function scoreResponse(
         userContext: {} as never,
         requestId: `exp-${task.index}`,
       });
+      if (isUnmeasuredExecution(result.status)) {
+        log.warn(
+          { task: task.index, status: result.status, reason: result.reason },
+          'codeTest execution produced no verdict — task left unmeasured, not scored 0'
+        );
+        return { ...UNMEASURED_EXECUTION };
+      }
       const t = result.testResult;
       const score = t && t.totalCases > 0 ? t.passedCases / t.totalCases : 0;
       return {
@@ -2076,15 +2189,11 @@ async function scoreResponse(
         judgeCostUsd: 0,
       };
     } catch (err) {
-      log.warn({ task: task.index, error: String(err) }, 'codeTest execution failed — scoring 0');
-      return {
-        score: 0,
-        judgeUsed: false,
-        judgeFailed: false,
-        scoreSource: 'code_execution',
-        judgeModelId: null,
-        judgeCostUsd: 0,
-      };
+      log.warn(
+        { task: task.index, error: String(err) },
+        'codeTest execution failed — task left unmeasured, not scored 0'
+      );
+      return { ...UNMEASURED_EXECUTION };
     }
   }
 
@@ -2119,6 +2228,13 @@ async function scoreResponse(
         userContext: {} as never,
         requestId: `exp-${task.index}`,
       });
+      if (isUnmeasuredExecution(result.status) || result.status === 'timeout') {
+        log.warn(
+          { task: task.index, status: result.status, reason: result.reason },
+          'groundTruthScorer execution produced no verdict — task left unmeasured, not scored 0'
+        );
+        return { ...UNMEASURED_EXECUTION };
+      }
       const t = result.testResult;
       const score = t && t.totalCases > 0 ? t.passedCases / t.totalCases : 0;
       return {
@@ -2132,16 +2248,9 @@ async function scoreResponse(
     } catch (err) {
       log.warn(
         { task: task.index, error: String(err) },
-        'groundTruthScorer execution failed — scoring 0'
+        'groundTruthScorer execution failed — task left unmeasured, not scored 0'
       );
-      return {
-        score: 0,
-        judgeUsed: false,
-        judgeFailed: false,
-        scoreSource: 'code_execution',
-        judgeModelId: null,
-        judgeCostUsd: 0,
-      };
+      return { ...UNMEASURED_EXECUTION };
     }
   }
 
@@ -2457,7 +2566,7 @@ Return the canonical JudgeVerdict JSON.`,
         continue;
       }
 
-      // J-Final (Lote 4): route through the unified judge normalizer. This
+      // J-Final (phase 4): route through the unified judge normalizer. This
       // accepts canonical JudgeVerdict JSON, markdown-wrapped JSON, legacy
       // dimensional payloads, and the legacy `{score, reasoning}` shape the
       // previous prompt asked for. Any successful normalization returns the
@@ -2524,7 +2633,121 @@ Return the canonical JudgeVerdict JSON.`,
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
-function buildRequestParams(mode: ModeConfig): {
+/** Inputs of the request an arm sends for one task (see `buildArmRequestBody`). */
+export interface ArmRequestInput {
+  task: ExperimentTask;
+  mode: ModeConfig;
+  model: string;
+  strategy: string;
+  requestParams: ReturnType<typeof buildRequestParams>;
+  freezeLearning: boolean;
+}
+
+/** Fields every arm sends, before the arm- and task-specific ones. */
+function baseArmBody(input: ArmRequestInput): Record<string, unknown> {
+  const { task, model, strategy, freezeLearning } = input;
+  const requestBody: Record<string, unknown> = {
+    model,
+    strategy,
+    no_cache: true,
+    messages: [{ role: 'user', content: task.prompt }],
+    // C3 P0.4: Force benchmark scoring policy
+    scoring_policy: 'benchmark',
+    // Full-flow capture: every subcall (voter/coordinator/synthesis) returns
+    // its actual output text + extracted reasoning + prompt-variant
+    // provenance, persisted per row in structuredMetadata.subcalls — the
+    // benchmark must be auditable from input through the WHOLE strategy
+    // flow, not just the final answer and per-subcall cost/latency.
+    include_subcall_content: true,
+    // Freeze learning during the frozen phase (body flag — the header is inert
+    // server-side). Keeps the measured system fixed so cross-phase comparisons
+    // are not contaminated by mid-run bandit/learning drift.
+    ...(freezeLearning ? { freeze_learning: true } : {}),
+  };
+  // Output ceiling: only send an explicit max_tokens when the operator forced
+  // one (task/env). Otherwise OMIT it so the engine derives the ceiling from
+  // the selected model's own maxOutputTokens (frontier-parity, per-model, no
+  // static pin) instead of the runner guessing a number it can't know.
+  const taskMaxTokens = resolveTaskMaxTokens(task);
+  if (taskMaxTokens !== undefined) requestBody.max_tokens = taskMaxTokens;
+  if (input.requestParams.quality_target != null) {
+    requestBody.quality_target = input.requestParams.quality_target;
+  }
+  return requestBody;
+}
+
+/** Fields that depend on the kind of arm: strict pin, constraints, ablation. */
+function applyArmFields(requestBody: Record<string, unknown>, input: ArmRequestInput): void {
+  const { mode, requestParams } = input;
+  // R1-15: a single-model arm measures ITS model. With strict_model the gateway
+  // answers with the pin or fails the row; it never lets a fallback chain answer
+  // under the arm's name (July 2026: 0 of 137 scored rows of four named flagships
+  // were answered by them). EXPERIMENT_STRICT_MODEL=false restores the old path.
+  if (mode.mode === 'single-model') {
+    if (process.env.EXPERIMENT_STRICT_MODEL !== 'false') requestBody.strict_model = true;
+    if (mode.reasoningEffort) requestBody.reasoning_effort = mode.reasoningEffort;
+  }
+  if (requestParams.ailin_constraints) requestBody.ailin_constraints = requestParams.ailin_constraints;
+  // C3 P0.2: Pass ablation disable list in request body
+  if (mode.mode === 'ablation' && mode.disableComponents.length > 0) {
+    requestBody.ablation_disable = mode.disableComponents;
+  }
+}
+
+/** Fields that come from the task: strategy override, oracle (headroom arms only), pipeline, tools. */
+function applyTaskFields(requestBody: Record<string, unknown>, input: ArmRequestInput): void {
+  const { task, mode } = input;
+  // Strategy-specific: task-level strategy override takes precedence — but
+  // ONLY when the value is accepted by the chat schema (2026-07-04, c3-v4
+  // defect B leg 1). AND never override a SINGLE arm's strategy (review F11):
+  // a single arm must always run as its one model; only collective-family arms
+  // adopt the task's strategy.
+  if (shouldApplyTaskStrategyOverride(mode, task.strategy)) requestBody.strategy = task.strategy;
+
+  // R1-13: the grader's specification never reaches an evaluated arm; the runner grades on
+  // its own side. Only an arm declared `oracleHeadroom` receives it, and it is reported as
+  // headroom (arm key suffix `+oracle-headroom`), never as pass@1.
+  const oracle = oracleConstraintsFor(task, mode);
+  if (Object.keys(oracle).length > 0) {
+    const existing = (requestBody.ailin_constraints as Record<string, unknown> | undefined) ?? {};
+    requestBody.ailin_constraints = { ...existing, ...oracle };
+  }
+
+  // Compositor: pass strategyPipeline or strategyWorkflow from task config
+  if (task.strategyConfig?.strategyPipeline) requestBody.strategyPipeline = task.strategyConfig.strategyPipeline;
+  if (task.strategyConfig?.strategyWorkflow) requestBody.strategyWorkflow = task.strategyConfig.strategyWorkflow;
+
+  // Tool-calling: forward the task's tool spec so the model must decide to call
+  // a function. The FINAL result is graded objectively via answer_check (only
+  // reachable by actually calling the tool). function_calling is required so a
+  // model that cannot call tools is never selected for a tool task.
+  if (task.tools && task.tools.length > 0) {
+    requestBody.tools = task.tools;
+    requestBody.tool_choice = task.toolChoice ?? 'auto';
+    const existing = (requestBody.ailin_constraints as Record<string, unknown> | undefined) ?? {};
+    const existingCaps = Array.isArray(existing.requiredCapabilities)
+      ? (existing.requiredCapabilities as string[])
+      : [];
+    requestBody.ailin_constraints = {
+      ...existing,
+      requiredCapabilities: [...new Set([...existingCaps, 'chat', 'function_calling'])],
+    };
+  }
+}
+
+/**
+ * The chat request body an arm sends for one task. Pure: the caller registers the
+ * benchmark tools and makes the call. Exported so the no-oracle invariant (R1-13) is
+ * tested on the body the runner really sends.
+ */
+export function buildArmRequestBody(input: ArmRequestInput): Record<string, unknown> {
+  const requestBody = baseArmBody(input);
+  applyArmFields(requestBody, input);
+  applyTaskFields(requestBody, input);
+  return requestBody;
+}
+
+export function buildRequestParams(mode: ModeConfig): {
   model: string;
   strategy: string;
   quality_target?: number;
@@ -2620,6 +2843,11 @@ function getModeType(mode: ModeConfig): ExecutionMode {
 }
 
 export function getModeKey(mode: ModeConfig): string {
+  const base = baseModeKey(mode);
+  return isOracleHeadroomArm(mode) ? `${base}${ORACLE_HEADROOM_ARM_SUFFIX}` : base;
+}
+
+function baseModeKey(mode: ModeConfig): string {
   switch (mode.mode) {
     case 'single-model':
       return `single-model:${mode.modelId}`;
@@ -2876,6 +3104,103 @@ export function applyPolicyGate(
   return { success, failureMode: failureMode ?? null };
 }
 
+// ─── Real attempt records from persisted subcalls ──────────────────────────
+
+type PolicyAttemptRole =
+  | 'primary'
+  | 'fallback'
+  | 'judge'
+  | 'expert'
+  | 'critic'
+  | 'aggregator';
+
+/**
+ * Map an orchestration role string (ModelRole — open-ended: 'primary',
+ * 'secondary', 'validator', 'voter', 'coordinator', ad-hoc triage roles) to
+ * the integrity guard's AttemptRoleInStrategy taxonomy. Deliberately
+ * conservative in ONE direction only: anything not clearly a fallback-chain
+ * position maps to a strategy role ('expert'), because a wrong 'fallback'
+ * label manufactures false fallback_depth_exceeded violations — the exact
+ * false-positive class that voided a 6396-arm HumanEval run. A wrong
+ * 'expert' label can only UNDERCOUNT real fallback depth (a detection miss),
+ * never falsely void a healthy execution.
+ */
+export function mapOrchestrationRoleToPolicyRole(role: string): PolicyAttemptRole {
+  switch (role.trim().toLowerCase()) {
+    case 'primary':
+      return 'primary';
+    case 'secondary':
+      return 'fallback';
+    case 'validator':
+    case 'quality-checker':
+    case 'arbitrator':
+      return 'judge';
+    case 'reviewer':
+    case 'critic':
+      return 'critic';
+    case 'coordinator':
+    case 'synthesizer':
+    case 'aggregator':
+      return 'aggregator';
+    default:
+      // Ad-hoc triage roles (e.g. 'security_auditor') and voter panels are
+      // strategy-required positions, never fallback-chain members.
+      return 'expert';
+  }
+}
+
+export interface BuiltAttemptRecords {
+  attempts: ModelAttemptRecord[];
+  /** True when EVERY attempt carries a real runtime provider — the fidelity
+   *  bar for gating `success` via applyPolicyGate. */
+  highFidelity: boolean;
+}
+
+/**
+ * Build integrity-guard attempt records from the execution's persisted
+ * subcalls. HIGH FIDELITY (gating-grade) only when every subcall carries a
+ * real runtime provider: providerId is what the guard's silent-degradation
+ * check keys on (who ACTUALLY served the call vs. what the catalog says),
+ * and 'unknown' there is the false-positive factory documented in
+ * persistExecution. Executions without subcalls (single-model) or with
+ * legacy provider-less subcalls yield highFidelity=false — the caller must
+ * fall back to the synthetic modelsUsed construction (observability-only,
+ * never gates success).
+ */
+export function buildAttemptRecordsFromSubcalls(
+  result: ExperimentExecutionResult
+): BuiltAttemptRecords {
+  const subcalls = result.subcalls ?? [];
+  const attempts: ModelAttemptRecord[] = subcalls.map((sc, i) => {
+    const roleInStrategy = mapOrchestrationRoleToPolicyRole(sc.role ?? '');
+    return {
+      attemptIndex: i,
+      providerId: (sc.provider ?? 'unknown').trim() || 'unknown',
+      modelId: sc.model_id || sc.model_name,
+      modelFamily: 'unknown', // unused by guard checks; the classifier derives family from the catalog
+      roleInStrategy,
+      selectionReason:
+        roleInStrategy === 'fallback'
+          ? ('fallback_after_error' as const)
+          : roleInStrategy === 'primary'
+            ? ('semantic_top_ranked' as const)
+            : ('strategy_required_role' as const),
+      status: sc.success ? ('succeeded' as const) : ('failed' as const),
+      latencyMs: sc.latency_ms,
+      costUsd: sc.cost_usd,
+      // Subcalls carry no per-call start timestamps; the ordered 100ms
+      // spacing keeps the guard's concurrency heuristic inert (adjacent
+      // buckets, never the same one) until real per-attempt timestamps
+      // land in the metadata. Inert beats false-positive.
+      timestampMs: Date.now() + i * 100,
+    };
+  });
+  const highFidelity =
+    attempts.length > 0 &&
+    attempts.every((a) => a.providerId.length > 0 && a.providerId.toLowerCase() !== 'unknown');
+  return { attempts, highFidelity };
+}
+
 /** Extract base model name from provider-prefixed ID: 'openai/gpt-5.4' → 'gpt-5.4' */
 function extractBaseModelName(modelId: string): string {
   // Remove provider prefix: 'openai/gpt-5.4' → 'gpt-5.4'
@@ -2893,6 +3218,12 @@ function estimateCostFallback(totalTokens: number): number {
   return (totalTokens / 1000) * blendedRatePer1k;
 }
 
+/** The intra-collective transcript and, for collective arms, the per-voter grades (R1-21). */
+function attachTranscript(structuredMeta: Record<string, unknown>, result: ExperimentExecutionResult): void {
+  if (result.subcalls && result.subcalls.length > 0) structuredMeta.subcalls = result.subcalls;
+  if (result.voterGrades && result.voterGrades.length > 0) structuredMeta.voterGrades = result.voterGrades;
+}
+
 async function persistExecution(
   result: ExperimentExecutionResult,
   mode?: ModeConfig
@@ -2904,14 +3235,18 @@ async function persistExecution(
     // The result is persisted as `structuredMetadata.policyValidation` so
     // downstream reporting can filter contaminated executions.
     let policyValidation: Record<string, unknown> | undefined;
-    // Gating is DISABLED (kept false): the ExecutionRecord fed to the
-    // integrity guard here is synthetic (providerId:'unknown', index-based
-    // roles), which makes the guard's per-attempt checks fire false
-    // positives on healthy executions — see the detailed note at the
-    // `if (!integrity.valid)` block below. policyValidation is still
-    // computed and stored in structuredMetadata for offline analysis, but it
-    // must not gate `success` until the guard receives real attempt records.
-    const policyViolationDetected = false;
+    // Gating (`success` → false, failureMode 'policy-violation') is ENABLED
+    // only on HIGH-FIDELITY attempt records — ones built from the persisted
+    // subcalls where every attempt carries the REAL runtime provider. That
+    // providerId is both what the guard's silent-degradation check keys on
+    // (who actually served the call vs. what the catalog/pin declares) and
+    // the fix for the historical false positives: the synthetic
+    // result.modelsUsed construction (providerId:'unknown', index-based
+    // roles) made the guard void healthy executions (a whole 6396-arm
+    // HumanEval run was lost that way). Synthetic-fidelity executions keep
+    // the old behavior: policyValidation computed and stored for offline
+    // analysis, `success` NOT gated.
+    let policyViolationDetected = false;
     if (mode) {
       try {
         const policyMod = await import('./policy');
@@ -2920,25 +3255,33 @@ async function persistExecution(
         const arm = resolveExperimentArm(mode);
         const guard = getDefaultIntegrityGuard();
 
-        // Build synthetic ModelAttemptRecord[] from result.modelsUsed.
-        // This is best-effort: subtleties (concurrent timestamps, hedged
-        // role) require deeper orchestrator integration. For now we
-        // detect substitution-level / identity / Ollama violations.
-        const attempts = (result.modelsUsed ?? []).map((modelId, i) => ({
-          attemptIndex: i,
-          providerId: 'unknown', // resolved by classifier downstream
-          modelId,
-          modelFamily: 'unknown',
-          roleInStrategy: (i === 0 ? 'primary' : 'fallback') as 'primary' | 'fallback',
-          selectionReason: 'semantic_top_ranked' as const,
-          status:
-            result.success && i === (result.modelsUsed?.length ?? 1) - 1
-              ? ('succeeded' as const)
-              : ('attempted' as const),
-          latencyMs: result.latencyMs,
-          costUsd: result.costUsd,
-          timestampMs: Date.now() - result.latencyMs + i * 100, // synthetic but ordered
-        }));
+        const built = buildAttemptRecordsFromSubcalls(result);
+        let attempts: ModelAttemptRecord[];
+        if (built.highFidelity) {
+          attempts = built.attempts;
+        } else {
+          // SYNTHETIC best-effort record from result.modelsUsed: every
+          // attempt carries providerId:'unknown' and index-based roles
+          // (i===0 ? primary : fallback), so the guard's per-attempt checks
+          // cannot be trusted here (see the fidelity comment above) and the
+          // result below is persisted for offline analysis ONLY — never
+          // gates `success`.
+          attempts = (result.modelsUsed ?? []).map((modelId, i) => ({
+            attemptIndex: i,
+            providerId: 'unknown', // resolved by classifier downstream
+            modelId,
+            modelFamily: 'unknown',
+            roleInStrategy: (i === 0 ? 'primary' : 'fallback') as 'primary' | 'fallback',
+            selectionReason: 'semantic_top_ranked' as const,
+            status:
+              result.success && i === (result.modelsUsed?.length ?? 1) - 1
+                ? ('succeeded' as const)
+                : ('attempted' as const),
+            latencyMs: result.latencyMs,
+            costUsd: result.costUsd,
+            timestampMs: Date.now() - result.latencyMs + i * 100, // synthetic but ordered
+          }));
+        }
 
         const record: ExecutionRecord = {
           executionId: `${result.experimentId}::${result.taskIndex}::${result.repetition}`,
@@ -2955,36 +3298,25 @@ async function persistExecution(
           valid: integrity.valid,
           violationCount: integrity.violations.length,
           violations: integrity.violations.slice(0, 10), // cap for storage
+          attemptFidelity: built.highFidelity ? 'real' : 'synthetic',
         };
 
+        if (built.highFidelity) {
+          policyViolationDetected = !integrity.valid;
+        }
+
         if (!integrity.valid) {
-          // Observability only — do NOT gate `success` on this result. The
-          // ExecutionRecord fed to the guard here is SYNTHETIC (built from
-          // result.modelsUsed a few lines above): every attempt carries
-          // providerId:'unknown' and roleInStrategy inferred purely from
-          // array index (i===0 ? primary : fallback). That makes the guard's
-          // per-attempt checks fire FALSE POSITIVES on healthy executions:
-          //   • providerId:'unknown' → computeSubstitutionLevel returns
-          //     'degraded_answer_mode' → substitution_level_exceeded +
-          //     degraded_answer_mode_forbidden on EVERY single-model row
-          //     (observed: a HumanEval run voided all 6396 arms this way);
-          //   • index-based roles label a legit N-expert collective's
-          //     experts as N-1 "fallbacks" → false fallback_depth_exceeded,
-          //     indistinguishable from a real fallback chain.
-          // The video-model-leak this gate was meant to backstop is fixed at
-          // the ROOT by the modality filter (PR #172), so gating on this
-          // low-fidelity signal now only destroys valid data. Re-enable
-          // gating only once the guard receives REAL attempt records (real
-          // providerId + role) from the orchestration engine. policyValidation
-          // is still stored in structuredMetadata below for offline analysis.
           log.warn(
             {
               experimentId: result.experimentId,
               armId: integrity.armId,
               violationCount: integrity.violations.length,
               violationKinds: [...new Set(integrity.violations.map((v) => v.kind))],
+              attemptFidelity: built.highFidelity ? 'real' : 'synthetic',
             },
-            'Policy integrity violations detected (observability only — not gating success; synthetic attempt records)'
+            built.highFidelity
+              ? 'Policy integrity violations detected — GATING success to failureMode=policy-violation (real attempt records)'
+              : 'Policy integrity violations detected (observability only — not gating success; synthetic attempt records)'
           );
         }
       } catch (err) {
@@ -3061,10 +3393,10 @@ async function persistExecution(
         ? `${costMetadata} ${result.responseSummary}`
         : result.responseSummary;
 
-    const { success: finalSuccess, failureMode: finalFailureMode } = applyPolicyGate(
-      result.success,
-      result.failureMode,
-      policyViolationDetected
+    const subcallCost = subcallCostVerdict(result.subcalls); // $0 / 0 ms subcalls (R1-06)
+    const { success: finalSuccess, failureMode: finalFailureMode } = applySubcallCostGate(
+      applyPolicyGate(result.success, result.failureMode, policyViolationDetected),
+      subcallCost.gate
     );
 
     // Build structured metadata for the new JSONB column (Hardening Bloco H)
@@ -3087,6 +3419,24 @@ async function persistExecution(
       structuredMeta.judgeCostUsd = result.judgeCostUsd;
     }
     if (result.armKey) structuredMeta.armKey = result.armKey;
+    // As-served identity the provider reported, and the effort asked for (R1-15).
+    if (result.servedModelReported !== undefined) {
+      structuredMeta.servedModelReported = result.servedModelReported;
+      structuredMeta.armIdentityConfirmed = result.armIdentityConfirmed ?? null;
+      structuredMeta.reasoningEffort = result.reasoningEffort ?? null;
+      if (result.armIdentityConfirmed === false) structuredMeta.armIdentityContaminated = true;
+    }
+    // Deterministic replay seed (DeepInfer transfer): derived from the identity
+    // tuple, never stored state — resume runs reproduce it. Attempt is 0-based;
+    // attemptCount is 1-based (absent on legacy paths → first try).
+    structuredMeta.executionSeed = deriveExecutionSeed(
+      result.experimentId,
+      result.taskIndex,
+      result.repetition,
+      (result.attemptCount ?? 1) - 1
+    );
+    if (result.attemptCount != null && result.attemptCount > 1)
+      structuredMeta.attemptCount = result.attemptCount;
     if (result.heuristicScoreRaw != null)
       structuredMeta.heuristicScoreRaw = result.heuristicScoreRaw;
     structuredMeta.normalizedCostUsd = normalizedCostUsd;
@@ -3096,8 +3446,26 @@ async function persistExecution(
     // Per-subcall decomposition (cost/latency/role per voter/coordinator
     // call) — previously only reached response_summary as truncated text;
     // structured_metadata is what export-hardness-detail should read.
-    if (result.subcalls && result.subcalls.length > 0) structuredMeta.subcalls = result.subcalls;
+    attachTranscript(structuredMeta, result);
+    Object.assign(structuredMeta, subcallCostMetadata(subcallCost.findings));
     if (policyValidation) structuredMeta.policyValidation = policyValidation;
+    // Arm-identity contamination stamp (reads the REAL modelsUsed chain, unlike
+    // the synthetic-record policyValidation above). In a single-model arm the
+    // last model of the chain is whoever answered; a chain that ended on a
+    // different model measured the wrong arm (observed 2026-10-29: vivgrid
+    // auth failures silently degraded A07 calibration cells to a fallback
+    // model and the gate aggregate still counted them). Observability only —
+    // the offline gate filters cells on structured_metadata.armIdentityContaminated.
+    if (mode?.mode === 'single-model' && result.modelsUsed.length > 0) {
+      const { answeredByModel, isArmIdentityContaminated } = await import('./arm-identity');
+      const answeredBy = answeredByModel(result.modelsUsed);
+      if (answeredBy != null) {
+        structuredMeta.answeredByModel = answeredBy;
+        if (isArmIdentityContaminated(result.modelsUsed, mode.modelId)) {
+          structuredMeta.armIdentityContaminated = true;
+        }
+      }
+    }
 
     await prisma.experimentExecution.create({
       data: {
@@ -3172,4 +3540,22 @@ async function finalizeExperiment(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Objective score (0..1) of one answer to a public-suite task, for the public-suite harness.
+ * Only the judge-free paths are reachable: a task with neither an answer check, executed code
+ * nor a ground-truth scorer is refused instead of falling through to the LLM judge.
+ */
+export async function scoreSuiteResponse(content: string, task: ExperimentTask): Promise<number> {
+  if (!task.answerCheck && !task.codeTest && !task.groundTruthScorer) {
+    throw new Error(`task ${task.index} has no objective grader; the harness never uses the LLM judge`);
+  }
+  const outcome = await scoreResponse(content, task);
+  if (outcome.judgeFailed) {
+    // The grader gave no verdict (sandbox unavailable, wall clock, harness fault):
+    // the harness records a grader failure instead of a wrong answer.
+    throw new Error(`task ${task.index} was not measured: code execution gave no verdict`);
+  }
+  return outcome.score;
 }

@@ -55,23 +55,128 @@ export interface RewardHackingReport {
   timestamp: Date;
 }
 
+// ─── Configuration ──────────────────────────────────────────────────────────
+
+/**
+ * What the orchestration engine does when the alarm is active
+ * (`REWARD_HACKING_MITIGATION`, default `shadow`):
+ *   off     no-op, the alarm is not even evaluated for mitigation
+ *   shadow  the alarm is evaluated, logged and counted, confidence is untouched
+ *   enforce confidence is capped below the learning gate
+ */
+export type RewardHackingMitigationMode = 'off' | 'shadow' | 'enforce';
+
+export function getRewardHackingMitigationMode(): RewardHackingMitigationMode {
+  const raw = (process.env.REWARD_HACKING_MITIGATION ?? '').trim().toLowerCase();
+  return raw === 'off' || raw === 'enforce' ? raw : 'shadow';
+}
+
+export interface RewardHackingDetectorOptions {
+  /** Sliding window length (REWARD_HACKING_WINDOW_SIZE). */
+  windowSize: number;
+  /** Alarm when Pearson(heuristic, judge) falls below this (REWARD_HACKING_CORRELATION_THRESHOLD). */
+  correlationAlarmThreshold: number;
+  /** Alarm when mean |heuristic - judge| exceeds this (REWARD_HACKING_DIVERGENCE_THRESHOLD). */
+  divergenceAlarmThreshold: number;
+  /** Relative metric rise treated as inflation (REWARD_HACKING_INFLATION_THRESHOLD). */
+  inflationThreshold: number;
+  /**
+   * Samples required before any alarm can fire (REWARD_HACKING_MIN_SAMPLES).
+   *
+   * 30 because the sampling error of a Pearson correlation is about
+   * 1 / sqrt(n - 3): with n = 10 a pair that truly correlates at 0.7 reads
+   * below the 0.5 threshold roughly one time in five by chance, with n = 30
+   * roughly one in twenty. It also gives each half of the inflation check
+   * 15 samples instead of 5.
+   */
+  minSamples: number;
+}
+
+export const DEFAULT_REWARD_HACKING_OPTIONS: Readonly<RewardHackingDetectorOptions> = {
+  windowSize: 200,
+  correlationAlarmThreshold: 0.5,
+  divergenceAlarmThreshold: 0.25,
+  inflationThreshold: 0.2,
+  minSamples: 30,
+};
+
+function envNumber(name: string, fallback: number, isValid: (n: number) => boolean): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw);
+  if (Number.isFinite(parsed) && isValid(parsed)) return parsed;
+  log.warn({ name, value: raw, fallback }, 'Invalid reward-hacking env value, using default');
+  return fallback;
+}
+
+/** Resolve detector options from the environment, falling back to the defaults. */
+export function resolveRewardHackingOptions(): RewardHackingDetectorOptions {
+  const d = DEFAULT_REWARD_HACKING_OPTIONS;
+  return {
+    windowSize: envNumber(
+      'REWARD_HACKING_WINDOW_SIZE',
+      d.windowSize,
+      (n) => Number.isInteger(n) && n >= 2
+    ),
+    correlationAlarmThreshold: envNumber(
+      'REWARD_HACKING_CORRELATION_THRESHOLD',
+      d.correlationAlarmThreshold,
+      (n) => n >= -1 && n <= 1
+    ),
+    divergenceAlarmThreshold: envNumber(
+      'REWARD_HACKING_DIVERGENCE_THRESHOLD',
+      d.divergenceAlarmThreshold,
+      (n) => n >= 0 && n <= 1
+    ),
+    inflationThreshold: envNumber(
+      'REWARD_HACKING_INFLATION_THRESHOLD',
+      d.inflationThreshold,
+      (n) => n > 0
+    ),
+    minSamples: envNumber(
+      'REWARD_HACKING_MIN_SAMPLES',
+      d.minSamples,
+      (n) => Number.isInteger(n) && n >= 1
+    ),
+  };
+}
+
 // ─── Reward Hacking Detector ────────────────────────────────────────────────
+
+export type RewardHackingMitigationAction = 'shadow' | 'confidence_degraded';
+
+export interface RewardHackingMitigationResult {
+  /** Confidence the caller should use from here on. */
+  confidence: number;
+  /** True only when `confidence` was actually lowered. */
+  mitigated: boolean;
+  /**
+   * What happened, for logs and metrics. `null` means nothing to report: mode
+   * off, no alarm, or confidence already at or below the cap.
+   */
+  action: RewardHackingMitigationAction | null;
+}
 
 export class RewardHackingDetector {
   /** Sliding window of scoring pairs */
   private window: ScoringPair[] = [];
-  private maxWindowSize: number;
-  private correlationAlarmThreshold: number;
-  private divergenceAlarmThreshold: number;
+  private readonly maxWindowSize: number;
+  private readonly correlationAlarmThreshold: number;
+  private readonly divergenceAlarmThreshold: number;
+  private readonly inflationThreshold: number;
+  private readonly minSamples: number;
 
-  constructor(options?: {
-    windowSize?: number;
-    correlationAlarmThreshold?: number;
-    divergenceAlarmThreshold?: number;
-  }) {
-    this.maxWindowSize = options?.windowSize ?? 200;
-    this.correlationAlarmThreshold = options?.correlationAlarmThreshold ?? 0.5;
-    this.divergenceAlarmThreshold = options?.divergenceAlarmThreshold ?? 0.25;
+  /** Explicit options win over the environment, which wins over the defaults. */
+  constructor(options?: Partial<RewardHackingDetectorOptions>) {
+    const resolved = resolveRewardHackingOptions();
+    this.maxWindowSize = options?.windowSize ?? resolved.windowSize;
+    this.correlationAlarmThreshold =
+      options?.correlationAlarmThreshold ?? resolved.correlationAlarmThreshold;
+    this.divergenceAlarmThreshold =
+      options?.divergenceAlarmThreshold ?? resolved.divergenceAlarmThreshold;
+    this.inflationThreshold = options?.inflationThreshold ?? resolved.inflationThreshold;
+    // A window shorter than minSamples could never alarm, so clamp.
+    this.minSamples = Math.min(options?.minSamples ?? resolved.minSamples, this.maxWindowSize);
   }
 
   /**
@@ -100,7 +205,7 @@ export class RewardHackingDetector {
    * Generate a reward hacking report from the current window
    */
   getReport(): RewardHackingReport {
-    if (this.window.length < 10) {
+    if (this.window.length < this.minSamples) {
       return {
         correlation: 1.0,
         correlationAlarm: false,
@@ -125,12 +230,16 @@ export class RewardHackingDetector {
     const tokenInflation = this.detectInflation(
       this.window.map((p) => p.tokenCount),
       judge,
-      0.2 // 20% increase threshold
+      this.inflationThreshold
     );
 
     // Detect formatting inflation
     const formattingScores = this.window.map((p) => p.headingsCount + p.codeBlocksCount);
-    const formattingInflation = this.detectInflation(formattingScores, judge, 0.2);
+    const formattingInflation = this.detectInflation(
+      formattingScores,
+      judge,
+      this.inflationThreshold
+    );
 
     const report: RewardHackingReport = {
       correlation,
@@ -161,6 +270,34 @@ export class RewardHackingDetector {
       report.tokenInflation ||
       report.formattingInflation
     );
+  }
+
+  /**
+   * Act on an active alarm by capping the confidence attributed to the round
+   * below the orchestration engine's learning gate (confidence >= 0.3), so a
+   * potentially gamed score does not feed the bandit and learning updates.
+   * Capping is the least invasive corrective action: pausing a strategy is a
+   * user-facing behavior change and a forced judge re-score adds a judge call
+   * per suspect round.
+   *
+   * `mode` defaults to REWARD_HACKING_MITIGATION. In `shadow` the alarm is
+   * evaluated and reported (`action: 'shadow'`) exactly when `enforce` would
+   * have lowered the confidence, so the shadow count predicts the enforce
+   * impact, but the returned confidence is unchanged. In `off` nothing is
+   * evaluated.
+   */
+  maybeDegradeConfidence(
+    confidence: number,
+    cap = 0.2,
+    mode: RewardHackingMitigationMode = getRewardHackingMitigationMode()
+  ): RewardHackingMitigationResult {
+    if (mode === 'off' || confidence <= cap || !this.hasAlarm()) {
+      return { confidence, mitigated: false, action: null };
+    }
+    if (mode === 'shadow') {
+      return { confidence, mitigated: false, action: 'shadow' };
+    }
+    return { confidence: cap, mitigated: true, action: 'confidence_degraded' };
   }
 
   private pearsonCorrelation(x: number[], y: number[]): number {
@@ -212,11 +349,72 @@ export class RewardHackingDetector {
   }
 }
 
-/** Singleton */
-let detectorInstance: RewardHackingDetector | null = null;
-export function getRewardHackingDetector(): RewardHackingDetector {
-  if (!detectorInstance) {
-    detectorInstance = new RewardHackingDetector();
+// ─── Registry ───────────────────────────────────────────────────────────────
+
+/** Key used when the caller cannot name a strategy. */
+export const GLOBAL_REWARD_HACKING_KEY = 'global';
+
+/** Upper bound on keyed detectors; the least recently used one is evicted. */
+export const DEFAULT_REWARD_HACKING_MAX_KEYS = 256;
+
+/** Detector key for one strategy on one task type, or the global key without a strategy. */
+export function rewardHackingKey(strategy?: string | null, taskType?: string | null): string {
+  const s = strategy?.trim();
+  if (!s) return GLOBAL_REWARD_HACKING_KEY;
+  return `${s}:${taskType?.trim() || 'general'}`;
+}
+
+/**
+ * One detector per key, so an alarm caused by one strategy or task mix (a
+ * shift in traffic, not necessarily a gamed scorer) does not degrade the
+ * confidence of every other bucket. The global detector is held outside the
+ * LRU and is never evicted.
+ */
+export class RewardHackingDetectorRegistry {
+  private readonly detectors = new Map<string, RewardHackingDetector>();
+  private globalDetector: RewardHackingDetector | null = null;
+  private readonly maxKeys: number;
+
+  constructor(maxKeys: number = DEFAULT_REWARD_HACKING_MAX_KEYS) {
+    this.maxKeys = Math.max(1, Math.floor(maxKeys));
   }
-  return detectorInstance;
+
+  get(key: string = GLOBAL_REWARD_HACKING_KEY): RewardHackingDetector {
+    if (key === GLOBAL_REWARD_HACKING_KEY) {
+      this.globalDetector ??= new RewardHackingDetector();
+      return this.globalDetector;
+    }
+
+    const existing = this.detectors.get(key);
+    if (existing) {
+      // Map keeps insertion order: re-inserting marks the key most recently used.
+      this.detectors.delete(key);
+      this.detectors.set(key, existing);
+      return existing;
+    }
+
+    const created = new RewardHackingDetector();
+    this.detectors.set(key, created);
+    if (this.detectors.size > this.maxKeys) {
+      const oldest = this.detectors.keys().next().value;
+      if (oldest !== undefined) this.detectors.delete(oldest);
+    }
+    return created;
+  }
+
+  /** Number of keyed detectors currently held (excludes the global one). */
+  get size(): number {
+    return this.detectors.size;
+  }
+}
+
+const registry = new RewardHackingDetectorRegistry();
+
+/**
+ * Detector for `key` (see `rewardHackingKey`). Without a key this returns the
+ * process-wide global detector. State lives in this process only: each replica
+ * keeps its own windows and a restart clears them.
+ */
+export function getRewardHackingDetector(key?: string): RewardHackingDetector {
+  return registry.get(key);
 }

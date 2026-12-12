@@ -114,3 +114,21 @@ export async function getBillingActorHeaders(organizationId: string): Promise<Re
 export function __resetBillingActorTokenForTests(): void {
   tokenProvider = undefined;
 }
+
+/**
+ * Drop the cached OAuth2 client-credentials token so the next billing call
+ * re-mints. Callers invoke this when billing answers 401/403 with the
+ * Bearer attached: the credential pair may still be valid while the minted
+ * token is stale against a rotated audience/allowlist/JWKS — without
+ * invalidation the cached token 403s FOREVER on one-shot surfaces like the
+ * first-spend notifier (the event never re-fires for that org; only
+ * billing's pending sweep backstops it). P2, wallet review 2026-10-23.
+ * No-op when no provider exists (static-secret-only mode).
+ */
+export function invalidateBillingActorToken(): void {
+  try {
+    tokenProvider?.invalidate();
+  } catch (error) {
+    log.warn({ error }, 'failed to invalidate the billing actor token');
+  }
+}

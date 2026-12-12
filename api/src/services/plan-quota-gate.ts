@@ -27,13 +27,28 @@
  *  - No organizationId => nothing org-scoped to count; allow.
  *  - No entitlements (billing unreachable / not configured) => allow
  *    (fail-open) — plan QUOTA degrades to unlimited, never to hard-down.
- *  - Limit missing, null, zero or negative => allow: `api_requests_daily`
- *    absent from a plan means "no ceiling declared", and get_resource_limit
- *    is fail-closed to 0 in billing only for genuinely unknown resources —
- *    a 0 here is treated as "not configured", not "nothing allowed",
- *    because a mis-seeded plan feature must not lock every tenant out.
- *  - Redis errors => allow + structured log (fail-open; same house style as
- *    the other gates — a quota cache outage must not take the API down).
+ *    This is the documented AVAILABILITY choice (billing-entitlements-client
+ *    header): a network/availability failure of an external service is a
+ *    different failure category from bad business data.
+ *  - Limit EXPLICITLY `null` => allow: parseEntitlements preserves a JSON
+ *    `null` verbatim, and billing returns None only for a resource explicitly
+ *    configured unlimited. This is the ONE "no ceiling" signal.
+ *  - Limit missing / 0 / negative / non-finite => a MIS-SEEDED plan, NOT
+ *    unlimited (audit 2026-11-27). Billing's get_resource_limit is
+ *    FAIL-CLOSED to 0 ("no entitlement") for a resource absent from both the
+ *    plan and the sandbox fallback, and a `fallback_sandbox` body can simply
+ *    lack the key. Reading any of those as "unlimited" turned a seed mistake
+ *    into unmetered usage forever. The gate instead applies a conservative
+ *    default daily limit — PLAN_QUOTA_DEFAULT_DAILY_LIMIT, default 60 (the
+ *    sandbox plan's api_requests_daily) — so the tenant is neither locked out
+ *    nor unlimited, logs an ERROR and emits the distinct fail-open metric
+ *    reason `plan_quota_limit_misseeded` so ops can find and re-seed the plan.
+ *  - Redis errors => the in-process fallback counter below takes over, with
+ *    the same limit and the same UTC day (structured log + metric
+ *    `ailin_dev_quota_local_fallback_total{gate="plan_quota"}`). The quota is
+ *    still enforced, per replica: a quota cache outage neither takes the API
+ *    down nor turns the plan into unlimited usage.
+ *    PLAN_QUOTA_LOCAL_FALLBACK_ENABLED=false restores the plain fail-open.
  *  - Over the limit => 429 `plan_quota_exceeded` with reset_at (next UTC
  *    midnight) and an upgrade hint — unless PLAN_QUOTA_ENFORCEMENT_MODE is
  *    "shadow", in which case the would-deny is logged
@@ -47,15 +62,41 @@
  * allowance.
  */
 import { getGlobalRedisClient } from '@/cache/redis-client';
+import { admissionFastPathEnabled, admissionRead, noteAdmissionIo } from '@/services/admission/admission-fast-path';
 import { getTenantEntitlements } from '@/services/billing-entitlements-client';
 import { billableTenantId } from '@/services/billing-tenant-resolver';
 import { logger } from '@/utils/logger';
 import { noteFailOpen } from '@/utils/metrics';
+import { consumeLocalQuota, isLocalQuotaFallbackEnabled } from '@/services/local-quota-fallback';
 
 const log = logger.child({ component: 'plan-quota-gate' });
 
+/**
+ * INCR the day's counter and refresh its TTL on every call (self-healing, same
+ * rationale as the other gates). On the admission fast path both commands go
+ * in one pipelined round trip; otherwise two, as before.
+ */
+async function consumePlanCounter(key: string, ttlSeconds: number): Promise<number> {
+  const redis = getGlobalRedisClient();
+  if (!admissionFastPathEnabled()) {
+    noteAdmissionIo('redis', 2);
+    const count = await redis.incr(key);
+    await redis.expire(key, ttlSeconds);
+    return count;
+  }
+  noteAdmissionIo('redis');
+  const replies = await redis.multi().incr(key).expire(key, ttlSeconds).exec();
+  const [incrError, count] = replies?.[0] ?? [new Error('plan quota pipeline returned no reply'), null];
+  if (incrError) throw incrError;
+  return Number(count);
+}
+
 const REDIS_KEY_PREFIX = 'plan_quota:api_requests_daily:';
 const LIMIT_RESOURCE_TYPE = 'api_requests_daily';
+
+/** The sandbox plan's api_requests_daily (billing configs/billing.py) — the most
+ * restrictive shipped plan, hence the conservative fallback for bad plan data. */
+const DEFAULT_MISSEEDED_DAILY_LIMIT = 60;
 
 export interface PlanDailyQuotaResult {
   /** false when the gate is dark (flag off / nothing to enforce). */
@@ -72,6 +113,21 @@ export interface PlanQuotaDenialBody {
 
 export function isPlanQuotaEnforcementEnabled(): boolean {
   return process.env.PLAN_QUOTA_ENFORCEMENT_ENABLED === 'true';
+}
+
+/**
+ * The daily limit applied when a plan's `api_requests_daily` is missing, zero,
+ * negative or non-finite (mis-seeded plan data — see the module header).
+ * `PLAN_QUOTA_DEFAULT_DAILY_LIMIT` must be a positive finite integer; anything
+ * else (unset, empty, 0, negative, NaN, Infinity, junk) falls back to 60. It
+ * can NEVER resolve to "unlimited". Read per call so ops can retune it during
+ * an incident without a restart.
+ */
+export function planQuotaDefaultDailyLimit(): number {
+  const raw = process.env.PLAN_QUOTA_DEFAULT_DAILY_LIMIT?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_MISSEEDED_DAILY_LIMIT;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MISSEEDED_DAILY_LIMIT;
 }
 
 /**
@@ -117,11 +173,18 @@ export async function checkAndConsumePlanDailyQuota(
     return { enforced: false, allowed: true };
   }
 
-  let limit: number | null | undefined;
+  let entitlements: Awaited<ReturnType<typeof getTenantEntitlements>>;
   try {
-    const billingTenantId = await billableTenantId(organizationId, userId);
-    const entitlements = await getTenantEntitlements(billingTenantId);
-    limit = entitlements?.limits?.[LIMIT_RESOURCE_TYPE];
+    const billingTenantId = await admissionRead(
+      'billing-tenant',
+      `${organizationId}:${String(userId)}`,
+      () => billableTenantId(organizationId, userId),
+      { io: ['postgres'] }
+    );
+    entitlements = await admissionRead('entitlements', billingTenantId, () => getTenantEntitlements(billingTenantId), {
+      io: ['redis'],
+      keep: (value) => value !== null,
+    });
   } catch (error) {
     // getTenantEntitlements is fail-open by contract; this belt is for a
     // future refactor that lets an exception escape.
@@ -133,14 +196,45 @@ export async function checkAndConsumePlanDailyQuota(
     return { enforced: false, allowed: true };
   }
 
-  if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) {
-    // No ceiling declared for this plan (absent, null, or mis-seeded 0):
-    // treat as unlimited — never lock every tenant on a seed mistake.
+  if (!entitlements) {
+    // Billing unreachable / not configured: the documented availability
+    // fail-open (a service-availability failure, not a data problem — see
+    // the module header). The client already logged + counted it.
     log.debug(
-      { organizationId, limit },
-      'plan quota: no api_requests_daily limit declared — allowing'
+      { organizationId },
+      'plan quota: no entitlements (billing unavailable) — allowing (fail-open)'
     );
     return { enforced: false, allowed: true };
+  }
+
+  const rawLimit = entitlements.limits?.[LIMIT_RESOURCE_TYPE];
+  let limit: number;
+  if (rawLimit === null) {
+    // EXPLICIT null = billing's "explicitly configured unlimited". The only
+    // way to get an uncapped plan.
+    log.debug(
+      { organizationId, planId: entitlements.planId },
+      'plan quota: api_requests_daily explicitly unlimited (null) — allowing'
+    );
+    return { enforced: false, allowed: true };
+  }
+  if (typeof rawLimit !== 'number' || !Number.isFinite(rawLimit) || rawLimit <= 0) {
+    // Mis-seeded plan data (missing key / 0 / negative / non-finite): never
+    // unlimited. Apply the conservative default and make it loud.
+    limit = planQuotaDefaultDailyLimit();
+    log.error(
+      {
+        organizationId,
+        planId: entitlements.planId,
+        entitlementsSource: entitlements.source,
+        rawLimit: rawLimit === undefined ? 'missing' : String(rawLimit),
+        appliedDefaultLimit: limit,
+      },
+      'plan quota: api_requests_daily is missing/zero/negative/non-finite (mis-seeded plan) — enforcing the conservative default daily limit instead of unlimited'
+    );
+    noteFailOpen('plan_quota_limit_misseeded', { organizationId });
+  } else {
+    limit = rawLimit;
   }
 
   const now = new Date();
@@ -153,10 +247,7 @@ export async function checkAndConsumePlanDailyQuota(
   );
 
   try {
-    const redis = getGlobalRedisClient();
-    const count = await redis.incr(key);
-    // Self-healing TTL on every call, same rationale as the other gates.
-    await redis.expire(key, ttlSeconds);
+    const count = await consumePlanCounter(key, ttlSeconds);
 
     if (count > limit) {
       if (isPlanQuotaShadowMode()) {
@@ -183,12 +274,30 @@ export async function checkAndConsumePlanDailyQuota(
       resetAt,
     };
   } catch (error) {
+    if (!isLocalQuotaFallbackEnabled('PLAN_QUOTA_LOCAL_FALLBACK_ENABLED')) {
+      log.warn(
+        { error, organizationId },
+        'plan quota counter failed — allowing (fail-open, never blocks on a cache outage)'
+      );
+      noteFailOpen('plan_quota_counter', { organizationId });
+      return { enforced: false, allowed: true };
+    }
+    // Same window and limit, counted in this process until Redis answers again.
+    const count = consumeLocalQuota('plan_quota', key, resetDate.getTime());
     log.warn(
-      { error, organizationId },
-      'plan quota counter failed — allowing (fail-open, never blocks on a cache outage)'
+      { error, organizationId, count, limit },
+      'plan quota counter unavailable — counting in this process (local fallback)'
     );
-    noteFailOpen('plan_quota_counter', { organizationId });
-    return { enforced: false, allowed: true };
+    if (count > limit && !isPlanQuotaShadowMode()) {
+      return { enforced: true, allowed: false, limit, remaining: 0, resetAt };
+    }
+    return {
+      enforced: !isPlanQuotaShadowMode(),
+      allowed: true,
+      limit,
+      remaining: Math.max(0, limit - count),
+      resetAt,
+    };
   }
 }
 

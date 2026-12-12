@@ -33,7 +33,7 @@ dependencies = [
     # what vLLM ships against, so 5.19.0 is the real SOTA-compatible pick.
     # Same story for torch: vllm 0.32.0 pins torch==2.13.0 EXACTLY (run
     # 39313132178), so the torch frontier here is 2.13.0, not 2.14.x.
-    "torch>=2.13.0,<2.15",
+    "torch>=2.13.0,<2.14",
     "transformers>=5.16.1,<5.20",
     "datasets>=5.1.0,<6",
     "tokenizers>=0.23.0,<0.24",
@@ -66,6 +66,11 @@ dependencies = [
     "jsonschema>=4.21.0",
     "hdbscan>=0.8.33",
     "numpy>=1.26.0",
+    # 2026-10-23 — direct dep for the numerical-parity oracles
+    # (evals/numerical_parity reads checkpoints via safetensors.numpy;
+    # previously only a transitive via transformers). Range-capped like
+    # the rest of the frontier; validated set: 0.8.0.
+    "safetensors>=0.8.0,<0.9",
     "fastapi>=0.110.0",
     "uvicorn[standard]>=0.27.0",
     "prometheus-client>=0.20.0",
@@ -172,13 +177,21 @@ disallow_subclassing_any = false
 #                              entries when at least one path resolves).
 #   - <pkg>/__tests__/**     — co-located unit tests next to the modules
 #                              they cover (Phase 2c onwards).
+# A package missing from this list has its co-located tests silently never run
+# (flywheel/ was missing: the promotion gate had nowhere to be tested).
 testpaths = [
     "tests",
     "alignment",
     "data",
     "model",
+    "pretraining",
     "evals",
     "serving",
+    "flywheel",
+    "registry",
 ]
 python_files = ["test_*.py"]
 addopts = "-v --tb=short"
+markers = [
+    "slow: starts real containers or runs for minutes; the CI unit-test job deselects it with -k 'not slow'",
+]

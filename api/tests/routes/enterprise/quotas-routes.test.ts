@@ -65,6 +65,12 @@ vi.mock('@/middleware/auth-middleware', () => ({
     }
     request.tenantContext = currentTenantContext ?? undefined;
   },
+  // POST /quotas and /quotas/reset are PLATFORM-admin only (see
+  // src/routes/enterprise/__tests__/quotas-routes-authz.test.ts, which exercises
+  // the real gate). This suite is about tenant scoping of the payload, so the
+  // caller is treated as a platform admin here.
+  requirePlatformAdmin: () => async () => {},
+  isPlatformAdminRequest: () => true,
 }));
 
 const recordSecurityEventMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
@@ -191,6 +197,8 @@ describe('Enterprise Quota Routes', () => {
       expect.objectContaining({
         period: 'minute',
       }),
+      // A check is a pure read: it must never lazily create quota rows.
+      { createIfMissing: false },
     );
   });
 

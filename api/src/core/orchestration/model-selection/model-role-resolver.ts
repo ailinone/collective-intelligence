@@ -210,6 +210,31 @@ interface RankingResult {
   readonly synthScored?: readonly SynthesizerScoredCandidate[];
 }
 
+/**
+ * Key grouping the SAME logical model replicated across providers (what
+ * `providerCoverageCount` measures: multi-provider availability of one
+ * model). Data-driven chain (audit A08b 1.7 / remediation I3) — replaces the
+ * previous hardcoded prefix regex (`^anthropic[-/]`, `^openai[-/]`,
+ * `^google[-/]`):
+ *   metadata.equivalenceGroup (the L2 cross-provider equality cluster)
+ *   → canonical normalized model id (router/wrapper prefix stripping,
+ *     see canonical-model-identity.ts)
+ * Zero model-name patterns at this call site.
+ */
+function sameLogicalModelKey(model: Model): string {
+  const meta = model.metadata;
+  if (meta && typeof meta === 'object') {
+    const group = (meta as Record<string, unknown>).equivalenceGroup;
+    if (typeof group === 'string' && group.length > 0) return group.toLowerCase();
+  }
+  const identity = deriveCanonicalModelIdentity({
+    modelId: model.id,
+    providerId: model.providerId,
+    metadata: model.metadata as Record<string, unknown> | undefined,
+  });
+  return identity.normalizedModelId;
+}
+
 function rankPool(
   pool: readonly ModelCandidate[],
   policy: RolePolicy,
@@ -282,11 +307,7 @@ function rankPoolForSynthesizer(
   const preferredCapSet = new Set(policy.preferredCapabilities);
   const candidatesByFamily = new Map<string, ModelCandidate[]>();
   for (const c of pool) {
-    const fam = c.model.id
-      .toLowerCase()
-      .replace(/^anthropic[-/]/, '')
-      .replace(/^openai[-/]/, '')
-      .replace(/^google[-/]/, '');
+    const fam = sameLogicalModelKey(c.model);
     if (!candidatesByFamily.has(fam)) candidatesByFamily.set(fam, []);
     candidatesByFamily.get(fam)!.push(c);
   }
@@ -294,11 +315,7 @@ function rankPoolForSynthesizer(
   // and the raw SynthesizerScoredCandidate (for the summary artifact).
   const synthScored: SynthesizerScoredCandidate[] = [];
   const ranked: RankedCandidate[] = pool.map((c): RankedCandidate => {
-    const fam = c.model.id
-      .toLowerCase()
-      .replace(/^anthropic[-/]/, '')
-      .replace(/^openai[-/]/, '')
-      .replace(/^google[-/]/, '');
+    const fam = sameLogicalModelKey(c.model);
     const familyMembers = candidatesByFamily.get(fam) ?? [c];
     const providerCoverageCount = new Set(familyMembers.map((x) => x.providerId)).size;
     // Count overlap between the policy's preferred caps and the model's caps.

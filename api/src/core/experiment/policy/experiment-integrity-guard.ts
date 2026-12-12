@@ -146,6 +146,30 @@ export class DefaultExperimentIntegrityGuard implements ExperimentIntegrityGuard
     const violations: PolicyViolation[] = [];
     const classified = classifications.get(attempt.modelId);
 
+    // Runtime provider identity — only meaningful on REAL attempt records.
+    // The DB classification below is static truth about the catalog; the
+    // attempt's own providerId records who ACTUALLY served this call. A
+    // silent degradation (provider auth failure → request re-served by a
+    // different provider under the same model pin) leaves the catalog row
+    // untouched, so only the runtime provider betrays it. providerId
+    // 'unknown' (synthetic records / legacy subcalls) never fires this.
+    const runtimeProviderId = attempt.providerId.trim().toLowerCase();
+    if (
+      arm.policy.enforceProviderIdentity &&
+      arm.declaredProviderId !== null &&
+      runtimeProviderId.length > 0 &&
+      runtimeProviderId !== 'unknown' &&
+      runtimeProviderId !== arm.declaredProviderId.trim().toLowerCase()
+    ) {
+      violations.push({
+        kind: 'provider_identity_violation',
+        attemptIndex: attempt.attemptIndex,
+        providerId: attempt.providerId,
+        modelId: attempt.modelId,
+        message: `Runtime provider '${attempt.providerId}' served attempt ${attempt.attemptIndex} but arm declares '${arm.declaredProviderId}' (silent-degradation check; catalog classification is bypassed on purpose)`,
+      });
+    }
+
     if (!classified) {
       // Cannot classify — record but don't infer violation. This typically
       // means the model row was removed/renamed between execution and

@@ -59,7 +59,7 @@
  * the anti-hardcode + routing-contract tests confirm end-to-end behavior
  * against a real `WATSONX_APIKEY` + `WATSONX_PROJECT_ID`. Promoting to
  * `discovery+execution` is a deliberate step taken when those creds land.
- * See LOTE B notes in `providers.catalog.ts`.
+ * See the watsonx onboarding notes in `providers.catalog.ts`.
  */
 
 import { logger } from '@/utils/logger';

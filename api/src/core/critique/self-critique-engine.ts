@@ -26,6 +26,7 @@
 
 import type { ChatRequest, ChatResponse, ChatMessage, Model, OrchestrationContext } from '@/types';
 import { logger } from '@/utils/logger';
+import { applyRequestRestrictions } from '@/core/orchestration/request-restrictions';
 import { getErrorMessage } from '@/utils/type-guards';
 import { safeResponseContent } from '@/core/orchestration/base-strategy';
 
@@ -273,7 +274,8 @@ export class SelfCritiqueEngine {
   ): Promise<Model> {
     const { getProviderRegistry } = await import('@/providers/provider-registry.js');
     const registry = getProviderRegistry();
-    const allModels = await registry.getAllModels();
+    // R0-23: the critique model reads the answer; it honours the request's restrictions.
+    const allModels = applyRequestRestrictions(await registry.getAllModels());
 
     // If specific critique model is specified, use it
     if (options.critiqueModel) {

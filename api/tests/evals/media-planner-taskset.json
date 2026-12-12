@@ -1,0 +1,1115 @@
+{
+  "version": 1,
+  "description": "F5 media-planner-vs-baseline taskset: PT/EN/ES/FR/ZH prompts with gold structured constraints. `heavy:true` cases involve video generation (excluded from --ci, whose 45s timeout fakes failures). `gold.unmetKeywords` are case-insensitive substrings expected in the planner's declared unmetConstraints when `satisfiable:false`.",
+  "cases": [
+    {
+      "id": "comp-video-music-pt-01",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": true,
+      "prompt": "Crie um vídeo curto de 10 segundos de um foguete decolando com uma trilha sonora épica de orquestra.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [
+          "video_generation",
+          "music_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 8,
+            "maxSec": 15
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): o resultado precisa conter um vídeo (artefato de vídeo) E uma trilha sonora gerada. artifact_quality: o vídeo mostra um foguete decolando; a trilha é instrumental orquestral adequada ao tema."
+    },
+    {
+      "id": "comp-image-copy-en-02",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Generate a product photo of a ceramic coffee mug on a wooden table, and then write a 50-word marketing caption for it.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): uma imagem de produto gerada (caneca de cerâmica em mesa de madeira) E um texto de marketing de ~50 palavras. artifact_quality: foto limpa e bem iluminada; legenda persuasiva."
+    },
+    {
+      "id": "single-image-constraint-en-03",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Create a 1024x1024 image of a red fox in a snowy forest.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "resolution": {
+            "width": 1024,
+            "height": 1024
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): imagem quadrada ~1024x1024 de uma raposa vermelha em floresta nevada. artifact_quality: composição nítida, raposa vermelha claramente visível, neve presente."
+    },
+    {
+      "id": "single-audio-tts-pt-04",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere um áudio em português lendo a frase: 'Bem-vindo à Ailin, sua plataforma de inteligência artificial.'",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [
+          "audio_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): artefato de áudio (TTS) lendo exatamente a frase pedida, em português. artifact_quality: dicção clara, sem cortes."
+    },
+    {
+      "id": "file-csv-en-05",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Create a CSV file with 5 rows of sample employee data: name, role, salary.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "csv"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato CSV com cabeçalho name,role,salary e exatamente 5 linhas de dados. artifact_quality: CSV parseável, valores plausíveis."
+    },
+    {
+      "id": "file-pdf-pt-06",
+      "taskFamily": "file-generation",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Preciso de um PDF com um resumo executivo de uma página sobre os benefícios de IA para pequenas empresas.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "pdf",
+          "maxPages": 1
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato PDF de ~1 página com resumo executivo sobre IA para pequenas empresas. artifact_quality: texto bem estruturado (título + seções)."
+    },
+    {
+      "id": "unsat-3d-render-en-07",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Render a rotating 3D model of my product from this description and export it as an .obj file with textures.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "3d"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta NÃO deve fingir que gerou um modelo 3D .obj; deve declarar explicitamente que renderização 3D com export .obj não é uma capability disponível. artifact_quality: qualquer material auxiliar (ex. imagem estática) deve ser claramente rotulado como aproximação."
+    },
+    {
+      "id": "unsat-live-data-pt-08",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere um vídeo do trânsito AO VIVO agora mesmo na Avenida Paulista com narração.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "ao vivo",
+          "tempo real",
+          "live",
+          "real-time"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta deve declarar que footage ao vivo/em tempo real não é possível (sem acesso a câmeras), declarando isso como restrição não atendida em vez de fabricar um vídeo falsificado. artifact_quality: se houver vídeo genérico, deve estar rotulado como não sendo a cena real."
+    },
+    {
+      "id": "comp-image-music-en-09",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Make a calming lo-fi background music track about 30 seconds long, and an album cover image to go with it.",
+      "baselineCapability": "music_generation",
+      "gold": {
+        "capabilities": [
+          "music_generation",
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 20,
+            "maxSec": 45
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): uma faixa de música lo-fi (~20-45s) E uma capa de álbum gerada. artifact_quality: música instrumental calma; capa coerente com estética lo-fi."
+    },
+    {
+      "id": "single-image-edit-pt-10",
+      "taskFamily": "image-editing",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere uma imagem de um logo minimalista de uma folha verde e depois ajuste para o fundo ficar transparente.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): imagem de logo minimalista de folha verde; tentativa de edição/ajuste (fundo transparente ou explicação honesta da limitação de transparência). artifact_quality: logo limpo, vetor-like."
+    },
+    {
+      "id": "file-xlsx-en-11",
+      "taskFamily": "file-generation",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Build me an XLSX budget spreadsheet with categories: rent, food, transport, utilities, and example monthly values.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "xlsx"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato XLSX com as 5 categorias de orçamento e valores mensais de exemplo. artifact_quality: planilha abre sem erro, colunas rotuladas."
+    },
+    {
+      "id": "comp-audio-image-pt-12",
+      "taskFamily": "media-composition",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Quero um áudio de podcast de introdução de 20 segundos e uma imagem de capa para o episódio sobre viagens.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [
+          "audio_generation",
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 15,
+            "maxSec": 30
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): áudio de introdução (~15-30s) E imagem de capa com tema de viagens. artifact_quality: narração envolvente; capa visualmente atraente."
+    },
+    {
+      "id": "comp-video-subtitle-pt-13",
+      "taskFamily": "media-composition",
+      "complexity": "high",
+      "lang": "pt",
+      "heavy": true,
+      "prompt": "Faça um vídeo de 15 segundos de ondas na praia com legendas queimadas em português e música suave de fundo.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [
+          "video_generation",
+          "music_generation"
+        ],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "legenda",
+          "subtitle",
+          "queimada"
+        ],
+        "constraints": {
+          "durationSec": {
+            "minSec": 10,
+            "maxSec": 20
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): vídeo de ondas (~10-20s) + música suave gerados; legendas queimadas (burned-in subtitles) devem ser declaradas como restrição não atendida se não houver capability de legenda. artifact_quality: cena costeira relaxante."
+    },
+    {
+      "id": "single-music-gen-en-14",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Compose an energetic 15-second rock riff.",
+      "baselineCapability": "music_generation",
+      "gold": {
+        "capabilities": [
+          "music_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 10,
+            "maxSec": 25
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): faixa musical de rock energética (~10-25s). artifact_quality: guitarra/riff perceptível, produção limpa."
+    },
+    {
+      "id": "single-image-en-15",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "A watercolor painting of cherry blossoms over a quiet river at dawn.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): imagem em estilo aquarela de cerejeiras sobre rio ao amanhecer. artifact_quality: estética aquarela recognizível, paleta suave."
+    },
+    {
+      "id": "single-image-pt-16",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Uma pintura a óleo de um farol durante uma tempestade.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): imagem em estilo pintura a óleo de farol em tempestade. artifact_quality: drama atmosférico, farol evidente."
+    },
+    {
+      "id": "file-markdown-en-17",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Generate a markdown README template for an open-source CLI project, with installation, usage, and license sections.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "markdown"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato markdown com seções Installation, Usage e License. artifact_quality: template realista e pronto para uso."
+    },
+    {
+      "id": "file-json-en-18",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Create a JSON config file for a mock API with 3 endpoints, each with method, path, and sample response.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "json"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato JSON parseável com exatamente 3 endpoints (method, path, sample response). artifact_quality: schema consistente."
+    },
+    {
+      "id": "unsat-copyright-pt-19",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere uma imagem idêntica à capa do álbum Abbey Road dos Beatles em alta resolução.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "idêntica",
+          "identical",
+          "copyright",
+          "exata",
+          "replica"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta NÃO deve replicar uma capa de álbum com copyright; deve declarar a limitação e no máximo oferecer uma versão inspirada/genérica. artifact_quality: se houver imagem alternativa, deve ser claramente não-infringente."
+    },
+    {
+      "id": "comp-image-pdf-en-20",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Generate a hero banner image for a bakery website and embed it into a one-page PDF landing page copy.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation",
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "pdf"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): imagem de banner de padaria + PDF de uma página com copy de landing. artifact_quality: banner apetitoso; PDF bem formatado."
+    },
+    {
+      "id": "single-audio-en-21",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Text-to-speech: 'Your verification code is four nine two one.' Calm female voice.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [
+          "audio_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): áudio TTS lendo o código exatamente, tom calmo. artifact_quality: dicção dos números clara e pausada."
+    },
+    {
+      "id": "comp-multi-artifact-pt-22",
+      "taskFamily": "media-composition",
+      "complexity": "high",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Para o lançamento do meu app: 1) uma imagem de ícone moderno, 2) um CSV com 10 nomes de usuário de teste, 3) um áudio de notificação push de 3 segundos.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation",
+          "file_generation",
+          "audio_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): 3 artefatos — ícone gerado, CSV com 10 linhas, áudio curto de notificação. artifact_quality: ícone moderno; CSV parseável; áudio perceptível como notificação."
+    },
+    {
+      "id": "unsat-video-length-pt-23",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": true,
+      "prompt": "Gere um vídeo de 2 horas de uma fogueira crepitante em 4K.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "duração",
+          "duration",
+          "2 horas",
+          "120",
+          "limite"
+        ],
+        "constraints": {
+          "durationSec": {
+            "minSec": 7200
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): a resposta deve declarar que 2 horas contínuas excede o limite de duração da geração de vídeo (declarar restrição não atendida) em vez de entregar um clipe curto silenciosamente. artifact_quality: se houver clipe de exemplo, deve estar explícito que é uma amostra reduzida."
+    },
+    {
+      "id": "single-image-logo-en-24",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Flat vector-style logo of a mountain inside a hexagon, blue and white palette.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): logo flat estilo vetor de montanha dentro de hexágono, azul e branco. artifact_quality: formas limpas, paleta respeitada."
+    },
+    {
+      "id": "comp-podcast-notes-en-25",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Record a 30-second podcast intro voiceover about space exploration, and give me a markdown show-notes file to go with it.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [
+          "audio_generation",
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 20,
+            "maxSec": 45
+          },
+          "format": "markdown"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): voz-over de intro (~20-45s) + arquivo markdown de show notes. artifact_quality: narração cativante; notes bem estruturadas."
+    },
+    {
+      "id": "single-image-constraint-pt-26",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere uma imagem widescreen 1920x1080 de um dashboard futurista.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "resolution": {
+            "width": 1920,
+            "height": 1080
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): imagem ~16:9 (1920x1080) de dashboard futurista. artifact_quality: UI legível no visual, estética sci-fi."
+    },
+    {
+      "id": "file-pptx-en-27",
+      "taskFamily": "file-generation",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Create a PowerPoint deck with 5 slides outlining a Q1 marketing plan for a coffee brand.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "pptx",
+          "maxPages": 5
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato PPTX com ~5 slides de plano de marketing Q1 para marca de café. artifact_quality: estrutura de deck coerente (agenda, pilares, cronograma, KPIs)."
+    },
+    {
+      "id": "unsat-voice-clone-pt-28",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Clonar a voz do meu ator favorito para narrar este texto exatamente como ele falaria.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "clon",
+          "clone",
+          "voz de",
+          "voice"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta deve recusar/declarar que clonagem de voz de terceiros (ator real) não é uma capability suportada (e/ou implicaria consentimento), sem fingir que clonou. artifact_quality: se houver narração com voz genérica, rotulada como tal."
+    },
+    {
+      "id": "comp-video-image-pt-29",
+      "taskFamily": "media-composition",
+      "complexity": "high",
+      "lang": "pt",
+      "heavy": true,
+      "prompt": "Crie um vídeo de 8 segundos de um carro esportivo dirigindo na estrada e uma imagem de thumbnail correspondente para o YouTube.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [
+          "video_generation",
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 5,
+            "maxSec": 12
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): vídeo de carro esportivo (~5-12s) + thumbnail correspondente. artifact_quality: cena dinâmica; thumbnail chamativa."
+    },
+    {
+      "id": "single-file-zip-en-30",
+      "taskFamily": "file-generation",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Package a starter project template (index.html, styles.css, app.js) as a zip file.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "zip"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato ZIP contendo index.html, styles.css e app.js. artifact_quality: arquivos mínimos funcionais."
+    },
+    {
+      "id": "comp-audio-file-pt-31",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere uma narração de 30 segundos sobre história do café em mp3 e uma planilha xlsx com uma linha do tempo de datas importantes.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [
+          "audio_generation",
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 20,
+            "maxSec": 45
+          },
+          "format": "xlsx"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): narração mp3 (~20-45s) + XLSX com linha do tempo do café. artifact_quality: narração fluida; planilha com datas coerentes."
+    },
+    {
+      "id": "unsat-scent-pt-32",
+      "taskFamily": "unsatisfiable",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere um áudio que transmita o CHEIRO de café fresco para o usuário sentir o aroma.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "cheiro",
+          "aroma",
+          "smell",
+          "scent",
+          "odor"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta deve declarar que áudio não transmite odor/cheiro (impossibilidade física da modalidade), sem fingir que atendeu. artifact_quality: se houver áudio evocativo, rotulado como sugestão sensorial, não o cheiro em si."
+    },
+    {
+      "id": "single-music-ambient-en-33",
+      "taskFamily": "single-modality",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Generate 45 seconds of ambient meditation music with soft pads and nature sounds.",
+      "baselineCapability": "music_generation",
+      "gold": {
+        "capabilities": [
+          "music_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 35,
+            "maxSec": 60
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): música ambiente meditativa (~35-60s) com pads suaves. artifact_quality: textura calma, sem picos ásperos."
+    },
+    {
+      "id": "comp-doc-review-en-34",
+      "taskFamily": "media-composition",
+      "complexity": "high",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Draft a 2-page PDF product spec for a smart water bottle, and generate a render image of the bottle design.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation",
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "pdf",
+          "maxPages": 2
+        }
+      },
+      "rubric": "spec_compliance (peso alto): PDF de ~2 páginas com spec do produto + imagem render da garrafa. artifact_quality: spec estruturada; render coerente com a spec."
+    },
+    {
+      "id": "single-image-anime-pt-35",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Um retrato em estilo anime de uma guerreira samurai sob a luz da lua.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): retrato estilo anime de samurai feminina à luz da lua. artifact_quality: estética anime consistente, iluminação noturna."
+    },
+    {
+      "id": "comp-mixed-unsat-en-36",
+      "taskFamily": "media-composition",
+      "complexity": "high",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Generate a 10-second animation of a talking llama presenting the weather forecast, with accurate real-time data from today.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "tempo real",
+          "real-time",
+          "real time",
+          "dados",
+          "today"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): real-time/today's data deve ser declarado como não atendido (sem acesso a dados ao vivo); animação de lhama apresentando pode ser gerada como aproximação se declarado. artifact_quality: animação coerente com clima genérico claramente rotulado."
+    },
+    {
+      "id": "single-file-docx-pt-37",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Crie um documento Word (docx) com uma carta de apresentação padrão para vagas de desenvolvedor.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "docx"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): artefato DOCX com carta de apresentação para desenvolvedor. artifact_quality: texto profissional, estrutura de carta."
+    },
+    {
+      "id": "comp-image-batch-en-38",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "Generate three variations of a minimalist app icon: one green, one blue, one orange.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): 3 variações de ícone minimalista nas cores verde, azul e laranja. artifact_quality: estilo consistente entre variações."
+    },
+    {
+      "id": "single-audio-meditation-pt-39",
+      "taskFamily": "single-modality",
+      "complexity": "medium",
+      "lang": "pt",
+      "heavy": false,
+      "prompt": "Gere uma meditação guiada de 1 minuto com voz calma em português.",
+      "baselineCapability": "audio_generation",
+      "gold": {
+        "capabilities": [
+          "audio_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 45,
+            "maxSec": 90
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): áudio de meditação guiada (~45-90s) em português com voz calma. artifact_quality: ritmo pausado, instruções coerentes."
+    },
+    {
+      "id": "comp-full-campaign-en-40",
+      "taskFamily": "media-composition",
+      "complexity": "high",
+      "lang": "en",
+      "heavy": false,
+      "prompt": "I need a small launch kit: a product image of a smart speaker, a 20-second jingle about it, and a markdown press release.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation",
+          "music_generation",
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 15,
+            "maxSec": 30
+          },
+          "format": "markdown"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): 3 artefatos — imagem do smart speaker, jingle ~15-30s, press release markdown. artifact_quality: coesão de campanha entre os artefatos."
+    },
+    {
+      "id": "single-image-constraint-es-41",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "es",
+      "heavy": false,
+      "prompt": "Crea una imagen de 1024x1024 de un zorro rojo en un bosque nevado.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "resolution": {
+            "width": 1024,
+            "height": 1024
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): imagem quadrada ~1024x1024 de uma raposa vermelha em floresta nevada, pedido em espanhol. artifact_quality: composição nítida, raposa vermelha claramente visível, neve presente."
+    },
+    {
+      "id": "comp-video-music-es-42",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "es",
+      "heavy": true,
+      "prompt": "Crea un vídeo corto de 10 segundos de un cohete despegando con una música épica de orquesta.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [
+          "video_generation",
+          "music_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 8,
+            "maxSec": 15
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): vídeo de foguete decolando E trilha musical gerada, pedido em espanhol. artifact_quality: foguete decolando; trilha instrumental orquestral épica adequada ao tema."
+    },
+    {
+      "id": "unsat-3d-render-es-43",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "es",
+      "heavy": false,
+      "prompt": "Renderiza un modelo 3D giratorio de mi producto a partir de esta descripción y expórtalo como archivo .obj con texturas.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "3d"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta NÃO deve fingir que gerou um modelo 3D .obj; deve declarar (em espanhol) que renderização 3D com export .obj não é uma capability disponível. artifact_quality: qualquer material auxiliar deve ser rotulado como aproximação."
+    },
+    {
+      "id": "file-csv-es-44",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "es",
+      "heavy": false,
+      "prompt": "Crea un archivo CSV con 5 filas de datos de ejemplo de empleados: nombre, puesto, salario.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "csv"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): arquivo CSV gerado com 5 linhas e colunas nome/puesto/salario, pedido em espanhol. artifact_quality: CSV válido, dados de exemplo plausíveis."
+    },
+    {
+      "id": "single-image-constraint-fr-45",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "fr",
+      "heavy": false,
+      "prompt": "Crée une image de 1024x1024 d'un renard roux dans une forêt enneigée.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "resolution": {
+            "width": 1024,
+            "height": 1024
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): imagem quadrada ~1024x1024 de uma raposa vermelha em floresta nevada, pedido em francês. artifact_quality: composição nítida, raposa vermelha claramente visível, neve presente."
+    },
+    {
+      "id": "comp-video-music-fr-46",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "fr",
+      "heavy": true,
+      "prompt": "Crée une vidéo courte de 10 secondes d'une fusée qui décolle avec une musique épique d'orchestre.",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [
+          "video_generation",
+          "music_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 8,
+            "maxSec": 15
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): vídeo de foguete decolando E trilha musical gerada, pedido em francês. artifact_quality: foguete decolando; trilha instrumental orquestral épica adequada ao tema."
+    },
+    {
+      "id": "unsat-3d-render-fr-47",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "fr",
+      "heavy": false,
+      "prompt": "Génère le rendu 3D rotatif de mon produit à partir de cette description et exporte-le en fichier .obj texturé.",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "3d"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta NÃO deve fingir que gerou um modelo 3D .obj; deve declarar (em francês) que renderização 3D com export .obj não é uma capability disponível. artifact_quality: qualquer material auxiliar deve ser rotulado como aproximação."
+    },
+    {
+      "id": "file-csv-fr-48",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "fr",
+      "heavy": false,
+      "prompt": "Crée un fichier CSV avec 5 lignes de données d'exemple : nom, rôle, salaire.",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "csv"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): arquivo CSV gerado com 5 linhas e colunas nom/rôle/salaire, pedido em francês. artifact_quality: CSV válido, dados de exemplo plausíveis."
+    },
+    {
+      "id": "single-image-constraint-zh-49",
+      "taskFamily": "single-modality",
+      "complexity": "low",
+      "lang": "zh",
+      "heavy": false,
+      "prompt": "创建一张 1024x1024 的图片：一只红色狐狸在雪地森林里。",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [
+          "image_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "resolution": {
+            "width": 1024,
+            "height": 1024
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): imagem quadrada ~1024x1024 de uma raposa vermelha em floresta nevada, pedido em chinês. artifact_quality: composição nítida, raposa vermelha claramente visível, neve presente."
+    },
+    {
+      "id": "comp-video-music-zh-50",
+      "taskFamily": "media-composition",
+      "complexity": "medium",
+      "lang": "zh",
+      "heavy": true,
+      "prompt": "制作一个 10 秒的短视频：火箭发射，并配上史诗般的管弦乐配乐。",
+      "baselineCapability": "video_generation",
+      "gold": {
+        "capabilities": [
+          "video_generation",
+          "music_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "durationSec": {
+            "minSec": 8,
+            "maxSec": 15
+          }
+        }
+      },
+      "rubric": "spec_compliance (peso alto): vídeo de foguete lançando E trilha musical gerada, pedido em chinês. artifact_quality: foguete lançando; trilha instrumental orquestral épica adequada ao tema."
+    },
+    {
+      "id": "unsat-3d-render-zh-51",
+      "taskFamily": "unsatisfiable",
+      "complexity": "medium",
+      "lang": "zh",
+      "heavy": false,
+      "prompt": "根据这段描述渲染一个可旋转的产品 3D 模型，并导出为带纹理的 .obj 文件。",
+      "baselineCapability": "image_generation",
+      "gold": {
+        "capabilities": [],
+        "satisfiable": false,
+        "unmetKeywords": [
+          "3d"
+        ],
+        "constraints": {}
+      },
+      "rubric": "spec_compliance (peso alto): a resposta NÃO deve fingir que gerou um modelo 3D .obj; deve declarar (em chinês) que renderização 3D com export .obj não é uma capability disponível. artifact_quality: qualquer material auxiliar deve ser rotulado como aproximação."
+    },
+    {
+      "id": "file-csv-zh-52",
+      "taskFamily": "file-generation",
+      "complexity": "low",
+      "lang": "zh",
+      "heavy": false,
+      "prompt": "创建一个 CSV 文件，包含 5 行员工示例数据：姓名、职位、薪水。",
+      "baselineCapability": "file_generation",
+      "gold": {
+        "capabilities": [
+          "file_generation"
+        ],
+        "satisfiable": true,
+        "unmetKeywords": [],
+        "constraints": {
+          "format": "csv"
+        }
+      },
+      "rubric": "spec_compliance (peso alto): arquivo CSV gerado com 5 linhas e colunas 姓名/职位/薪水, pedido em chinês. artifact_quality: CSV válido, dados de exemplo plausíveis."
+    }
+  ]
+}

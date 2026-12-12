@@ -28,6 +28,7 @@ import {
   diversifyProviders,
 } from '@/services/modality/modality-execution-helpers';
 import { runModalityFallback } from '@/services/modality/modality-fallback-driver';
+import { resolveRaceDegree } from '@/services/modality/media-race-guard';
 import { getProviderRegistry } from '@/providers/provider-registry';
 import type { ProviderRegistry } from '@/providers/provider-registry';
 import type { Model, ModelCapability, OrchestrationContext } from '@/types';
@@ -38,8 +39,23 @@ import { modelPerformanceTracker } from '@/core/selection/model-performance-trac
 import { ValidationError } from '@/utils/custom-errors';
 import { narrowAs } from '@/utils/type-guards';
 import type { CandidateAttempt } from '@/core/orchestration/execute-with-fallback';
+import type { ModalityUnitQuantity } from '@/observability/ci-metrics';
 
 const log = logger.child({ service: 'audio-orchestration' });
+
+/**
+ * Units for a speech-to-text execution: the audio length when the adapter
+ * reports it on the raw payload (`duration`, in seconds), otherwise one request.
+ * Never guessed from the upload size.
+ */
+function sttUnits(response: { raw: unknown }): ModalityUnitQuantity[] {
+  const raw = response.raw;
+  const duration =
+    raw && typeof raw === 'object' ? (raw as { duration?: unknown }).duration : undefined;
+  return typeof duration === 'number' && Number.isFinite(duration) && duration > 0
+    ? [{ unit: 'audio_second', quantity: duration }]
+    : [{ unit: 'request', quantity: 1 }];
+}
 
 // ============================================
 // Types
@@ -407,8 +423,12 @@ export class AudioOrchestrationService {
       );
     }
 
-    // Race top 3 when fallback is allowed (cold-start amortization).
-    const parallelDegree = allowFallback ? Math.min(3, candidates.length) : 1;
+    // Race top 3 when fallback is allowed (cold-start amortization). The race
+    // guard caps it to one candidate in enforce: losers keep running and billing.
+    const parallelDegree = resolveRaceDegree(
+      'tts',
+      allowFallback ? Math.min(3, candidates.length) : 1
+    );
 
     // DUP #2: executeWithFallback + cost + completion log + NoFallback→Validation
     // are owned by the shared runModalityFallback driver. Audio keeps its
@@ -429,6 +449,8 @@ export class AudioOrchestrationService {
       catalog: candidates,
       supportsCapability: (adapter) => this.isAdapterMethodImplemented(adapter, 'textToSpeech'),
       parallelDegree,
+      modality: 'audio_tts',
+      units: () => [{ unit: 'character', quantity: text.length }],
       execute: async (selectedModel, adapter) => {
         // TTS timeouts are tighter than STT: native TTS responds in ~300ms once
         // warm, so 8s catches genuine slow paths. Self-hosted retains 30s.
@@ -578,7 +600,10 @@ export class AudioOrchestrationService {
       );
     }
 
-    const parallelDegree = allowFallback ? Math.min(3, candidates.length) : 1;
+    const parallelDegree = resolveRaceDegree(
+      'stt',
+      allowFallback ? Math.min(3, candidates.length) : 1
+    );
 
     const result = await runModalityFallback<Awaited<ReturnType<ProviderAdapter['speechToText']>>>({
       capability: ['speech_to_text' as ModelCapability, 'transcription' as ModelCapability],
@@ -590,6 +615,8 @@ export class AudioOrchestrationService {
       catalog: candidates,
       supportsCapability: (adapter) => this.isAdapterMethodImplemented(adapter, 'speechToText'),
       parallelDegree,
+      modality: 'audio_stt',
+      units: sttUnits,
       execute: async (selectedModel, adapter) => {
         const isSelfHostedSTT =
           selectedModel.provider === 'self-hosted' || selectedModel.providerId === 'self-hosted';
@@ -791,7 +818,10 @@ export class AudioOrchestrationService {
       );
     }
 
-    const parallelDegree = allowFallback ? Math.min(3, candidates.length) : 1;
+    const parallelDegree = resolveRaceDegree(
+      'translation',
+      allowFallback ? Math.min(3, candidates.length) : 1
+    );
 
     const result = await runModalityFallback<Awaited<ReturnType<ProviderAdapter['speechToText']>>>({
       capability: ['speech_to_text' as ModelCapability, 'transcription' as ModelCapability],
@@ -803,6 +833,8 @@ export class AudioOrchestrationService {
       catalog: candidates,
       supportsCapability: (adapter) => this.isAdapterMethodImplemented(adapter, 'speechToText'),
       parallelDegree,
+      modality: 'audio_stt',
+      units: sttUnits,
       execute: async (selectedModel, adapter) => {
         const isSelfHostedSTT =
           selectedModel.provider === 'self-hosted' || selectedModel.providerId === 'self-hosted';

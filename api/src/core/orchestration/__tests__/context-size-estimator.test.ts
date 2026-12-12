@@ -8,9 +8,9 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Shared context-size estimator (LOTE AW, 2026-09) — consolidates five
+ * Shared context-size estimator (2026-09) — consolidates five
  * previously-drifted, broken copies. See context-size-estimator.ts's doc
- * comment for the full audit. These tests pin the two concrete bugs that
+ * comment for the full detail. These tests pin the two concrete bugs that
  * motivated the consolidation:
  *   1. `request.tools` must be counted (none of the five prior copies did).
  *   2. Structured/array message content must be JSON.stringify'd, not

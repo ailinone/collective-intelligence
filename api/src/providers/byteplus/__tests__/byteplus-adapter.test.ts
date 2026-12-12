@@ -2589,3 +2589,84 @@ describe('BytePlusModelArkAdapter — normalizeModelName / calculateCost', () =>
     expect(makeAdapter().calculateCost(model('seed-2-0-lite-260228'), 1000, 1000)).toBe(0);
   });
 });
+
+describe('BytePlusModelArkAdapter — R1-27: caller signal and tool-retry scope', () => {
+  const request = {
+    model: 'seed-2-0-lite-260228',
+    messages: [{ role: 'user' as const, content: 'hi' }],
+  };
+
+  it('a 400 that only mentions a "type" (an image type) is not retried with another tool shape', async () => {
+    const restore = stubSequence([
+      {
+        ok: false,
+        status: 400,
+        body: { error: { code: 'InvalidParameter', message: 'unsupported image type: image/tiff' } },
+      },
+      { body: chatFixture() },
+    ]);
+    try {
+      await expect(
+        makeAdapter().chatCompletion({
+          ...request,
+          tools: [
+            {
+              type: 'function' as const,
+              function: { name: 'f', parameters: { type: 'object', properties: {} } },
+            },
+          ],
+        })
+      ).rejects.toThrow(/unsupported image type/);
+      expect(calls).toHaveLength(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('the caller signal reaches the upstream request: aborting it aborts the fetch signal', async () => {
+    const restore = stubJson(chatFixture());
+    try {
+      const controller = new AbortController();
+      await makeAdapter().chatCompletion(request, { signal: controller.signal });
+      const sent = calls[0].init.signal as AbortSignal;
+      expect(sent.aborted).toBe(false);
+      controller.abort();
+      expect(sent.aborted).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it('without a caller signal the request still has its wall-clock signal', async () => {
+    const restore = stubJson(chatFixture());
+    try {
+      await makeAdapter().chatCompletion(request);
+      expect(calls[0].init.signal).toBeInstanceOf(AbortSignal);
+    } finally {
+      restore();
+    }
+  });
+
+  it('the stream also ends with the caller signal', async () => {
+    const original = globalThis.fetch;
+    let sent: AbortSignal | undefined;
+    globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      sent = init?.signal as AbortSignal;
+      return new Response('data: [DONE]\n\n', { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      const controller = new AbortController();
+      for await (const _chunk of makeAdapter().chatCompletionStream(request, {
+        signal: controller.signal,
+      })) {
+        // drain
+      }
+      expect(sent).toBeInstanceOf(AbortSignal);
+      expect(sent?.aborted).toBe(false);
+      controller.abort();
+      expect(sent?.aborted).toBe(true);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+});

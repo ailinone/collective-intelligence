@@ -31,10 +31,15 @@ import {
   TEST_TENANT_USER_NAME,
   TEST_TENANT_USER_PASSWORD,
 } from './test-tenant';
+import { boundedStep, stopAll, testContainerLabels } from './test-container-lifecycle';
+import { assertDisposableDatabase } from './disposable-database';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..', '..');
+
+/** Upper bound for each client disconnect during teardown (see stopTestEnvironment). */
+const TEARDOWN_STEP_TIMEOUT_MS = 5_000;
 
 type TestContainerState = {
   postgresContainer: StartedPostgreSqlContainer | null;
@@ -129,30 +134,15 @@ export async function stopTestEnvironment(): Promise<void> {
 
   testEnvironmentState.initialized = false;
 
-  try {
-    await disconnectRedis();
-  } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.warn('[test-environment] Failed to disconnect Redis clients gracefully:', errorMessage);
-  }
-
-  try {
-    await disconnectDatabase();
-  } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.warn('[test-environment] Failed to disconnect Prisma client gracefully:', errorMessage);
-  }
+  // Bounded: a client that hangs on disconnect must not keep the containers
+  // below from being stopped. The global teardown has a hard budget and then
+  // exits the process, so anything queued behind a hung step never ran and the
+  // containers outlived the job.
+  await boundedStep('Redis client disconnect', () => disconnectRedis(), TEARDOWN_STEP_TIMEOUT_MS);
+  await boundedStep('Prisma client disconnect', () => disconnectDatabase(), TEARDOWN_STEP_TIMEOUT_MS);
 
   if (testEnvironmentState.mode === 'testcontainers') {
-    if (testContainerState.redisContainer) {
-      await stopContainerSafely(testContainerState.redisContainer);
-      testContainerState.redisContainer = null;
-    }
-
-    if (testContainerState.postgresContainer) {
-      await stopContainerSafely(testContainerState.postgresContainer);
-      testContainerState.postgresContainer = null;
-    }
+    await stopManagedContainers();
   }
 
   testEnvironmentState.mode = undefined;
@@ -228,6 +218,7 @@ async function ensureTestcontainersStarted(): Promise<void> {
         .withDatabase('ailin_dev_test')
         .withUsername('ailin_dev')
         .withPassword('ailin_dev_password')
+        .withLabels(testContainerLabels())
         .start();
 
       const newDatabaseUrl = testContainerState.postgresContainer.getConnectionUri();
@@ -242,7 +233,9 @@ async function ensureTestcontainersStarted(): Promise<void> {
     }
 
     if (!testContainerState.redisContainer) {
-      testContainerState.redisContainer = await new RedisContainer('redis:7-alpine').start();
+      testContainerState.redisContainer = await new RedisContainer('redis:7-alpine')
+        .withLabels(testContainerLabels())
+        .start();
       process.env.REDIS_HOST = testContainerState.redisContainer.getHost();
       process.env.REDIS_PORT = testContainerState.redisContainer.getMappedPort(6379).toString();
     }
@@ -293,15 +286,45 @@ function getTestPrismaClient(): PrismaClient {
 }
 
 async function disposeManagedContainers(): Promise<void> {
+  await stopManagedContainers();
+}
+
+/**
+ * Ids of the containers this process started and still manages. The global
+ * teardown excludes them from its sweep of the containers test workers started,
+ * so the sweep can run first without racing the regular stop.
+ */
+export function getManagedContainerIds(): string[] {
+  const ids: string[] = [];
+  if (testContainerState.postgresContainer) {
+    ids.push(testContainerState.postgresContainer.getId());
+  }
   if (testContainerState.redisContainer) {
-    await stopContainerSafely(testContainerState.redisContainer);
-    testContainerState.redisContainer = null;
+    ids.push(testContainerState.redisContainer.getId());
+  }
+  return ids;
+}
+
+/**
+ * Stop whichever managed containers exist, in parallel and each one attempted
+ * even if the other fails (stopping them one after the other skipped Postgres
+ * whenever stopping Redis threw). Throws once, after both were tried.
+ */
+async function stopManagedContainers(): Promise<void> {
+  const redis = testContainerState.redisContainer;
+  const postgres = testContainerState.postgresContainer;
+  testContainerState.redisContainer = null;
+  testContainerState.postgresContainer = null;
+
+  const targets: Array<{ name: string; stop: () => Promise<void> }> = [];
+  if (redis) {
+    targets.push({ name: 'redis', stop: () => stopContainerSafely(redis) });
+  }
+  if (postgres) {
+    targets.push({ name: 'postgres', stop: () => stopContainerSafely(postgres) });
   }
 
-  if (testContainerState.postgresContainer) {
-    await stopContainerSafely(testContainerState.postgresContainer);
-    testContainerState.postgresContainer = null;
-  }
+  await stopAll(targets);
 }
 
 async function seedModelCatalog(): Promise<void> {
@@ -689,6 +712,8 @@ async function performDatabaseReset(): Promise<void> {
   if (!process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL must be defined to reset the database');
   }
+  // DROP SCHEMA public CASCADE below: only ever on a database made for tests (TE151-F01).
+  assertDisposableDatabase(process.env.DATABASE_URL);
 
   // eslint-disable-next-line no-console
   console.info('[test-environment] Resetting database schema using migrations', {

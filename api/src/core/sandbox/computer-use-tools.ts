@@ -205,6 +205,9 @@ async function guarded(
  * ask for it. `category: 'code'` puts them outside
  * `AUTO_RECOMMENDABLE_CATEGORIES` already; the explicit `false` states the
  * intent so a future category change cannot silently opt them in.
+ * `tenantAutoExecute: true` (S0-07) is the explicit opt-in to the tenant tool
+ * allowlist: their effects stay inside the isolated container sandbox, never
+ * the API container (and they only exist when the flag above is on).
  */
 export function buildComputerUseRegistrations(): ToolRegistration[] {
   return [
@@ -217,6 +220,7 @@ export function buildComputerUseRegistrations(): ToolRegistration[] {
       category: 'code',
       safeForStrategies: true,
       autoRecommendable: false,
+      tenantAutoExecute: true,
       parameters: {
         type: 'object',
         properties: {
@@ -253,6 +257,7 @@ export function buildComputerUseRegistrations(): ToolRegistration[] {
       category: 'code',
       safeForStrategies: true,
       autoRecommendable: false,
+      tenantAutoExecute: true,
       parameters: {
         type: 'object',
         properties: {
@@ -296,6 +301,7 @@ export function buildComputerUseRegistrations(): ToolRegistration[] {
       category: 'code',
       safeForStrategies: true,
       autoRecommendable: false,
+      tenantAutoExecute: true,
       parameters: {
         type: 'object',
         properties: {
@@ -337,6 +343,7 @@ export function buildComputerUseRegistrations(): ToolRegistration[] {
       category: 'code',
       safeForStrategies: true,
       autoRecommendable: false,
+      tenantAutoExecute: true,
       parameters: {
         type: 'object',
         properties: {

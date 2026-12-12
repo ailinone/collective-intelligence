@@ -47,6 +47,9 @@ import {
   isFreeTierAutoQuotaEnabled,
   isFreeTierAutoRawModel,
   isInChatFreeTierScope,
+  isPatAutoBillingScope,
+  isInternalServiceApiKeyId,
+  internalServiceApiKeyIds,
 } from '@/services/free-tier-quota-gate';
 
 const ENV_LIMIT = 'FREE_TIER_AUTO_DAILY_LIMIT';
@@ -287,5 +290,93 @@ describe('checkChatFreeTierApiKeyConfig', () => {
       throw new Error('db unreachable');
     });
     expect(result.status).toBe('check_failed');
+  });
+});
+
+// ── #722: PAT (self-authenticated) arm ───────────────────────────────────
+const ENV_INTERNAL_KEYS = 'INTERNAL_SERVICE_API_KEY_IDS';
+const INTERNAL_KEY_ID = 'key_internal_m2m';
+
+describe('internalServiceApiKeyIds / isInternalServiceApiKeyId', () => {
+  beforeEach(() => {
+    delete process.env[ENV_INTERNAL_KEYS];
+  });
+  afterEach(() => {
+    delete process.env[ENV_INTERNAL_KEYS];
+  });
+
+  it('is empty when unset (safe default: no key is excluded)', () => {
+    expect(internalServiceApiKeyIds().size).toBe(0);
+    expect(isInternalServiceApiKeyId(OTHER_KEY_ID)).toBe(false);
+  });
+
+  it('parses comma-separated, whitespace-padded and multi-separated lists', () => {
+    process.env[ENV_INTERNAL_KEYS] = ` a ,  ${INTERNAL_KEY_ID} ,,  b  `;
+    expect(internalServiceApiKeyIds()).toEqual(new Set(['a', INTERNAL_KEY_ID, 'b']));
+    expect(isInternalServiceApiKeyId(INTERNAL_KEY_ID)).toBe(true);
+    expect(isInternalServiceApiKeyId('a')).toBe(true);
+    expect(isInternalServiceApiKeyId('c')).toBe(false);
+  });
+});
+
+describe('isPatAutoBillingScope', () => {
+  beforeEach(() => {
+    process.env[ENV_KEY_ID] = KEY_ID;
+    delete process.env[ENV_INTERNAL_KEYS];
+  });
+  afterEach(() => {
+    delete process.env[ENV_INTERNAL_KEYS];
+  });
+
+  it('is true for a non-designated key + literal ailin-auto + userId (the PAT surface this arm exists for)', () => {
+    expect(
+      isPatAutoBillingScope({ apiKeyId: OTHER_KEY_ID, rawModel: 'ailin-auto', userId: USER_ID })
+    ).toBe(true);
+  });
+
+  it('matches raw case/whitespace variants exactly like the chat arm', () => {
+    expect(
+      isPatAutoBillingScope({ apiKeyId: OTHER_KEY_ID, rawModel: '  Ailin-Auto ', userId: USER_ID })
+    ).toBe(true);
+  });
+
+  it('is false for the designated key itself — that is the chat arm, not the PAT arm', () => {
+    expect(
+      isPatAutoBillingScope({ apiKeyId: KEY_ID, rawModel: 'ailin-auto', userId: USER_ID })
+    ).toBe(false);
+  });
+
+  it('is false for keys on the INTERNAL_SERVICE_API_KEY_IDS denylist (platform M2M credentials)', () => {
+    process.env[ENV_INTERNAL_KEYS] = INTERNAL_KEY_ID;
+    expect(
+      isPatAutoBillingScope({ apiKeyId: INTERNAL_KEY_ID, rawModel: 'ailin-auto', userId: USER_ID })
+    ).toBe(false);
+  });
+
+  it('is false without an apiKeyId (JWT/org-session traffic — financial/guide/id stay out of scope)', () => {
+    expect(
+      isPatAutoBillingScope({ apiKeyId: undefined, rawModel: 'ailin-auto', userId: USER_ID })
+    ).toBe(false);
+  });
+
+  it('is false for any model other than the literal ailin-auto (paid presets and bare auto untouched)', () => {
+    for (const rawModel of ['auto', 'ailin-economy', 'consensus:medium', undefined]) {
+      expect(isPatAutoBillingScope({ apiKeyId: OTHER_KEY_ID, rawModel, userId: USER_ID })).toBe(
+        false
+      );
+    }
+  });
+
+  it('is false without a userId', () => {
+    expect(
+      isPatAutoBillingScope({ apiKeyId: OTHER_KEY_ID, rawModel: 'ailin-auto', userId: undefined })
+    ).toBe(false);
+  });
+
+  it('is false when the designated key id is unconfigured — the whole feature (incl. the shared counter bucket) is off', () => {
+    delete process.env[ENV_KEY_ID];
+    expect(
+      isPatAutoBillingScope({ apiKeyId: OTHER_KEY_ID, rawModel: 'ailin-auto', userId: USER_ID })
+    ).toBe(false);
   });
 });

@@ -6,11 +6,11 @@
 # (what our code imports). Regenerate with the same PyPI query when bumping,
 # and re-run the Integration Smoke job before merging the bump.
 #
-# torch: vllm 0.32.0 pins torch==2.14.1 EXACTLY (resolver evidence: run
+# torch: vllm 0.32.0 pins torch==2.13.0 EXACTLY (resolver evidence: run
 # 39313132178), so 2.13.0 is the frontier, not 2.14.x. Install per-platform
 # CUDA wheel per the official index; the pin below is the validated
 # training-env version.
-torch==2.14.1
+torch==2.13.0
 # transformers capped by vllm 0.32's own constraint (>=5.16.1,<5.20):
 # 5.19.0 is the highest version compatible with the latest vLLM. Evidence:
 # ResolutionImpossible on run 39310116258 when we tried >=5.20.
@@ -19,9 +19,13 @@ trl==1.16.0
 vllm==0.32.0
 peft==0.21.2
 accelerate==1.15.0
-deepspeed==0.19.8
+deepspeed==0.19.7
 datasets==5.1.0
 tokenizers==0.23.3
+# 2026-10-23 — promoted to direct dependency: the numerical-parity oracles
+# (evals/numerical_parity, K3-TR-01/TR-02) read checkpoints directly via
+# safetensors.numpy; validated with the oracle venv (numpy 2.5.4) on this date.
+safetensors==0.8.0
 sentence-transformers==6.1.0
 lm-eval==0.4.13
 wandb==0.31.0

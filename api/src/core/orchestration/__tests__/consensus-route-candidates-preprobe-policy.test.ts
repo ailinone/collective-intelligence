@@ -21,7 +21,34 @@
  * returned 0 routeCandidates because the builder strict-rejected all
  * unauditied routes, but the probes needed approved routes to target.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+
+// Hermetic: plan() may consult the catalog snapshot, whose cold path
+// (Redis hydrate → direct Postgres load) has a documented latency budget
+// of CATALOG_LOAD_TIMEOUT_MS = 20s (model-catalog-service.ts) before
+// falling back to taxonomy-only fanout. In a DB-less/Redis-less test env
+// every fallback fires, so a single plan() can legitimately stall ~20s —
+// which exceeds the config's 10s testTimeout and made this file red
+// platform-wide on slow/congested runners (observed 10.1–19.8s locally,
+// incl. at the last green commit = marginal, not a regression).
+//
+// Two mitigations, both required:
+//   1. Stub getAllCatalogModels (both specifier forms — the relative
+//      import in model-validation-service can register as a separate
+//      module instance on Windows) so the snapshot resolves [] instantly
+//      and the taxonomy fallback is deterministic.
+//   2. Per-test timeout of 45s > CATALOG_LOAD_TIMEOUT_MS so any residual
+//      cold-path I/O (Redis give-up ~2s, Prisma connection failure)
+//      stays inside the budget instead of racing a 10s cliff.
+const { catalogStub } = vi.hoisted(() => ({
+  catalogStub: () => ({ getAllCatalogModels: vi.fn(async () => []) }),
+}));
+vi.mock('@/services/model-catalog-service', catalogStub);
+vi.mock('../../../../services/model-catalog-service', catalogStub);
+
+// Exceeds the catalog cold-path budget (20s) with headroom.
+const TEST_TIMEOUT_MS = 45_000;
+
 import { ConsensusPlanDryRunService } from '../strategies/consensus-plan-dry-run-service';
 import {
   diversePool,
@@ -95,7 +122,7 @@ describe('01C.1B-J1R — routeCandidates preprobe policy', () => {
       r.candidates.every((c) => c.liveReady === false || c.liveReady === undefined)
     );
     expect(allUnaudited).toBe(true);
-  });
+  }, TEST_TIMEOUT_MS);
 
   it('allowUnknownLiveOperability=false (strict) REJECTS unaudited routes', async () => {
     const svc = new ConsensusPlanDryRunService();
@@ -119,7 +146,7 @@ describe('01C.1B-J1R — routeCandidates preprobe policy', () => {
       0
     );
     expect(totalApproved).toBe(0);
-  });
+  }, TEST_TIMEOUT_MS);
 
   it('allowUnknownLiveOperability omitted (default false) preserves strict legacy behavior', async () => {
     const svc = new ConsensusPlanDryRunService();
@@ -131,7 +158,7 @@ describe('01C.1B-J1R — routeCandidates preprobe policy', () => {
       routeSelectionPolicy?: { requireLiveReadyForCriticalRoles?: boolean };
     };
     expect(ext.routeSelectionPolicy?.requireLiveReadyForCriticalRoles).toBe(true);
-  });
+  }, TEST_TIMEOUT_MS);
 
   it('routeCandidates surfaced in pre-probe include providerId + apiModelId for targeting', async () => {
     const svc = new ConsensusPlanDryRunService();
@@ -161,7 +188,7 @@ describe('01C.1B-J1R — routeCandidates preprobe policy', () => {
         expect(typeof c.equivalenceKind).toBe('string');
       }
     }
-  });
+  }, TEST_TIMEOUT_MS);
 
   it('promptTrace + planFingerprint remain present alongside routeCandidates', async () => {
     const svc = new ConsensusPlanDryRunService();
@@ -184,5 +211,5 @@ describe('01C.1B-J1R — routeCandidates preprobe policy', () => {
     expect(ext.promptIncludedInPlanFingerprint).toBe(true);
     expect(ext.routeCandidatesIncluded).toBe(true);
     expect((ext.routeCandidatesPerRole ?? []).length).toBeGreaterThan(0);
-  });
+  }, TEST_TIMEOUT_MS);
 });

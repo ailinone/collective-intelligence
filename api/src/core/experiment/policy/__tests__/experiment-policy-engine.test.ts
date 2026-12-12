@@ -682,3 +682,64 @@ describe('classifyAttempt', () => {
     expect(result.allowedByPolicy).toBe(true);
   });
 });
+
+describe('computeSubstitutionLevel — partial declaration (model pinned, provider undeclared)', () => {
+  // Single-model arms carry declaredModelId but feed declaredProviderId from
+  // preferredProviders — often unset (e.g. buildA07Calibration). Without the
+  // partial-declaration branch EVERY attempt on such arms (clean ones
+  // included) fell through levels 1–4 to degraded_answer_mode — the
+  // signature on the 4 clean direct cells of calibration run 76c9fcbf, and
+  // a guaranteed all-void under policy gating.
+  const declared = {
+    providerId: null,
+    modelId: 'gpt-5.6-terra',
+    modelFamily: null,
+    capabilityTier: null,
+  };
+
+  it('returns exact_provider_model when the candidate matches the pinned model, regardless of provider', () => {
+    expect(
+      computeSubstitutionLevel(
+        declared,
+        makeModel({ modelId: 'gpt-5.6-terra', providerId: 'abacus', modelFamily: 'openai' })
+      )
+    ).toBe('exact_provider_model');
+    // Different provider than who served it last time — still exact: the arm
+    // never committed to a provider.
+    expect(
+      computeSubstitutionLevel(
+        declared,
+        makeModel({ modelId: 'gpt-5.6-terra', providerId: 'vivgrid', modelFamily: 'openai' })
+      )
+    ).toBe('exact_provider_model');
+  });
+
+  it('accepts bare-name vs provider-prefixed forms of the same model', () => {
+    expect(
+      computeSubstitutionLevel(
+        declared,
+        makeModel({ modelId: 'silos/gpt-5.6-terra', providerId: 'abacus', modelFamily: 'openai' })
+      )
+    ).toBe('exact_provider_model');
+    expect(
+      computeSubstitutionLevel(
+        { ...declared, modelId: 'silos/gpt-5.6-terra' },
+        makeModel({ modelId: 'gpt-5.6-terra', providerId: 'abacus', modelFamily: 'openai' })
+      )
+    ).toBe('exact_provider_model');
+  });
+
+  it('still degrades when a DIFFERENT model is served under a model-pinned arm (silent fallback)', () => {
+    expect(
+      computeSubstitutionLevel(
+        declared,
+        makeModel({
+          modelId: 'codestral-2508',
+          providerId: 'vivgrid',
+          modelFamily: 'mistral',
+          capabilityTier: 'mid',
+        })
+      )
+    ).toBe('degraded_answer_mode');
+  });
+});

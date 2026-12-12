@@ -101,12 +101,18 @@ const DEGRADATION_CHAINS: Record<string, string[]> = {
 
   // Exploration/learning
   'swarm-explore': ['massive-parallel', 'parallel', 'single'],
+  // No other strategy verifies by execution: degrade straight to one model
+  // (the response then carries the degradation, never a verification claim).
+  'verified-code': ['single'],
   agentic: ['hybrid', 'sequential', 'single'],
 
   // Simple strategies (minimal or no degradation)
   hybrid: ['parallel', 'single'],
   parallel: ['single'],
   sequential: ['single'],
+  // hierarchical (SAC-02 superseded, SOTA wave 2 2026-10-22): REAL
+  // manager→worker delegation, registered in the engine and behind the
+  // wave-3 per-family runtime gate — reachable, chain applies on failure.
   hierarchical: ['sequential', 'single'],
   reinforcement: ['single'],
   contextual: ['single'],
@@ -137,6 +143,7 @@ const STRATEGY_MIN_MODELS: Record<string, number> = {
   adaptive: 1,
   hierarchical: 2,
   'stigmergic-refinement': 2,
+  'verified-code': 2,
   agentic: 1,
   'safety-quorum': 3,
   consensus: 3,
@@ -389,4 +396,80 @@ export function resolveRuntimeDegradation(ctx: RuntimeDegradationContext): Degra
   );
 
   return resolveWithDegradation(ctx.strategy, ctx.currentPoolSize, reason);
+}
+
+// ─── COGS budget breach (SOTA wave 4) ───────────────────────────────────
+
+/**
+ * Whether the projected/actual spend breaches the engine-computed COGS margin
+ * guard (OrchestrationContext.cogsBudgetUsd). Pure: strategies call this at
+ * fan-out decision points (before dispatching the next wave/stage) and pair a
+ * `true` with resolveCogsBudgetDegradation. No cap ⇒ never breached.
+ */
+export function isCogsBudgetBreached(
+  capUsd: number | undefined,
+  spentUsd: number
+): boolean {
+  return capUsd !== undefined && Number.isFinite(capUsd) && spentUsd > capUsd;
+}
+
+/**
+ * Degradation for a COGS budget breach: the strategy cannot afford its full
+ * fan-out, so it must fall to a strictly cheaper rung (hierarchical →
+ * sequential → single, debate → blind-debate → parallel → single, …) instead
+ * of eating the tier's margin. Failure type = credit_exhaustion — the margin
+ * guard is the platform's credit, spent on the user's behalf.
+ *
+ * Deliberately does NOT reuse resolveRuntimeDegradation's shortcut: a full
+ * pool must not suppress a budget degradation (the constraint is spend, not
+ * availability), so the chain walk starts at the FIRST simpler rung. The pool
+ * still gates which rung fits.
+ *
+ * Returns the trace for metadata; the CALLER owns actually degrading (stop
+ * dispatching further rounds, fill gaps at synthesis, etc.).
+ */
+export function resolveCogsBudgetDegradation(
+  strategy: string,
+  currentPoolSize: number,
+  spentUsd: number,
+  capUsd: number
+): DegradationResult {
+  const normalizedName = strategy.toLowerCase();
+  const reason = `runtime_credit_exhaustion: COGS budget $${capUsd.toFixed(4)} breached (spent $${spentUsd.toFixed(4)})`;
+
+  log.warn(
+    {
+      strategy,
+      failureType: 'credit_exhaustion',
+      currentPoolSize,
+      spentUsd,
+      capUsd,
+    },
+    'COGS budget breached — degrading fan-out'
+  );
+
+  const chain = DEGRADATION_CHAINS[normalizedName] ?? [];
+  const path: string[] = [normalizedName];
+  for (const candidate of chain) {
+    path.push(candidate);
+    if (currentPoolSize >= getMinModels(candidate)) {
+      return {
+        originalStrategy: strategy,
+        executedStrategy: candidate,
+        degradationPath: path,
+        degradationReason: reason,
+        degradationDepth: path.length - 1,
+        isDegraded: true,
+      };
+    }
+  }
+
+  return {
+    originalStrategy: strategy,
+    executedStrategy: strategy,
+    degradationPath: path,
+    degradationReason: `${reason} — degradation chain exhausted`,
+    degradationDepth: path.length,
+    isDegraded: false,
+  };
 }

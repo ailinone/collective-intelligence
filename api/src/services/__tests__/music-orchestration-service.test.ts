@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * MusicOrchestrationService (LOTE AX, 2026-09-06).
+ * MusicOrchestrationService (2026-09-06).
  *
  * Mirrors the mocking pattern used by
  * `audio-orchestration-diarization.test.ts`: `ModelRepository` and the

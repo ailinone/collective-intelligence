@@ -83,8 +83,9 @@ export default defineConfig({
       ],
     },
     setupFiles: ['./tests/setup.ts'],
-    // Ensure clean process exit
-    passWithNoTests: true,
+    // A run that selects no test is a failure, never a pass (R1-16): a typo in a filter or a
+    // moved directory must not turn a gate green.
+    passWithNoTests: false,
     dangerouslyIgnoreUnhandledErrors: false,
     // Force exit after tests complete to prevent hanging due to open handles
     forceRerunTriggers: [],

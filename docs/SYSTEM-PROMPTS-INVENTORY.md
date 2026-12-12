@@ -11,9 +11,9 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Inventário Completo de System Prompts — Ailin¹ CI
 
-Documento atualizado em 2026-04-15 após os refactors R1–R11 + J-Final (Lote 4).
+Documento atualizado em 2026-04-15 após os refactors R1–R11 + J-Final (pass 4).
 
-> **Mudanças arquiteturais deste lote:**
+> **Mudanças arquiteturais desta etapa:**
 > - **R2/R9**: `moderation-prompt.ts` e `judge-schema.ts` centralizam strings antes duplicadas.
 > - **R3**: prompts inline (stigmergic critic, double-diamond synthesizer, war-room specialist rework) migraram para o catálogo SOTA.
 > - **R4**: nova string `AILIN_FALLBACK_PROMPT` substitui todos os `"You are a helpful assistant."` com log observável.
@@ -23,7 +23,7 @@ Documento atualizado em 2026-04-15 após os refactors R1–R11 + J-Final (Lote 4
 > - **R8**: `parallelCompetitor` / `massiveParallelExpert` / `diversityRespondent` consolidados em `buildIndependentRespondentPrompt(mode)`.
 > - **R10**: `peer-review-prompt.ts` centraliza a injeção Zajonc e adiciona modo A/B via `AILIN_PEER_REVIEW_MODE`.
 > - **R11**: strategy-awareness do execution prompt agora usa `context.isCollectiveStrategy` (flag autoritativa).
-> - **J-Final (Lote 4)**: todos os judges (arbitration, competitive, quality-scorer, multipass validator, experiment runner, judge calibration) passam a emitir/consumir **JudgeVerdict** canônico via `JUDGE_OUTPUT_CONTRACT_INSTRUCTIONS` e `normalizeJudgeOutput`.
+> - **J-Final (pass 4)**: todos os judges (arbitration, competitive, quality-scorer, multipass validator, experiment runner, judge calibration) passam a emitir/consumir **JudgeVerdict** canônico via `JUDGE_OUTPUT_CONTRACT_INSTRUCTIONS` e `normalizeJudgeOutput`.
 > - **Triage**: o `TRIAGE_SYSTEM_PROMPT` foi reescrito para **proibir** fabricação de system prompts — agora apenas classifica e emite `task_context` curto (<=400 chars) que aumenta (não substitui) o prompt canônico.
 
 ---
@@ -819,7 +819,7 @@ You are a creative director who values novelty, aesthetics, and emotional impact
   ARQUIVO (`csv|json|markdown|docx|xlsx|pdf|pptx|zip|code_file|file`
   `_generation`), sempre com `generation_prompt` autocontido e sem misturar
   com capabilities de chat.
-- **Modalidade de ENTRADA é um eixo separado** (LOTE AO): pedidos de
+- **Modalidade de ENTRADA é um eixo separado** (pass AO): pedidos de
   transcrição/entendimento de áudio usam `speech_to_text` / `transcription` /
   `audio_input` / `diarization` / `video_transcription`, NUNCA
   `audio_generation`. Estágio de entrada é um estágio comum (tem
@@ -1000,7 +1000,7 @@ Focus on quality, accuracy, and completeness.
 
 ---
 
-## 9. Judges / Evaluators — Unified Schema (J-Final / Lote 4)
+## 9. Judges / Evaluators — Unified Schema (J-Final / pass 4)
 
 **Arquivo:** `api/src/core/quality/judge-schema.ts`
 
@@ -1263,7 +1263,7 @@ You are a venture capital partner evaluating a pitch deck. The startup claims: "
 
 ## Resumo Arquitetural Atualizado
 
-| Camada | Arquivo | Papel | Lote |
+| Camada | Arquivo | Papel | Pass |
 |--------|---------|-------|------|
 | Catálogo SOTA | `prompts/sota-system-prompts.ts` | 43 prompts das 19 estratégias coletivas + 3 migrados de inline | R3, R5, R8 |
 | Triage Brain | `triage-service.ts` | Classifica + emite `task_context` curto; **não fabrica mais system prompts** | R1 |
@@ -1273,7 +1273,7 @@ You are a venture capital partner evaluating a pitch deck. The startup claims: "
 | Observer | `observer/observer-prompts.ts` | Narração em tempo real | — |
 | Extended Thinking | `routes/extended-thinking-routes.ts` | Modos `<thinking>` simples e ultra | — |
 | Personas | `persona-exploration-strategy.ts` | 12 lentes cognitivas | — |
-| Judges unificados | `quality/judge-schema.ts` + 6 judges | Contrato `JudgeVerdict` canônico | J-Final (Lote 4) |
+| Judges unificados | `quality/judge-schema.ts` + 6 judges | Contrato `JudgeVerdict` canônico | J-Final (pass 4) |
 | Moderation central | `providers/base/moderation-prompt.ts` | Single source para os 6 adapters | R9 |
 | Strategy/aggregation inline | várias estratégias | Reviewer, validator, coordinator, planner | — |
 | Services utilitários | `translation`, `capability-execution`, openrouter web search | — | — |

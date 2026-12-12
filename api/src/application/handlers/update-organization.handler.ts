@@ -27,7 +27,8 @@ export interface UpdateOrganizationResult {
     updatedAt: string;
   };
   error?: string;
-  errorCode?: 'forbidden' | 'not_found' | 'invalid_payload' | 'unexpected';
+  errorCode?:
+    'forbidden' | 'tier_change_forbidden' | 'not_found' | 'invalid_payload' | 'unexpected';
 }
 
 @injectable()
@@ -67,11 +68,14 @@ export class UpdateOrganizationHandler {
 
       let hasChanges = false;
 
-      if (command.name && command.name.trim() && command.name.trim() !== organization.name) {
-        organization.rename(command.name.trim());
-        hasChanges = true;
-      }
-
+      // Validate AND authorize the tier change BEFORE mutating the aggregate, so
+      // a refused request never leaves a half-applied entity (e.g. a rename)
+      // behind. The tier is what the API-key rate limit, queue priority and
+      // feature flags are derived from, i.e. a billing entitlement: a tenant
+      // admin must not be able to grant it to themselves. Only a PLATFORM admin
+      // may change it; re-submitting the value it already has is a no-op and is
+      // allowed so a client that sends the whole form still works.
+      let requestedTier: TierLevel | undefined;
       if (command.tier) {
         const normalizedTier = command.tier.toLowerCase() as TierLevel;
         const allowedTiers = Object.values(TierLevel);
@@ -84,6 +88,24 @@ export class UpdateOrganizationHandler {
           };
         }
 
+        if (normalizedTier !== organization.tier.getLevel() && !command.requesterIsPlatformAdmin) {
+          return {
+            success: false,
+            errorCode: 'tier_change_forbidden',
+            error: 'Only a platform administrator can change an organization tier',
+          };
+        }
+
+        requestedTier = normalizedTier;
+      }
+
+      if (command.name && command.name.trim() && command.name.trim() !== organization.name) {
+        organization.rename(command.name.trim());
+        hasChanges = true;
+      }
+
+      if (requestedTier) {
+        const normalizedTier = requestedTier;
         const currentTier = organization.tier.getLevel();
 
         if (normalizedTier !== currentTier) {

@@ -53,9 +53,10 @@ const API_SRC = join(__dirname, '..', '..');
 const REPO_ROOT = join(API_SRC, '..', '..');
 const read = (...parts: string[]) => readFileSync(join(...parts), 'utf8');
 
-// The production compose file is PRIVATE-REPO-ONLY: the public mirror's
-// export pipeline strips it, so skip the whole contract there instead of
-// failing every branch on an ENOENT (mirror CI ran red repo-wide for days).
+// Private-repo guard: the public mirror's export pipeline strips
+// docker-compose.production.yml, and this contract test then ENOENTs on
+// every mirror branch (mirror CI red repo-wide). skipIf keeps the test a
+// no-op where the file legitimately does not exist; here it always runs.
 const composePath = join(REPO_ROOT, 'docker', 'docker-compose.production.yml');
 const hasCompose = existsSync(composePath);
 const compose = hasCompose ? readFileSync(composePath, 'utf8') : '';

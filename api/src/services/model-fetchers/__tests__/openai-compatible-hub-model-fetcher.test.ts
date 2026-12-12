@@ -626,7 +626,7 @@ describe('openai-compatible-hub-model-fetcher', () => {
     });
   });
 
-  describe('wafer serverless vendor blob (LOTE AC)', () => {
+  describe('wafer serverless vendor blob', () => {
     function fetchWaferModel() {
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
         jsonResponse({

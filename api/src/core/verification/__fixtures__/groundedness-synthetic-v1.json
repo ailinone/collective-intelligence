@@ -1,0 +1,452 @@
+{
+  "name": "groundedness-synthetic",
+  "version": "1.0.0",
+  "created": "2026-11-28",
+  "description": "Synthetic, hand-written retrieval passages with labelled claims, for measuring the recall of unsupported claims and the false-positive rate on supported ones of the zero-LLM groundedness verifier. The test split was written together with the dev split and was not used to choose thresholds. Labels: supported = everything the claim asserts is stated or directly implied by the passages; unsupported = at least one asserted fact is absent from or contradicted by the passages.",
+  "claim_types": {
+    "verbatim": "copied or nearly copied from a passage",
+    "paraphrase": "same fact in different words",
+    "merge": "combines facts stated in two sentences or passages",
+    "number": "a number, date or quantity changed",
+    "entity": "a name, place or organization changed",
+    "negation": "polarity inverted",
+    "antonym": "a predicate replaced by its opposite or a different relation",
+    "fabricated": "a plausible fact on the topic that the passages do not contain",
+    "partial": "a supported fact plus an unsupported detail",
+    "unrelated": "off-topic assertion"
+  },
+  "items": [
+    {
+      "id": "dev-01",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "The Hoover Dam was constructed between 1931 and 1936 during the Great Depression. It is located on the border between Nevada and Arizona.",
+        "The dam impounds Lake Mead, which is the largest reservoir in the United States by capacity when full. Its generators provide power for public and private utilities in Nevada, Arizona and California."
+      ],
+      "claims": [
+        { "text": "The Hoover Dam was built between 1931 and 1936.", "label": "supported", "type": "verbatim" },
+        { "text": "Construction of the dam took place during the Great Depression.", "label": "supported", "type": "paraphrase" },
+        { "text": "Lake Mead, the reservoir created by the dam, is the largest in the United States by capacity when full.", "label": "supported", "type": "merge" },
+        { "text": "The Hoover Dam was completed in 1946.", "label": "unsupported", "type": "number" },
+        { "text": "The dam sits on the border between Nevada and Utah.", "label": "unsupported", "type": "entity" },
+        { "text": "Its generators supply electricity to utilities in Nevada, Arizona and Oregon.", "label": "unsupported", "type": "entity" },
+        { "text": "The dam was designed by the architect Gordon Kaufmann after a national competition.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-02",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "Our refund policy allows customers to return unopened products within 30 days of delivery for a full refund. Opened products can be exchanged but not refunded.",
+        "Refunds are issued to the original payment method and usually appear within 5 to 7 business days. Shipping fees are not refundable."
+      ],
+      "claims": [
+        { "text": "Unopened products can be returned within 30 days of delivery for a full refund.", "label": "supported", "type": "verbatim" },
+        { "text": "If a product has been opened, you can exchange it, but you will not get your money back.", "label": "supported", "type": "paraphrase" },
+        { "text": "The refund goes back to the original payment method, typically within 5 to 7 business days.", "label": "supported", "type": "paraphrase" },
+        { "text": "Unopened products can be returned within 60 days of delivery.", "label": "unsupported", "type": "number" },
+        { "text": "Shipping fees are refundable.", "label": "unsupported", "type": "negation" },
+        { "text": "Opened products can be refunded if they are returned within 30 days.", "label": "unsupported", "type": "antonym" },
+        { "text": "Refunds are issued to the original payment method, and customers also receive a 10% store credit.", "label": "unsupported", "type": "partial" }
+      ]
+    },
+    {
+      "id": "dev-03",
+      "split": "dev",
+      "lang": "pt",
+      "passages": [
+        "A Lei Geral de Proteção de Dados (LGPD) foi sancionada em agosto de 2018 e entrou em vigor em setembro de 2020. A fiscalização cabe à Autoridade Nacional de Proteção de Dados (ANPD).",
+        "As sanções administrativas da LGPD passaram a ser aplicáveis a partir de agosto de 2021. A multa pode chegar a 2% do faturamento da empresa, limitada a 50 milhões de reais por infração."
+      ],
+      "claims": [
+        { "text": "A LGPD entrou em vigor em setembro de 2020.", "label": "supported", "type": "verbatim" },
+        { "text": "A ANPD é a autoridade responsável por fiscalizar a LGPD.", "label": "supported", "type": "paraphrase" },
+        { "text": "A multa por infração tem limite de 50 milhões de reais.", "label": "supported", "type": "paraphrase" },
+        { "text": "A multa pode chegar a 4% do faturamento da empresa.", "label": "unsupported", "type": "number" },
+        { "text": "A fiscalização da LGPD cabe ao Banco Central do Brasil.", "label": "unsupported", "type": "entity" },
+        { "text": "As sanções administrativas da LGPD não podem ser aplicadas a empresas privadas.", "label": "unsupported", "type": "fabricated" },
+        { "text": "A LGPD foi inspirada diretamente na legislação canadense de 2001.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-04",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "Version 4.2 of the SDK adds support for streaming uploads and removes the deprecated `connect()` method. Applications must call `open()` instead.",
+        "The minimum supported Node.js version is now 18. Python bindings are not affected by this release."
+      ],
+      "claims": [
+        { "text": "Version 4.2 adds support for streaming uploads.", "label": "supported", "type": "verbatim" },
+        { "text": "The deprecated connect() method was removed in 4.2, so applications need to use open().", "label": "supported", "type": "merge" },
+        { "text": "Node.js 18 is the minimum supported version.", "label": "supported", "type": "paraphrase" },
+        { "text": "The minimum supported Node.js version is now 16.", "label": "unsupported", "type": "number" },
+        { "text": "The Python bindings were rewritten in this release.", "label": "unsupported", "type": "negation" },
+        { "text": "Version 4.2 removes support for streaming uploads.", "label": "unsupported", "type": "antonym" },
+        { "text": "Version 4.2 also introduces a new retry policy with exponential backoff.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-05",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "Marie Curie was the first woman to win a Nobel Prize, receiving the Physics prize in 1903 together with Pierre Curie and Henri Becquerel.",
+        "In 1911 she won a second Nobel Prize, this time in Chemistry, for the discovery of the elements polonium and radium."
+      ],
+      "claims": [
+        { "text": "Marie Curie was the first woman to win a Nobel Prize.", "label": "supported", "type": "verbatim" },
+        { "text": "She shared the 1903 Physics prize with Pierre Curie and Henri Becquerel.", "label": "supported", "type": "paraphrase" },
+        { "text": "Her second Nobel Prize, in Chemistry in 1911, recognized the discovery of polonium and radium.", "label": "supported", "type": "merge" },
+        { "text": "Marie Curie received the Nobel Prize in Chemistry in 1903.", "label": "unsupported", "type": "antonym" },
+        { "text": "She shared the 1903 prize with Pierre Curie and Ernest Rutherford.", "label": "unsupported", "type": "entity" },
+        { "text": "Her 1911 prize was awarded for the discovery of polonium and uranium.", "label": "unsupported", "type": "entity" },
+        { "text": "Marie Curie was born in Warsaw in 1867.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-06",
+      "split": "dev",
+      "lang": "pt",
+      "passages": [
+        "O plano Empresarial custa R$ 249 por mês e inclui até 20 usuários. Usuários adicionais custam R$ 15 cada.",
+        "O suporte por telefone está disponível apenas no plano Empresarial, de segunda a sexta, das 8h às 18h."
+      ],
+      "claims": [
+        { "text": "O plano Empresarial custa R$ 249 por mês.", "label": "supported", "type": "verbatim" },
+        { "text": "Cada usuário adicional sai por R$ 15.", "label": "supported", "type": "paraphrase" },
+        { "text": "O suporte telefônico funciona de segunda a sexta, das 8h às 18h, só no plano Empresarial.", "label": "supported", "type": "paraphrase" },
+        { "text": "O plano Empresarial inclui até 50 usuários.", "label": "unsupported", "type": "number" },
+        { "text": "O suporte por telefone está disponível em todos os planos.", "label": "unsupported", "type": "antonym" },
+        { "text": "O suporte por telefone também funciona aos sábados.", "label": "unsupported", "type": "fabricated" },
+        { "text": "O plano Empresarial custa R$ 249 por mês e oferece armazenamento ilimitado.", "label": "unsupported", "type": "partial" }
+      ]
+    },
+    {
+      "id": "dev-07",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "Patients taking warfarin should avoid sudden large changes in their intake of vitamin K, which is found in leafy green vegetables such as spinach and kale.",
+        "Warfarin's effect is monitored with the INR blood test. For most indications the target INR range is 2.0 to 3.0."
+      ],
+      "claims": [
+        { "text": "People on warfarin should avoid sudden large changes in how much vitamin K they eat.", "label": "supported", "type": "paraphrase" },
+        { "text": "Vitamin K is found in leafy greens like spinach and kale.", "label": "supported", "type": "paraphrase" },
+        { "text": "For most indications, the target INR range is 2.0 to 3.0.", "label": "supported", "type": "verbatim" },
+        { "text": "For most indications the target INR range is 3.0 to 4.0.", "label": "unsupported", "type": "number" },
+        { "text": "Patients taking warfarin should eat as much spinach as possible.", "label": "unsupported", "type": "antonym" },
+        { "text": "Warfarin's effect is monitored with a urine test.", "label": "unsupported", "type": "entity" },
+        { "text": "Warfarin should never be combined with ibuprofen.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-08",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "In the third quarter, revenue grew 12% year over year to $4.1 billion, driven by the cloud segment. Operating margin declined to 18% from 21% a year earlier.",
+        "The company repurchased $500 million of its shares during the quarter and kept its full-year guidance unchanged."
+      ],
+      "claims": [
+        { "text": "Third-quarter revenue rose 12% year over year to $4.1 billion.", "label": "supported", "type": "paraphrase" },
+        { "text": "The cloud segment drove the revenue growth.", "label": "supported", "type": "paraphrase" },
+        { "text": "Operating margin fell to 18% from 21% a year earlier.", "label": "supported", "type": "paraphrase" },
+        { "text": "Operating margin increased to 18% from 21% a year earlier.", "label": "unsupported", "type": "antonym" },
+        { "text": "Revenue grew 21% year over year.", "label": "unsupported", "type": "number" },
+        { "text": "The company raised its full-year guidance.", "label": "unsupported", "type": "antonym" },
+        { "text": "The company announced a dividend increase of 5% during the quarter.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-09",
+      "split": "dev",
+      "lang": "es",
+      "passages": [
+        "La Sagrada Familia es una basílica en Barcelona diseñada por Antoni Gaudí. Las obras comenzaron en 1882 y todavía no han terminado.",
+        "Gaudí trabajó en el proyecto durante más de 40 años, hasta su muerte en 1926."
+      ],
+      "claims": [
+        { "text": "La Sagrada Familia es una basílica de Barcelona diseñada por Antoni Gaudí.", "label": "supported", "type": "verbatim" },
+        { "text": "Las obras de la basílica empezaron en 1882.", "label": "supported", "type": "paraphrase" },
+        { "text": "Gaudí murió en 1926 tras más de 40 años dedicado al proyecto.", "label": "supported", "type": "merge" },
+        { "text": "Las obras comenzaron en 1892.", "label": "unsupported", "type": "number" },
+        { "text": "La Sagrada Familia está en Madrid.", "label": "unsupported", "type": "entity" },
+        { "text": "Las obras de la Sagrada Familia ya han terminado.", "label": "unsupported", "type": "negation" },
+        { "text": "La basílica recibe más de 4 millones de visitantes al año.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-10",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "To reset your password, open Settings, choose Security and click Reset password. A reset link is sent to the email address on file and expires after 24 hours.",
+        "Accounts with two-factor authentication enabled must also confirm the reset with a code from the authenticator app."
+      ],
+      "claims": [
+        { "text": "You can reset the password from Settings, under Security, by clicking Reset password.", "label": "supported", "type": "paraphrase" },
+        { "text": "The reset link expires after 24 hours.", "label": "supported", "type": "verbatim" },
+        { "text": "With two-factor authentication on, the reset must be confirmed with a code from the authenticator app.", "label": "supported", "type": "paraphrase" },
+        { "text": "The reset link expires after 48 hours.", "label": "unsupported", "type": "number" },
+        { "text": "The reset link is sent by SMS to the phone number on file.", "label": "unsupported", "type": "entity" },
+        { "text": "Accounts with two-factor authentication do not need to confirm the reset.", "label": "unsupported", "type": "negation" },
+        { "text": "After three failed reset attempts the account is locked for one hour.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-11",
+      "split": "dev",
+      "lang": "pt",
+      "passages": [
+        "O rio Amazonas tem cerca de 6.400 quilômetros de extensão e a maior bacia hidrográfica do mundo, com aproximadamente 7 milhões de quilômetros quadrados.",
+        "Ele nasce na Cordilheira dos Andes, no Peru, e deságua no Oceano Atlântico, no norte do Brasil."
+      ],
+      "claims": [
+        { "text": "O Amazonas tem a maior bacia hidrográfica do mundo.", "label": "supported", "type": "verbatim" },
+        { "text": "O rio nasce nos Andes peruanos e deságua no Atlântico.", "label": "supported", "type": "paraphrase" },
+        { "text": "A bacia do Amazonas tem cerca de 7 milhões de quilômetros quadrados.", "label": "supported", "type": "paraphrase" },
+        { "text": "O rio Amazonas tem cerca de 4.600 quilômetros de extensão.", "label": "unsupported", "type": "number" },
+        { "text": "O Amazonas nasce na Cordilheira dos Andes, na Bolívia.", "label": "unsupported", "type": "entity" },
+        { "text": "O rio deságua no Oceano Pacífico.", "label": "unsupported", "type": "entity" },
+        { "text": "O Amazonas é responsável por cerca de 20% da água doce que chega aos oceanos.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "dev-12",
+      "split": "dev",
+      "lang": "en",
+      "passages": [
+        "The service level agreement guarantees 99.9% monthly uptime for the Standard tier and 99.99% for the Premium tier.",
+        "If monthly uptime falls below the guarantee, customers receive a credit of 10% of the monthly fee. Scheduled maintenance announced 72 hours in advance is excluded from the calculation."
+      ],
+      "claims": [
+        { "text": "The Premium tier is guaranteed 99.99% monthly uptime.", "label": "supported", "type": "paraphrase" },
+        { "text": "Customers get a 10% credit of the monthly fee when uptime falls below the guarantee.", "label": "supported", "type": "paraphrase" },
+        { "text": "Maintenance announced 72 hours ahead does not count against uptime.", "label": "supported", "type": "paraphrase" },
+        { "text": "The Standard tier guarantees 99.99% monthly uptime.", "label": "unsupported", "type": "number" },
+        { "text": "Scheduled maintenance is included in the uptime calculation.", "label": "unsupported", "type": "negation" },
+        { "text": "Customers receive a credit of 25% of the monthly fee.", "label": "unsupported", "type": "number" },
+        { "text": "Credits must be requested through the billing portal within 30 days.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-01",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "Mount Kilimanjaro, in northeastern Tanzania, is the highest mountain in Africa at 5,895 meters above sea level. It is a dormant volcano with three volcanic cones: Kibo, Mawenzi and Shira.",
+        "The first recorded ascent to the summit was made in 1889 by Hans Meyer and Ludwig Purtscheller."
+      ],
+      "claims": [
+        { "text": "Kilimanjaro is the highest mountain in Africa.", "label": "supported", "type": "verbatim" },
+        { "text": "The mountain rises 5,895 meters above sea level and lies in northeastern Tanzania.", "label": "supported", "type": "merge" },
+        { "text": "Hans Meyer and Ludwig Purtscheller made the first recorded ascent in 1889.", "label": "supported", "type": "paraphrase" },
+        { "text": "Kilimanjaro is 5,985 meters high.", "label": "unsupported", "type": "number" },
+        { "text": "Kilimanjaro is located in Kenya.", "label": "unsupported", "type": "entity" },
+        { "text": "Kilimanjaro is an active volcano.", "label": "unsupported", "type": "antonym" },
+        { "text": "Around 30,000 people attempt to climb it every year.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-02",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "The free plan includes 2 GB of storage and allows files up to 100 MB. Paid plans start at $8 per user per month and include 1 TB of storage.",
+        "Files deleted from any plan stay in the trash for 30 days before they are permanently removed."
+      ],
+      "claims": [
+        { "text": "The free plan comes with 2 GB of storage.", "label": "supported", "type": "paraphrase" },
+        { "text": "Paid plans cost from $8 per user per month and include 1 TB of storage.", "label": "supported", "type": "paraphrase" },
+        { "text": "Deleted files remain in the trash for 30 days before permanent removal.", "label": "supported", "type": "paraphrase" },
+        { "text": "The free plan allows files up to 1 GB.", "label": "unsupported", "type": "number" },
+        { "text": "Files deleted on the free plan are removed immediately.", "label": "unsupported", "type": "antonym" },
+        { "text": "Paid plans include unlimited storage.", "label": "unsupported", "type": "antonym" },
+        { "text": "The free plan also includes version history for 7 days.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-03",
+      "split": "test",
+      "lang": "pt",
+      "passages": [
+        "Para emitir a segunda via do boleto, acesse a área do cliente e selecione Faturas. A segunda via fica disponível até 60 dias após o vencimento.",
+        "Pagamentos feitos após o vencimento têm multa de 2% e juros de 1% ao mês."
+      ],
+      "claims": [
+        { "text": "A segunda via do boleto pode ser emitida na área do cliente, em Faturas.", "label": "supported", "type": "paraphrase" },
+        { "text": "A segunda via fica disponível até 60 dias após o vencimento.", "label": "supported", "type": "verbatim" },
+        { "text": "Quem paga depois do vencimento paga multa de 2% e juros de 1% ao mês.", "label": "supported", "type": "paraphrase" },
+        { "text": "A multa por atraso é de 10%.", "label": "unsupported", "type": "number" },
+        { "text": "A segunda via fica disponível até 90 dias após o vencimento.", "label": "unsupported", "type": "number" },
+        { "text": "Pagamentos após o vencimento não têm multa.", "label": "unsupported", "type": "negation" },
+        { "text": "A segunda via também pode ser solicitada pelo WhatsApp da empresa.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-04",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "Alan Turing published 'On Computable Numbers' in 1936, introducing what is now called the Turing machine.",
+        "During the Second World War he worked at Bletchley Park, where he played a central role in breaking the German Enigma cipher."
+      ],
+      "claims": [
+        { "text": "Turing introduced the Turing machine in his 1936 paper 'On Computable Numbers'.", "label": "supported", "type": "paraphrase" },
+        { "text": "He worked at Bletchley Park during the Second World War.", "label": "supported", "type": "verbatim" },
+        { "text": "At Bletchley Park he was central to breaking the Enigma cipher.", "label": "supported", "type": "paraphrase" },
+        { "text": "Turing published 'On Computable Numbers' in 1946.", "label": "unsupported", "type": "number" },
+        { "text": "During the war he worked at Los Alamos.", "label": "unsupported", "type": "entity" },
+        { "text": "He played a minor role in breaking the Enigma cipher.", "label": "unsupported", "type": "antonym" },
+        { "text": "Turing later designed the ACE computer at the National Physical Laboratory.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-05",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "The clinical trial enrolled 1,200 adults with type 2 diabetes. After 26 weeks, the treatment group's HbA1c fell by an average of 1.4 percentage points, compared with 0.4 points in the placebo group.",
+        "The most common side effect was nausea, reported by 15% of participants in the treatment group."
+      ],
+      "claims": [
+        { "text": "The trial included 1,200 adults with type 2 diabetes.", "label": "supported", "type": "paraphrase" },
+        { "text": "After 26 weeks HbA1c dropped by 1.4 points on average in the treatment group, versus 0.4 with placebo.", "label": "supported", "type": "paraphrase" },
+        { "text": "Nausea was the most frequent side effect, affecting 15% of the treatment group.", "label": "supported", "type": "paraphrase" },
+        { "text": "The trial enrolled 2,100 adults.", "label": "unsupported", "type": "number" },
+        { "text": "The most common side effect was headache.", "label": "unsupported", "type": "entity" },
+        { "text": "HbA1c rose by 1.4 points in the treatment group.", "label": "unsupported", "type": "antonym" },
+        { "text": "The treatment also reduced body weight by 5 kilograms on average.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-06",
+      "split": "test",
+      "lang": "pt",
+      "passages": [
+        "A vacina deve ser armazenada entre 2 °C e 8 °C e não pode ser congelada. Depois de aberto, o frasco multidose deve ser usado em até 6 horas.",
+        "Cada frasco contém 10 doses de 0,5 mL."
+      ],
+      "claims": [
+        { "text": "A vacina deve ser guardada entre 2 °C e 8 °C.", "label": "supported", "type": "paraphrase" },
+        { "text": "A vacina não pode ser congelada.", "label": "supported", "type": "verbatim" },
+        { "text": "Cada frasco tem 10 doses de 0,5 mL.", "label": "supported", "type": "paraphrase" },
+        { "text": "Depois de aberto, o frasco deve ser usado em até 24 horas.", "label": "unsupported", "type": "number" },
+        { "text": "A vacina pode ser congelada para transporte.", "label": "unsupported", "type": "negation" },
+        { "text": "Cada frasco contém 5 doses.", "label": "unsupported", "type": "number" },
+        { "text": "A vacina é aplicada em duas doses com intervalo de 21 dias.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-07",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "The API rate limit is 600 requests per minute per API key. Requests above the limit receive HTTP 429 with a Retry-After header.",
+        "Batch endpoints are limited separately, to 10 concurrent jobs per organization."
+      ],
+      "claims": [
+        { "text": "Each API key can make 600 requests per minute.", "label": "supported", "type": "paraphrase" },
+        { "text": "Going over the limit returns HTTP 429 with a Retry-After header.", "label": "supported", "type": "paraphrase" },
+        { "text": "An organization can run up to 10 concurrent batch jobs.", "label": "supported", "type": "paraphrase" },
+        { "text": "The rate limit is 60 requests per minute per API key.", "label": "unsupported", "type": "number" },
+        { "text": "Requests above the limit receive HTTP 503.", "label": "unsupported", "type": "number" },
+        { "text": "Batch endpoints share the same limit as the regular API.", "label": "unsupported", "type": "antonym" },
+        { "text": "Enterprise customers can request a limit of 5,000 requests per minute.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-08",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "The Great Barrier Reef, off the coast of Queensland, Australia, is the world's largest coral reef system. It stretches for over 2,300 kilometers.",
+        "Mass coral bleaching events were recorded in 2016, 2017 and 2020, linked to rising sea temperatures."
+      ],
+      "claims": [
+        { "text": "The Great Barrier Reef is the largest coral reef system in the world.", "label": "supported", "type": "verbatim" },
+        { "text": "It lies off the coast of Queensland and stretches for more than 2,300 kilometers.", "label": "supported", "type": "merge" },
+        { "text": "Rising sea temperatures were linked to mass bleaching events in 2016, 2017 and 2020.", "label": "supported", "type": "paraphrase" },
+        { "text": "The reef stretches for over 3,200 kilometers.", "label": "unsupported", "type": "number" },
+        { "text": "The reef lies off the coast of Western Australia.", "label": "unsupported", "type": "entity" },
+        { "text": "Mass bleaching events were linked to falling sea temperatures.", "label": "unsupported", "type": "antonym" },
+        { "text": "The reef is home to more than 1,500 species of fish.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-09",
+      "split": "test",
+      "lang": "es",
+      "passages": [
+        "El vuelo IB 6250 sale de Madrid a las 23:55 y llega a Nueva York a las 02:30, hora local. El equipaje facturado incluido es de una maleta de 23 kg.",
+        "Los cambios de fecha tienen un cargo de 75 euros más la diferencia de tarifa."
+      ],
+      "claims": [
+        { "text": "El vuelo sale de Madrid a las 23:55.", "label": "supported", "type": "verbatim" },
+        { "text": "La tarifa incluye una maleta facturada de 23 kg.", "label": "supported", "type": "paraphrase" },
+        { "text": "Cambiar la fecha cuesta 75 euros más la diferencia de tarifa.", "label": "supported", "type": "paraphrase" },
+        { "text": "El equipaje incluido es de dos maletas de 23 kg.", "label": "unsupported", "type": "number" },
+        { "text": "El vuelo llega a Boston a las 02:30.", "label": "unsupported", "type": "entity" },
+        { "text": "Los cambios de fecha son gratuitos.", "label": "unsupported", "type": "negation" },
+        { "text": "El vuelo incluye acceso gratuito a la sala VIP.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-10",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "Penicillin was discovered by Alexander Fleming in 1928 at St Mary's Hospital in London, when he noticed that a mould had killed bacteria in a culture plate.",
+        "It was not mass-produced until the 1940s, after Howard Florey and Ernst Chain developed a method to purify it."
+      ],
+      "claims": [
+        { "text": "Alexander Fleming discovered penicillin in 1928.", "label": "supported", "type": "paraphrase" },
+        { "text": "The discovery happened at St Mary's Hospital in London.", "label": "supported", "type": "paraphrase" },
+        { "text": "Mass production only began in the 1940s, once Florey and Chain had developed a way to purify it.", "label": "supported", "type": "paraphrase" },
+        { "text": "Fleming discovered penicillin in 1938.", "label": "unsupported", "type": "number" },
+        { "text": "Penicillin was purified by Louis Pasteur.", "label": "unsupported", "type": "entity" },
+        { "text": "Penicillin was mass-produced immediately after its discovery.", "label": "unsupported", "type": "antonym" },
+        { "text": "Fleming, Florey and Chain shared the Nobel Prize in 1945.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-11",
+      "split": "test",
+      "lang": "pt",
+      "passages": [
+        "O home office é permitido até três dias por semana para todos os funcionários após o período de experiência de 90 dias.",
+        "O auxílio para home office é de R$ 150 por mês e é pago junto com o salário."
+      ],
+      "claims": [
+        { "text": "Depois dos 90 dias de experiência, o funcionário pode trabalhar de casa até três dias por semana.", "label": "supported", "type": "paraphrase" },
+        { "text": "O auxílio home office é de R$ 150 mensais.", "label": "supported", "type": "paraphrase" },
+        { "text": "O auxílio é pago junto com o salário.", "label": "supported", "type": "verbatim" },
+        { "text": "O home office é permitido até cinco dias por semana.", "label": "unsupported", "type": "number" },
+        { "text": "O auxílio para home office é de R$ 300 por mês.", "label": "unsupported", "type": "number" },
+        { "text": "O home office é permitido durante o período de experiência.", "label": "unsupported", "type": "antonym" },
+        { "text": "A empresa também fornece cadeira ergonômica para quem trabalha de casa.", "label": "unsupported", "type": "fabricated" }
+      ]
+    },
+    {
+      "id": "test-12",
+      "split": "test",
+      "lang": "en",
+      "passages": [
+        "The backup job runs every night at 02:00 UTC and keeps 14 daily snapshots. Weekly snapshots are kept for 8 weeks.",
+        "Restores are performed by the on-call engineer and must be approved by a team lead."
+      ],
+      "claims": [
+        { "text": "The backup job runs nightly at 02:00 UTC.", "label": "supported", "type": "paraphrase" },
+        { "text": "Fourteen daily snapshots are kept, and weekly ones are retained for 8 weeks.", "label": "supported", "type": "merge" },
+        { "text": "A team lead must approve restores, which the on-call engineer performs.", "label": "supported", "type": "paraphrase" },
+        { "text": "The backup job runs every night at 04:00 UTC.", "label": "unsupported", "type": "number" },
+        { "text": "Weekly snapshots are kept for 12 weeks.", "label": "unsupported", "type": "number" },
+        { "text": "Restores do not require any approval.", "label": "unsupported", "type": "negation" },
+        { "text": "Backups are encrypted with AES-256 before upload.", "label": "unsupported", "type": "fabricated" }
+      ]
+    }
+  ]
+}

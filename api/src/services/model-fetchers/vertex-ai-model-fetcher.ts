@@ -188,10 +188,10 @@ export class VertexAIModelFetcher extends BaseProviderModelFetcher {
   private async fetchFromGoogleAIStudio(): Promise<ProviderModel[]> {
     const { default: fetch } = await import('node-fetch');
     const endpoint = new URL('https://generativelanguage.googleapis.com/v1beta/models');
-    if (this.apiKey) {
-      endpoint.searchParams.set('key', this.apiKey);
-    }
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.apiKey) {
+      headers['x-goog-api-key'] = this.apiKey;
+    }
 
     const models = await this.fetchAllPages<Record<string, unknown>>(
       fetch,

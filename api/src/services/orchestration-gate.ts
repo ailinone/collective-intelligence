@@ -214,11 +214,9 @@ export const DEFAULT_METERING_MODE: MeteringMode = 'analytics';
 
 export interface OrchestrationGateInput {
   /**
-   * Tenant to gate. An empty string is TOLERATED and returns `{ allowed: true }`
-   * immediately — `/v1/responses` authenticates with `authenticateRequest` and no
-   * `requireTenantContext`, so an org-less principal is expected there, and
-   * turning a revenue hole into a 500 for those callers would be a strictly
-   * worse outcome.
+   * Tenant to gate. An empty string is a denial (`tenant_context_required`, 403) in
+   * `enforce` mode and a logged would-be denial in `shadow` mode: work that cannot be
+   * attributed to an organization cannot be gated, metered or billed.
    */
   organizationId: string;
   userId: string;
@@ -231,6 +229,13 @@ export interface OrchestrationGateInput {
   strategy?: string | null;
   /** Both default to true. */
   gates?: { quota?: boolean; governance?: boolean };
+  /**
+   * Mode for this call when `ORCHESTRATION_GATE_MODE` is unset (default `shadow`).
+   * Routes wired after the staged rollout was designed (they never had a
+   * shadow period to observe) pass `enforce`; the env switch and the
+   * per-endpoint allowlist still win over it, and `off` is still the kill switch.
+   */
+  defaultMode?: GateMode;
 }
 
 export type OrchestrationGateResult =
@@ -275,8 +280,12 @@ function parseMode(raw: string | undefined): GateMode | null {
  * `prepaid-wallet-gate.ts:31`): the cost is two `process.env` reads, and it
  * makes the per-endpoint rollout directly testable.
  */
-export function resolveGateMode(endpoint: string): GateMode {
-  const globalMode = parseMode(process.env.ORCHESTRATION_GATE_MODE) ?? DEFAULT_GATE_MODE;
+export function resolveGateMode(
+  endpoint: string,
+  /** Mode when `ORCHESTRATION_GATE_MODE` is unset: a route newly wired to the gate can start in `enforce`. */
+  fallbackMode: GateMode = DEFAULT_GATE_MODE
+): GateMode {
+  const globalMode = parseMode(process.env.ORCHESTRATION_GATE_MODE) ?? fallbackMode;
   if (globalMode === 'off') {
     return 'off';
   }
@@ -488,28 +497,30 @@ export async function evaluateOrchestrationGate(
 ): Promise<OrchestrationGateResult> {
   const { organizationId, userId, endpoint, requestId } = input;
 
-  const mode = resolveGateMode(endpoint);
+  const mode = resolveGateMode(endpoint, input.defaultMode);
   if (mode === 'off') {
     return ALLOW;
   }
 
-  // No tenant => nothing org-scoped to check. Both gates key on organizationId,
-  // so this is genuinely nothing to evaluate rather than a silent skip.
-  //
-  // DEBUG, not WARN, deliberately. `/v1/responses` authenticates with
-  // `authenticateRequest` and no `requireTenantContext`, so '' is the EXPECTED
-  // value for any org-less principal on that route — at WARN this would be a
-  // per-request warning line
-  // in production for traffic that is behaving exactly as designed. The
-  // operational question it answers ("how much traffic escapes the gate for lack
-  // of a tenant?") is answered instead by the counter below, which is emitted
-  // once per request at debug and is the thing to aggregate.
+  // No tenant => nothing org-scoped can be checked, metered or billed, so the request is refused
+  // (in shadow mode, logged as a would-be denial). The global billable-route organization gate
+  // refuses these principals before any route runs; this is the second line for callers that reach
+  // the gate some other way.
   if (!organizationId) {
     log.debug(
-      { event: 'orchestration_gate.skipped_no_org', endpoint, requestId, userId },
-      'Orchestration gate skipped — request has no organization context'
+      { event: 'orchestration_gate.no_org', endpoint, requestId, userId },
+      'Orchestration gate: request has no organization context'
     );
-    return ALLOW;
+    return finalize(mode, input, {
+      code: 'tenant_context_required',
+      status: 403,
+      body: {
+        error: {
+          code: 'tenant_context_required',
+          message: 'Organization context is required to access this resource.',
+        },
+      },
+    });
   }
 
   const runQuota = input.gates?.quota !== false;

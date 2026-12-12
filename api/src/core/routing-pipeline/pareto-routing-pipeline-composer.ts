@@ -56,6 +56,10 @@ import type {
 import { profileTask } from '../task-profile/task-profiler';
 import type { TaskProfile, TaskProfilerInput } from '../task-profile/task-profile-types';
 import type { HistoricalContributionResult } from '../contribution/historical-contribution-scorer';
+import {
+  pairKey,
+  type PairContributionProfile,
+} from '../contribution/pair-contribution-profile';
 import type { RoutingDecisionTrace, ParetoTraceSummary } from '../routing/routing-decision-trace';
 import { redactRoutingTrace } from '../routing/routing-redaction';
 
@@ -84,6 +88,55 @@ export interface ParetoRoutingPipelineResult {
 
 const DEFAULT_TIMESTAMP = '1970-01-01T00:00:00.000Z';
 const DEFAULT_TRACE_ID = 'trace-pareto-mvp8b';
+
+/**
+ * Turns historical pair records into a canonical task-scoped lookup.
+ *
+ * Fail-closed:
+ * - Pair evidence must have at least 4 observations (same threshold as
+ *   historical single-model contribution scoring).
+ * - Ignore records from other task types and malformed/non-finite values.
+ * - A record cannot claim the same model twice.
+ * - Duplicate canonical keys are kept only when fully identical; conflicting
+ *   snapshots fail closed so result cannot depend on DB insertion order.
+ *
+ * This is a historical pair-quality proxy, NOT an observed covariance of
+ * errors. Benchmark splits must be enforced by the experiment runner.
+ */
+export function buildEligiblePairProfiles(
+  profiles: readonly PairContributionProfile[],
+  taskType: string,
+  minSamples = 4
+): ReadonlyMap<string, PairContributionProfile> {
+  const eligible = new Map<string, PairContributionProfile>();
+  const conflicts = new Set<string>();
+  for (const profile of profiles) {
+    if (profile.taskType !== taskType || profile.modelA === profile.modelB) continue;
+    if (!Number.isInteger(profile.sampleCount) || profile.sampleCount < minSamples) continue;
+    if (
+      !Number.isFinite(profile.complementarityScore) ||
+      !Number.isFinite(profile.redundancyPenalty) ||
+      profile.complementarityScore < 0 ||
+      profile.complementarityScore > 1 ||
+      profile.redundancyPenalty < 0 ||
+      profile.redundancyPenalty > 1
+    ) continue;
+    const key = pairKey(profile.modelA, profile.modelB);
+    if (conflicts.has(key)) continue;
+    const previous = eligible.get(key);
+    if (previous && (
+      previous.complementarityScore !== profile.complementarityScore ||
+      previous.redundancyPenalty !== profile.redundancyPenalty ||
+      previous.sampleCount !== profile.sampleCount
+    )) {
+      eligible.delete(key);
+      conflicts.add(key);
+      continue;
+    }
+    eligible.set(key, profile);
+  }
+  return eligible;
+}
 
 // ─── Main entry ─────────────────────────────────────────────────────────
 
@@ -123,14 +176,28 @@ export function composeParetoRoutingPipeline(
     { registry: input.registry }
   );
 
-  // 4. Pareto ensemble optimisation.
+  // 4. Pareto ensemble optimisation. Historical pair evidence is scoped to
+  // the current task and requires enough observations to suppress the
+  // small-sample optimism of pairwise lift. The optimizer already consumes
+  // pairProfiles; previously the composer silently omitted them.
   const taskModality = pickTaskModality(profile);
+  // Reconciliation decision (A14 rec. 2): the wave1 wiring (taskType filter
+  // only) is superseded by the fail-closed builder from the integration
+  // branch — same taskType scoping (unrelated-task pairs still don't pay the
+  // per-pair lookup inside growEnsemble), plus the n>=4 sample floor and
+  // record validation that computeMarginalGain never had (a pair with n=1
+  // used to collect the full complementarity bonus).
+  const eligiblePairProfiles = buildEligiblePairProfiles(
+    input.historicalContributionResult.pairProfiles,
+    profile.taskType
+  );
   const paretoPlan = optimizeParetoEnsemble({
     candidates: contribution.contributionScores,
     taskType: profile.taskType,
     taskModality,
     baseline: input.baseline,
     policy: input.policy,
+    pairProfiles: eligiblePairProfiles,
   });
 
   // 5. Original strategy plan (for side-by-side comparison).

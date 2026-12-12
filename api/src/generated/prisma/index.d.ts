@@ -84,6 +84,11 @@ export type RequestLog = $Result.DefaultSelection<Prisma.$RequestLogPayload>
  */
 export type CollectiveRun = $Result.DefaultSelection<Prisma.$CollectiveRunPayload>
 /**
+ * Model CollectiveRunTask
+ * 
+ */
+export type CollectiveRunTask = $Result.DefaultSelection<Prisma.$CollectiveRunTaskPayload>
+/**
  * Model CollectiveSignal
  * 
  */
@@ -93,6 +98,11 @@ export type CollectiveSignal = $Result.DefaultSelection<Prisma.$CollectiveSignal
  * 
  */
 export type LearningData = $Result.DefaultSelection<Prisma.$LearningDataPayload>
+/**
+ * Model TriageCalibrationSample
+ * 
+ */
+export type TriageCalibrationSample = $Result.DefaultSelection<Prisma.$TriageCalibrationSamplePayload>
 /**
  * Model ShardConfig
  * 
@@ -400,6 +410,18 @@ export type WorkflowExecution = $Result.DefaultSelection<Prisma.$WorkflowExecuti
  */
 export type ExecutionOutcome = $Result.DefaultSelection<Prisma.$ExecutionOutcomePayload>
 /**
+ * Model CogsCalibration
+ * Rolling p95 calibration of the internal COGS ceiling, one cell per
+ * (strategy, complexity). Written by the daily cogs-calibration job
+ * (jobs/cogs-calibration-job.ts) from 7d of successful execution_outcomes;
+ * read (cached, 5min TTL) by services/cogs-calibration.ts so
+ * resolveRequestCogsBudgetUsd tightens the static per-family margin guard
+ * to min(static budget, calibrated p95). Cold calibration → static fallback
+ * (current behavior). Consumers access this table via $queryRaw only — the
+ * generated client is not required for the reader/job paths.
+ */
+export type CogsCalibration = $Result.DefaultSelection<Prisma.$CogsCalibrationPayload>
+/**
  * Model ShadowEvaluation
  * Records shadow evaluation comparisons between strategies.
  * Enables: regret calculation, competitive benchmarking evidence.
@@ -468,6 +490,25 @@ export type OrganizationBalance = $Result.DefaultSelection<Prisma.$OrganizationB
  */
 export type CreditTransaction = $Result.DefaultSelection<Prisma.$CreditTransactionPayload>
 /**
+ * Model WalletHold
+ * DI-02: worst-case spend reservation taken at the 402 gate; subtracted from
+ * the spendable balance while active and unexpired, freed on settle/release.
+ */
+export type WalletHold = $Result.DefaultSelection<Prisma.$WalletHoldPayload>
+/**
+ * Model WalletFailedDebit
+ * DI-08: debits that could not be applied, kept for retry + observability
+ * (consumed by wallet-outbox-replayer). Partial UNIQUE on idempotency_key is SQL-only.
+ */
+export type WalletFailedDebit = $Result.DefaultSelection<Prisma.$WalletFailedDebitPayload>
+/**
+ * Model WalletGrant
+ * Promotional credit buckets with expiry (referral campaigns); allocation
+ * overlay on the ledger balance. CHECK constraints and the partial sweep
+ * index wallet_grants_sweep_idx are SQL-only.
+ */
+export type WalletGrant = $Result.DefaultSelection<Prisma.$WalletGrantPayload>
+/**
  * Model AnonymousChatLog
  * 
  */
@@ -477,6 +518,21 @@ export type AnonymousChatLog = $Result.DefaultSelection<Prisma.$AnonymousChatLog
  * 
  */
 export type ProviderOperabilitySnapshot = $Result.DefaultSelection<Prisma.$ProviderOperabilitySnapshotPayload>
+/**
+ * Model DecisionRecord
+ * 
+ */
+export type DecisionRecord = $Result.DefaultSelection<Prisma.$DecisionRecordPayload>
+/**
+ * Model Agent
+ * 
+ */
+export type Agent = $Result.DefaultSelection<Prisma.$AgentPayload>
+/**
+ * Model AgentRun
+ * 
+ */
+export type AgentRun = $Result.DefaultSelection<Prisma.$AgentRunPayload>
 
 /**
  * ##  Prisma Client ʲˢ
@@ -740,6 +796,16 @@ export class PrismaClient<
   get collectiveRun(): Prisma.CollectiveRunDelegate<ExtArgs, ClientOptions>;
 
   /**
+   * `prisma.collectiveRunTask`: Exposes CRUD operations for the **CollectiveRunTask** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more CollectiveRunTasks
+    * const collectiveRunTasks = await prisma.collectiveRunTask.findMany()
+    * ```
+    */
+  get collectiveRunTask(): Prisma.CollectiveRunTaskDelegate<ExtArgs, ClientOptions>;
+
+  /**
    * `prisma.collectiveSignal`: Exposes CRUD operations for the **CollectiveSignal** model.
     * Example usage:
     * ```ts
@@ -758,6 +824,16 @@ export class PrismaClient<
     * ```
     */
   get learningData(): Prisma.LearningDataDelegate<ExtArgs, ClientOptions>;
+
+  /**
+   * `prisma.triageCalibrationSample`: Exposes CRUD operations for the **TriageCalibrationSample** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more TriageCalibrationSamples
+    * const triageCalibrationSamples = await prisma.triageCalibrationSample.findMany()
+    * ```
+    */
+  get triageCalibrationSample(): Prisma.TriageCalibrationSampleDelegate<ExtArgs, ClientOptions>;
 
   /**
    * `prisma.shardConfig`: Exposes CRUD operations for the **ShardConfig** model.
@@ -1300,6 +1376,16 @@ export class PrismaClient<
   get executionOutcome(): Prisma.ExecutionOutcomeDelegate<ExtArgs, ClientOptions>;
 
   /**
+   * `prisma.cogsCalibration`: Exposes CRUD operations for the **CogsCalibration** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more CogsCalibrations
+    * const cogsCalibrations = await prisma.cogsCalibration.findMany()
+    * ```
+    */
+  get cogsCalibration(): Prisma.CogsCalibrationDelegate<ExtArgs, ClientOptions>;
+
+  /**
    * `prisma.shadowEvaluation`: Exposes CRUD operations for the **ShadowEvaluation** model.
     * Example usage:
     * ```ts
@@ -1430,6 +1516,36 @@ export class PrismaClient<
   get creditTransaction(): Prisma.CreditTransactionDelegate<ExtArgs, ClientOptions>;
 
   /**
+   * `prisma.walletHold`: Exposes CRUD operations for the **WalletHold** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more WalletHolds
+    * const walletHolds = await prisma.walletHold.findMany()
+    * ```
+    */
+  get walletHold(): Prisma.WalletHoldDelegate<ExtArgs, ClientOptions>;
+
+  /**
+   * `prisma.walletFailedDebit`: Exposes CRUD operations for the **WalletFailedDebit** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more WalletFailedDebits
+    * const walletFailedDebits = await prisma.walletFailedDebit.findMany()
+    * ```
+    */
+  get walletFailedDebit(): Prisma.WalletFailedDebitDelegate<ExtArgs, ClientOptions>;
+
+  /**
+   * `prisma.walletGrant`: Exposes CRUD operations for the **WalletGrant** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more WalletGrants
+    * const walletGrants = await prisma.walletGrant.findMany()
+    * ```
+    */
+  get walletGrant(): Prisma.WalletGrantDelegate<ExtArgs, ClientOptions>;
+
+  /**
    * `prisma.anonymousChatLog`: Exposes CRUD operations for the **AnonymousChatLog** model.
     * Example usage:
     * ```ts
@@ -1448,6 +1564,36 @@ export class PrismaClient<
     * ```
     */
   get providerOperabilitySnapshot(): Prisma.ProviderOperabilitySnapshotDelegate<ExtArgs, ClientOptions>;
+
+  /**
+   * `prisma.decisionRecord`: Exposes CRUD operations for the **DecisionRecord** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more DecisionRecords
+    * const decisionRecords = await prisma.decisionRecord.findMany()
+    * ```
+    */
+  get decisionRecord(): Prisma.DecisionRecordDelegate<ExtArgs, ClientOptions>;
+
+  /**
+   * `prisma.agent`: Exposes CRUD operations for the **Agent** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more Agents
+    * const agents = await prisma.agent.findMany()
+    * ```
+    */
+  get agent(): Prisma.AgentDelegate<ExtArgs, ClientOptions>;
+
+  /**
+   * `prisma.agentRun`: Exposes CRUD operations for the **AgentRun** model.
+    * Example usage:
+    * ```ts
+    * // Fetch zero or more AgentRuns
+    * const agentRuns = await prisma.agentRun.findMany()
+    * ```
+    */
+  get agentRun(): Prisma.AgentRunDelegate<ExtArgs, ClientOptions>;
 }
 
 export namespace Prisma {
@@ -1909,8 +2055,10 @@ export namespace Prisma {
     ModelHealth: 'ModelHealth',
     RequestLog: 'RequestLog',
     CollectiveRun: 'CollectiveRun',
+    CollectiveRunTask: 'CollectiveRunTask',
     CollectiveSignal: 'CollectiveSignal',
     LearningData: 'LearningData',
+    TriageCalibrationSample: 'TriageCalibrationSample',
     ShardConfig: 'ShardConfig',
     UsageQuota: 'UsageQuota',
     CodebaseProject: 'CodebaseProject',
@@ -1965,6 +2113,7 @@ export namespace Prisma {
     KnowledgeEdge: 'KnowledgeEdge',
     WorkflowExecution: 'WorkflowExecution',
     ExecutionOutcome: 'ExecutionOutcome',
+    CogsCalibration: 'CogsCalibration',
     ShadowEvaluation: 'ShadowEvaluation',
     StrategyPerformanceSnapshot: 'StrategyPerformanceSnapshot',
     DriftEvent: 'DriftEvent',
@@ -1978,8 +2127,14 @@ export namespace Prisma {
     FeedbackExtractionLog: 'FeedbackExtractionLog',
     OrganizationBalance: 'OrganizationBalance',
     CreditTransaction: 'CreditTransaction',
+    WalletHold: 'WalletHold',
+    WalletFailedDebit: 'WalletFailedDebit',
+    WalletGrant: 'WalletGrant',
     AnonymousChatLog: 'AnonymousChatLog',
-    ProviderOperabilitySnapshot: 'ProviderOperabilitySnapshot'
+    ProviderOperabilitySnapshot: 'ProviderOperabilitySnapshot',
+    DecisionRecord: 'DecisionRecord',
+    Agent: 'Agent',
+    AgentRun: 'AgentRun'
   };
 
   export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -1995,7 +2150,7 @@ export namespace Prisma {
       omit: GlobalOmitOptions
     }
     meta: {
-      modelProps: "organization" | "project" | "moderationPolicy" | "user" | "organizationInvite" | "authDeviceFlow" | "apiKey" | "apiKeyRotationLog" | "provider" | "model" | "modelConfig" | "modelHealth" | "requestLog" | "collectiveRun" | "collectiveSignal" | "learningData" | "shardConfig" | "usageQuota" | "codebaseProject" | "codebaseFile" | "codebaseSymbol" | "codebaseDependency" | "codebaseCheckpoint" | "billingProfile" | "invoice" | "invoiceItem" | "billingSubscription" | "billingPlan" | "billingPrice" | "usageEvent" | "authLoginChallenge" | "learningBucket" | "strategyWeight" | "cacheEntry" | "secretAccessLog" | "managedSecret" | "role" | "permission" | "rolePermission" | "userRole" | "securityAuditLog" | "discoveryLog" | "providerCapabilityAttributeRecord" | "taskPreference" | "modelPerformanceMetric" | "modelSelectionStrategy" | "file" | "batch" | "fineTuningJob" | "assistant" | "assistantFile" | "thread" | "threadMessage" | "threadRun" | "threadRunCheckpoint" | "threadRunStep" | "vectorStore" | "vectorStoreFile" | "vectorStoreChunk" | "cachedContext" | "semanticMemory" | "semanticCacheEntry" | "broadcastTraceOutbox" | "broadcastDestination" | "broadcastDelivery" | "broadcastDlqEntry" | "decisionAudit" | "knowledgeEdge" | "workflowExecution" | "executionOutcome" | "shadowEvaluation" | "strategyPerformanceSnapshot" | "driftEvent" | "rollbackEvent" | "learningValidationReport" | "experiment" | "experimentExecution" | "feedbackExtractionState" | "domainEventOutbox" | "processedWebhookEvent" | "feedbackExtractionLog" | "organizationBalance" | "creditTransaction" | "anonymousChatLog" | "providerOperabilitySnapshot"
+      modelProps: "organization" | "project" | "moderationPolicy" | "user" | "organizationInvite" | "authDeviceFlow" | "apiKey" | "apiKeyRotationLog" | "provider" | "model" | "modelConfig" | "modelHealth" | "requestLog" | "collectiveRun" | "collectiveRunTask" | "collectiveSignal" | "learningData" | "triageCalibrationSample" | "shardConfig" | "usageQuota" | "codebaseProject" | "codebaseFile" | "codebaseSymbol" | "codebaseDependency" | "codebaseCheckpoint" | "billingProfile" | "invoice" | "invoiceItem" | "billingSubscription" | "billingPlan" | "billingPrice" | "usageEvent" | "authLoginChallenge" | "learningBucket" | "strategyWeight" | "cacheEntry" | "secretAccessLog" | "managedSecret" | "role" | "permission" | "rolePermission" | "userRole" | "securityAuditLog" | "discoveryLog" | "providerCapabilityAttributeRecord" | "taskPreference" | "modelPerformanceMetric" | "modelSelectionStrategy" | "file" | "batch" | "fineTuningJob" | "assistant" | "assistantFile" | "thread" | "threadMessage" | "threadRun" | "threadRunCheckpoint" | "threadRunStep" | "vectorStore" | "vectorStoreFile" | "vectorStoreChunk" | "cachedContext" | "semanticMemory" | "semanticCacheEntry" | "broadcastTraceOutbox" | "broadcastDestination" | "broadcastDelivery" | "broadcastDlqEntry" | "decisionAudit" | "knowledgeEdge" | "workflowExecution" | "executionOutcome" | "cogsCalibration" | "shadowEvaluation" | "strategyPerformanceSnapshot" | "driftEvent" | "rollbackEvent" | "learningValidationReport" | "experiment" | "experimentExecution" | "feedbackExtractionState" | "domainEventOutbox" | "processedWebhookEvent" | "feedbackExtractionLog" | "organizationBalance" | "creditTransaction" | "walletHold" | "walletFailedDebit" | "walletGrant" | "anonymousChatLog" | "providerOperabilitySnapshot" | "decisionRecord" | "agent" | "agentRun"
       txIsolationLevel: Prisma.TransactionIsolationLevel
     }
     model: {
@@ -3035,6 +3190,80 @@ export namespace Prisma {
           }
         }
       }
+      CollectiveRunTask: {
+        payload: Prisma.$CollectiveRunTaskPayload<ExtArgs>
+        fields: Prisma.CollectiveRunTaskFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.CollectiveRunTaskFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.CollectiveRunTaskFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>
+          }
+          findFirst: {
+            args: Prisma.CollectiveRunTaskFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.CollectiveRunTaskFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>
+          }
+          findMany: {
+            args: Prisma.CollectiveRunTaskFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>[]
+          }
+          create: {
+            args: Prisma.CollectiveRunTaskCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>
+          }
+          createMany: {
+            args: Prisma.CollectiveRunTaskCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.CollectiveRunTaskCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>[]
+          }
+          delete: {
+            args: Prisma.CollectiveRunTaskDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>
+          }
+          update: {
+            args: Prisma.CollectiveRunTaskUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>
+          }
+          deleteMany: {
+            args: Prisma.CollectiveRunTaskDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.CollectiveRunTaskUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.CollectiveRunTaskUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>[]
+          }
+          upsert: {
+            args: Prisma.CollectiveRunTaskUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CollectiveRunTaskPayload>
+          }
+          aggregate: {
+            args: Prisma.CollectiveRunTaskAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateCollectiveRunTask>
+          }
+          groupBy: {
+            args: Prisma.CollectiveRunTaskGroupByArgs<ExtArgs>
+            result: $Utils.Optional<CollectiveRunTaskGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.CollectiveRunTaskCountArgs<ExtArgs>
+            result: $Utils.Optional<CollectiveRunTaskCountAggregateOutputType> | number
+          }
+        }
+      }
       CollectiveSignal: {
         payload: Prisma.$CollectiveSignalPayload<ExtArgs>
         fields: Prisma.CollectiveSignalFieldRefs
@@ -3180,6 +3409,80 @@ export namespace Prisma {
           count: {
             args: Prisma.LearningDataCountArgs<ExtArgs>
             result: $Utils.Optional<LearningDataCountAggregateOutputType> | number
+          }
+        }
+      }
+      TriageCalibrationSample: {
+        payload: Prisma.$TriageCalibrationSamplePayload<ExtArgs>
+        fields: Prisma.TriageCalibrationSampleFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.TriageCalibrationSampleFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.TriageCalibrationSampleFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>
+          }
+          findFirst: {
+            args: Prisma.TriageCalibrationSampleFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.TriageCalibrationSampleFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>
+          }
+          findMany: {
+            args: Prisma.TriageCalibrationSampleFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>[]
+          }
+          create: {
+            args: Prisma.TriageCalibrationSampleCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>
+          }
+          createMany: {
+            args: Prisma.TriageCalibrationSampleCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.TriageCalibrationSampleCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>[]
+          }
+          delete: {
+            args: Prisma.TriageCalibrationSampleDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>
+          }
+          update: {
+            args: Prisma.TriageCalibrationSampleUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>
+          }
+          deleteMany: {
+            args: Prisma.TriageCalibrationSampleDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.TriageCalibrationSampleUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.TriageCalibrationSampleUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>[]
+          }
+          upsert: {
+            args: Prisma.TriageCalibrationSampleUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$TriageCalibrationSamplePayload>
+          }
+          aggregate: {
+            args: Prisma.TriageCalibrationSampleAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateTriageCalibrationSample>
+          }
+          groupBy: {
+            args: Prisma.TriageCalibrationSampleGroupByArgs<ExtArgs>
+            result: $Utils.Optional<TriageCalibrationSampleGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.TriageCalibrationSampleCountArgs<ExtArgs>
+            result: $Utils.Optional<TriageCalibrationSampleCountAggregateOutputType> | number
           }
         }
       }
@@ -7179,6 +7482,80 @@ export namespace Prisma {
           }
         }
       }
+      CogsCalibration: {
+        payload: Prisma.$CogsCalibrationPayload<ExtArgs>
+        fields: Prisma.CogsCalibrationFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.CogsCalibrationFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.CogsCalibrationFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>
+          }
+          findFirst: {
+            args: Prisma.CogsCalibrationFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.CogsCalibrationFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>
+          }
+          findMany: {
+            args: Prisma.CogsCalibrationFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>[]
+          }
+          create: {
+            args: Prisma.CogsCalibrationCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>
+          }
+          createMany: {
+            args: Prisma.CogsCalibrationCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.CogsCalibrationCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>[]
+          }
+          delete: {
+            args: Prisma.CogsCalibrationDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>
+          }
+          update: {
+            args: Prisma.CogsCalibrationUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>
+          }
+          deleteMany: {
+            args: Prisma.CogsCalibrationDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.CogsCalibrationUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.CogsCalibrationUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>[]
+          }
+          upsert: {
+            args: Prisma.CogsCalibrationUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$CogsCalibrationPayload>
+          }
+          aggregate: {
+            args: Prisma.CogsCalibrationAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateCogsCalibration>
+          }
+          groupBy: {
+            args: Prisma.CogsCalibrationGroupByArgs<ExtArgs>
+            result: $Utils.Optional<CogsCalibrationGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.CogsCalibrationCountArgs<ExtArgs>
+            result: $Utils.Optional<CogsCalibrationCountAggregateOutputType> | number
+          }
+        }
+      }
       ShadowEvaluation: {
         payload: Prisma.$ShadowEvaluationPayload<ExtArgs>
         fields: Prisma.ShadowEvaluationFieldRefs
@@ -8141,6 +8518,228 @@ export namespace Prisma {
           }
         }
       }
+      WalletHold: {
+        payload: Prisma.$WalletHoldPayload<ExtArgs>
+        fields: Prisma.WalletHoldFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.WalletHoldFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.WalletHoldFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>
+          }
+          findFirst: {
+            args: Prisma.WalletHoldFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.WalletHoldFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>
+          }
+          findMany: {
+            args: Prisma.WalletHoldFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>[]
+          }
+          create: {
+            args: Prisma.WalletHoldCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>
+          }
+          createMany: {
+            args: Prisma.WalletHoldCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.WalletHoldCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>[]
+          }
+          delete: {
+            args: Prisma.WalletHoldDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>
+          }
+          update: {
+            args: Prisma.WalletHoldUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>
+          }
+          deleteMany: {
+            args: Prisma.WalletHoldDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.WalletHoldUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.WalletHoldUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>[]
+          }
+          upsert: {
+            args: Prisma.WalletHoldUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletHoldPayload>
+          }
+          aggregate: {
+            args: Prisma.WalletHoldAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateWalletHold>
+          }
+          groupBy: {
+            args: Prisma.WalletHoldGroupByArgs<ExtArgs>
+            result: $Utils.Optional<WalletHoldGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.WalletHoldCountArgs<ExtArgs>
+            result: $Utils.Optional<WalletHoldCountAggregateOutputType> | number
+          }
+        }
+      }
+      WalletFailedDebit: {
+        payload: Prisma.$WalletFailedDebitPayload<ExtArgs>
+        fields: Prisma.WalletFailedDebitFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.WalletFailedDebitFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.WalletFailedDebitFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>
+          }
+          findFirst: {
+            args: Prisma.WalletFailedDebitFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.WalletFailedDebitFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>
+          }
+          findMany: {
+            args: Prisma.WalletFailedDebitFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>[]
+          }
+          create: {
+            args: Prisma.WalletFailedDebitCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>
+          }
+          createMany: {
+            args: Prisma.WalletFailedDebitCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.WalletFailedDebitCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>[]
+          }
+          delete: {
+            args: Prisma.WalletFailedDebitDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>
+          }
+          update: {
+            args: Prisma.WalletFailedDebitUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>
+          }
+          deleteMany: {
+            args: Prisma.WalletFailedDebitDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.WalletFailedDebitUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.WalletFailedDebitUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>[]
+          }
+          upsert: {
+            args: Prisma.WalletFailedDebitUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletFailedDebitPayload>
+          }
+          aggregate: {
+            args: Prisma.WalletFailedDebitAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateWalletFailedDebit>
+          }
+          groupBy: {
+            args: Prisma.WalletFailedDebitGroupByArgs<ExtArgs>
+            result: $Utils.Optional<WalletFailedDebitGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.WalletFailedDebitCountArgs<ExtArgs>
+            result: $Utils.Optional<WalletFailedDebitCountAggregateOutputType> | number
+          }
+        }
+      }
+      WalletGrant: {
+        payload: Prisma.$WalletGrantPayload<ExtArgs>
+        fields: Prisma.WalletGrantFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.WalletGrantFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.WalletGrantFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>
+          }
+          findFirst: {
+            args: Prisma.WalletGrantFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.WalletGrantFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>
+          }
+          findMany: {
+            args: Prisma.WalletGrantFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>[]
+          }
+          create: {
+            args: Prisma.WalletGrantCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>
+          }
+          createMany: {
+            args: Prisma.WalletGrantCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.WalletGrantCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>[]
+          }
+          delete: {
+            args: Prisma.WalletGrantDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>
+          }
+          update: {
+            args: Prisma.WalletGrantUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>
+          }
+          deleteMany: {
+            args: Prisma.WalletGrantDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.WalletGrantUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.WalletGrantUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>[]
+          }
+          upsert: {
+            args: Prisma.WalletGrantUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$WalletGrantPayload>
+          }
+          aggregate: {
+            args: Prisma.WalletGrantAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateWalletGrant>
+          }
+          groupBy: {
+            args: Prisma.WalletGrantGroupByArgs<ExtArgs>
+            result: $Utils.Optional<WalletGrantGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.WalletGrantCountArgs<ExtArgs>
+            result: $Utils.Optional<WalletGrantCountAggregateOutputType> | number
+          }
+        }
+      }
       AnonymousChatLog: {
         payload: Prisma.$AnonymousChatLogPayload<ExtArgs>
         fields: Prisma.AnonymousChatLogFieldRefs
@@ -8289,6 +8888,228 @@ export namespace Prisma {
           }
         }
       }
+      DecisionRecord: {
+        payload: Prisma.$DecisionRecordPayload<ExtArgs>
+        fields: Prisma.DecisionRecordFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.DecisionRecordFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.DecisionRecordFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>
+          }
+          findFirst: {
+            args: Prisma.DecisionRecordFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.DecisionRecordFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>
+          }
+          findMany: {
+            args: Prisma.DecisionRecordFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>[]
+          }
+          create: {
+            args: Prisma.DecisionRecordCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>
+          }
+          createMany: {
+            args: Prisma.DecisionRecordCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.DecisionRecordCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>[]
+          }
+          delete: {
+            args: Prisma.DecisionRecordDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>
+          }
+          update: {
+            args: Prisma.DecisionRecordUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>
+          }
+          deleteMany: {
+            args: Prisma.DecisionRecordDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.DecisionRecordUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.DecisionRecordUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>[]
+          }
+          upsert: {
+            args: Prisma.DecisionRecordUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$DecisionRecordPayload>
+          }
+          aggregate: {
+            args: Prisma.DecisionRecordAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateDecisionRecord>
+          }
+          groupBy: {
+            args: Prisma.DecisionRecordGroupByArgs<ExtArgs>
+            result: $Utils.Optional<DecisionRecordGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.DecisionRecordCountArgs<ExtArgs>
+            result: $Utils.Optional<DecisionRecordCountAggregateOutputType> | number
+          }
+        }
+      }
+      Agent: {
+        payload: Prisma.$AgentPayload<ExtArgs>
+        fields: Prisma.AgentFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.AgentFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.AgentFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>
+          }
+          findFirst: {
+            args: Prisma.AgentFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.AgentFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>
+          }
+          findMany: {
+            args: Prisma.AgentFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>[]
+          }
+          create: {
+            args: Prisma.AgentCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>
+          }
+          createMany: {
+            args: Prisma.AgentCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.AgentCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>[]
+          }
+          delete: {
+            args: Prisma.AgentDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>
+          }
+          update: {
+            args: Prisma.AgentUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>
+          }
+          deleteMany: {
+            args: Prisma.AgentDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.AgentUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.AgentUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>[]
+          }
+          upsert: {
+            args: Prisma.AgentUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentPayload>
+          }
+          aggregate: {
+            args: Prisma.AgentAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateAgent>
+          }
+          groupBy: {
+            args: Prisma.AgentGroupByArgs<ExtArgs>
+            result: $Utils.Optional<AgentGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.AgentCountArgs<ExtArgs>
+            result: $Utils.Optional<AgentCountAggregateOutputType> | number
+          }
+        }
+      }
+      AgentRun: {
+        payload: Prisma.$AgentRunPayload<ExtArgs>
+        fields: Prisma.AgentRunFieldRefs
+        operations: {
+          findUnique: {
+            args: Prisma.AgentRunFindUniqueArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload> | null
+          }
+          findUniqueOrThrow: {
+            args: Prisma.AgentRunFindUniqueOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>
+          }
+          findFirst: {
+            args: Prisma.AgentRunFindFirstArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload> | null
+          }
+          findFirstOrThrow: {
+            args: Prisma.AgentRunFindFirstOrThrowArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>
+          }
+          findMany: {
+            args: Prisma.AgentRunFindManyArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>[]
+          }
+          create: {
+            args: Prisma.AgentRunCreateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>
+          }
+          createMany: {
+            args: Prisma.AgentRunCreateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          createManyAndReturn: {
+            args: Prisma.AgentRunCreateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>[]
+          }
+          delete: {
+            args: Prisma.AgentRunDeleteArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>
+          }
+          update: {
+            args: Prisma.AgentRunUpdateArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>
+          }
+          deleteMany: {
+            args: Prisma.AgentRunDeleteManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateMany: {
+            args: Prisma.AgentRunUpdateManyArgs<ExtArgs>
+            result: BatchPayload
+          }
+          updateManyAndReturn: {
+            args: Prisma.AgentRunUpdateManyAndReturnArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>[]
+          }
+          upsert: {
+            args: Prisma.AgentRunUpsertArgs<ExtArgs>
+            result: $Utils.PayloadToResult<Prisma.$AgentRunPayload>
+          }
+          aggregate: {
+            args: Prisma.AgentRunAggregateArgs<ExtArgs>
+            result: $Utils.Optional<AggregateAgentRun>
+          }
+          groupBy: {
+            args: Prisma.AgentRunGroupByArgs<ExtArgs>
+            result: $Utils.Optional<AgentRunGroupByOutputType>[]
+          }
+          count: {
+            args: Prisma.AgentRunCountArgs<ExtArgs>
+            result: $Utils.Optional<AgentRunCountAggregateOutputType> | number
+          }
+        }
+      }
     }
   } & {
     other: {
@@ -8426,8 +9247,10 @@ export namespace Prisma {
     modelHealth?: ModelHealthOmit
     requestLog?: RequestLogOmit
     collectiveRun?: CollectiveRunOmit
+    collectiveRunTask?: CollectiveRunTaskOmit
     collectiveSignal?: CollectiveSignalOmit
     learningData?: LearningDataOmit
+    triageCalibrationSample?: TriageCalibrationSampleOmit
     shardConfig?: ShardConfigOmit
     usageQuota?: UsageQuotaOmit
     codebaseProject?: CodebaseProjectOmit
@@ -8482,6 +9305,7 @@ export namespace Prisma {
     knowledgeEdge?: KnowledgeEdgeOmit
     workflowExecution?: WorkflowExecutionOmit
     executionOutcome?: ExecutionOutcomeOmit
+    cogsCalibration?: CogsCalibrationOmit
     shadowEvaluation?: ShadowEvaluationOmit
     strategyPerformanceSnapshot?: StrategyPerformanceSnapshotOmit
     driftEvent?: DriftEventOmit
@@ -8495,8 +9319,14 @@ export namespace Prisma {
     feedbackExtractionLog?: FeedbackExtractionLogOmit
     organizationBalance?: OrganizationBalanceOmit
     creditTransaction?: CreditTransactionOmit
+    walletHold?: WalletHoldOmit
+    walletFailedDebit?: WalletFailedDebitOmit
+    walletGrant?: WalletGrantOmit
     anonymousChatLog?: AnonymousChatLogOmit
     providerOperabilitySnapshot?: ProviderOperabilitySnapshotOmit
+    decisionRecord?: DecisionRecordOmit
+    agent?: AgentOmit
+    agentRun?: AgentRunOmit
   }
 
   /* Types for Logging */
@@ -8948,10 +9778,12 @@ export namespace Prisma {
    */
 
   export type CollectiveRunCountOutputType = {
+    tasks: number
     signals: number
   }
 
   export type CollectiveRunCountOutputTypeSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    tasks?: boolean | CollectiveRunCountOutputTypeCountTasksArgs
     signals?: boolean | CollectiveRunCountOutputTypeCountSignalsArgs
   }
 
@@ -8964,6 +9796,13 @@ export namespace Prisma {
      * Select specific fields to fetch from the CollectiveRunCountOutputType
      */
     select?: CollectiveRunCountOutputTypeSelect<ExtArgs> | null
+  }
+
+  /**
+   * CollectiveRunCountOutputType without action
+   */
+  export type CollectiveRunCountOutputTypeCountTasksArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: CollectiveRunTaskWhereInput
   }
 
   /**
@@ -26267,6 +27106,10 @@ export namespace Prisma {
     organizationId: string | null
     requestId: string | null
     strategy: string | null
+    status: string | null
+    startedAt: Date | null
+    completedAt: Date | null
+    cancelRequestedAt: Date | null
     rounds: number | null
     stopReason: string | null
     convergenceScore: Decimal | null
@@ -26285,6 +27128,10 @@ export namespace Prisma {
     organizationId: string | null
     requestId: string | null
     strategy: string | null
+    status: string | null
+    startedAt: Date | null
+    completedAt: Date | null
+    cancelRequestedAt: Date | null
     rounds: number | null
     stopReason: string | null
     convergenceScore: Decimal | null
@@ -26304,6 +27151,10 @@ export namespace Prisma {
     requestId: number
     strategy: number
     config: number
+    status: number
+    startedAt: number
+    completedAt: number
+    cancelRequestedAt: number
     rounds: number
     stopReason: number
     convergenceScore: number
@@ -26347,6 +27198,10 @@ export namespace Prisma {
     organizationId?: true
     requestId?: true
     strategy?: true
+    status?: true
+    startedAt?: true
+    completedAt?: true
+    cancelRequestedAt?: true
     rounds?: true
     stopReason?: true
     convergenceScore?: true
@@ -26365,6 +27220,10 @@ export namespace Prisma {
     organizationId?: true
     requestId?: true
     strategy?: true
+    status?: true
+    startedAt?: true
+    completedAt?: true
+    cancelRequestedAt?: true
     rounds?: true
     stopReason?: true
     convergenceScore?: true
@@ -26384,6 +27243,10 @@ export namespace Prisma {
     requestId?: true
     strategy?: true
     config?: true
+    status?: true
+    startedAt?: true
+    completedAt?: true
+    cancelRequestedAt?: true
     rounds?: true
     stopReason?: true
     convergenceScore?: true
@@ -26491,6 +27354,10 @@ export namespace Prisma {
     requestId: string | null
     strategy: string
     config: JsonValue
+    status: string
+    startedAt: Date | null
+    completedAt: Date | null
+    cancelRequestedAt: Date | null
     rounds: number
     stopReason: string
     convergenceScore: Decimal
@@ -26530,6 +27397,10 @@ export namespace Prisma {
     requestId?: boolean
     strategy?: boolean
     config?: boolean
+    status?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    cancelRequestedAt?: boolean
     rounds?: boolean
     stopReason?: boolean
     convergenceScore?: boolean
@@ -26542,6 +27413,7 @@ export namespace Prisma {
     finalConfidence?: boolean
     metadata?: boolean
     createdAt?: boolean
+    tasks?: boolean | CollectiveRun$tasksArgs<ExtArgs>
     organization?: boolean | OrganizationDefaultArgs<ExtArgs>
     signals?: boolean | CollectiveRun$signalsArgs<ExtArgs>
     _count?: boolean | CollectiveRunCountOutputTypeDefaultArgs<ExtArgs>
@@ -26553,6 +27425,10 @@ export namespace Prisma {
     requestId?: boolean
     strategy?: boolean
     config?: boolean
+    status?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    cancelRequestedAt?: boolean
     rounds?: boolean
     stopReason?: boolean
     convergenceScore?: boolean
@@ -26574,6 +27450,10 @@ export namespace Prisma {
     requestId?: boolean
     strategy?: boolean
     config?: boolean
+    status?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    cancelRequestedAt?: boolean
     rounds?: boolean
     stopReason?: boolean
     convergenceScore?: boolean
@@ -26595,6 +27475,10 @@ export namespace Prisma {
     requestId?: boolean
     strategy?: boolean
     config?: boolean
+    status?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    cancelRequestedAt?: boolean
     rounds?: boolean
     stopReason?: boolean
     convergenceScore?: boolean
@@ -26609,8 +27493,9 @@ export namespace Prisma {
     createdAt?: boolean
   }
 
-  export type CollectiveRunOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "requestId" | "strategy" | "config" | "rounds" | "stopReason" | "convergenceScore" | "decisionFlipRate" | "dissent" | "totalCostUsd" | "totalLatencyMs" | "totalTokens" | "finalDecisionType" | "finalConfidence" | "metadata" | "createdAt", ExtArgs["result"]["collectiveRun"]>
+  export type CollectiveRunOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "requestId" | "strategy" | "config" | "status" | "startedAt" | "completedAt" | "cancelRequestedAt" | "rounds" | "stopReason" | "convergenceScore" | "decisionFlipRate" | "dissent" | "totalCostUsd" | "totalLatencyMs" | "totalTokens" | "finalDecisionType" | "finalConfidence" | "metadata" | "createdAt", ExtArgs["result"]["collectiveRun"]>
   export type CollectiveRunInclude<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    tasks?: boolean | CollectiveRun$tasksArgs<ExtArgs>
     organization?: boolean | OrganizationDefaultArgs<ExtArgs>
     signals?: boolean | CollectiveRun$signalsArgs<ExtArgs>
     _count?: boolean | CollectiveRunCountOutputTypeDefaultArgs<ExtArgs>
@@ -26625,6 +27510,7 @@ export namespace Prisma {
   export type $CollectiveRunPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
     name: "CollectiveRun"
     objects: {
+      tasks: Prisma.$CollectiveRunTaskPayload<ExtArgs>[]
       organization: Prisma.$OrganizationPayload<ExtArgs>
       signals: Prisma.$CollectiveSignalPayload<ExtArgs>[]
     }
@@ -26634,6 +27520,10 @@ export namespace Prisma {
       requestId: string | null
       strategy: string
       config: Prisma.JsonValue
+      status: string
+      startedAt: Date | null
+      completedAt: Date | null
+      cancelRequestedAt: Date | null
       rounds: number
       stopReason: string
       convergenceScore: Prisma.Decimal
@@ -27040,6 +27930,7 @@ export namespace Prisma {
    */
   export interface Prisma__CollectiveRunClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
     readonly [Symbol.toStringTag]: "PrismaPromise"
+    tasks<T extends CollectiveRun$tasksArgs<ExtArgs> = {}>(args?: Subset<T, CollectiveRun$tasksArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "findMany", GlobalOmitOptions> | Null>
     organization<T extends OrganizationDefaultArgs<ExtArgs> = {}>(args?: Subset<T, OrganizationDefaultArgs<ExtArgs>>): Prisma__OrganizationClient<$Result.GetResult<Prisma.$OrganizationPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions> | Null, Null, ExtArgs, GlobalOmitOptions>
     signals<T extends CollectiveRun$signalsArgs<ExtArgs> = {}>(args?: Subset<T, CollectiveRun$signalsArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CollectiveSignalPayload<ExtArgs>, T, "findMany", GlobalOmitOptions> | Null>
     /**
@@ -27076,6 +27967,10 @@ export namespace Prisma {
     readonly requestId: FieldRef<"CollectiveRun", 'String'>
     readonly strategy: FieldRef<"CollectiveRun", 'String'>
     readonly config: FieldRef<"CollectiveRun", 'Json'>
+    readonly status: FieldRef<"CollectiveRun", 'String'>
+    readonly startedAt: FieldRef<"CollectiveRun", 'DateTime'>
+    readonly completedAt: FieldRef<"CollectiveRun", 'DateTime'>
+    readonly cancelRequestedAt: FieldRef<"CollectiveRun", 'DateTime'>
     readonly rounds: FieldRef<"CollectiveRun", 'Int'>
     readonly stopReason: FieldRef<"CollectiveRun", 'String'>
     readonly convergenceScore: FieldRef<"CollectiveRun", 'Decimal'>
@@ -27489,6 +28384,30 @@ export namespace Prisma {
   }
 
   /**
+   * CollectiveRun.tasks
+   */
+  export type CollectiveRun$tasksArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    where?: CollectiveRunTaskWhereInput
+    orderBy?: CollectiveRunTaskOrderByWithRelationInput | CollectiveRunTaskOrderByWithRelationInput[]
+    cursor?: CollectiveRunTaskWhereUniqueInput
+    take?: number
+    skip?: number
+    distinct?: CollectiveRunTaskScalarFieldEnum | CollectiveRunTaskScalarFieldEnum[]
+  }
+
+  /**
    * CollectiveRun.signals
    */
   export type CollectiveRun$signalsArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
@@ -27532,6 +28451,1297 @@ export namespace Prisma {
 
 
   /**
+   * Model CollectiveRunTask
+   */
+
+  export type AggregateCollectiveRunTask = {
+    _count: CollectiveRunTaskCountAggregateOutputType | null
+    _avg: CollectiveRunTaskAvgAggregateOutputType | null
+    _sum: CollectiveRunTaskSumAggregateOutputType | null
+    _min: CollectiveRunTaskMinAggregateOutputType | null
+    _max: CollectiveRunTaskMaxAggregateOutputType | null
+  }
+
+  export type CollectiveRunTaskAvgAggregateOutputType = {
+    seq: number | null
+    attempt: number | null
+    costUsd: Decimal | null
+    latencyMs: number | null
+    totalTokens: number | null
+  }
+
+  export type CollectiveRunTaskSumAggregateOutputType = {
+    seq: number | null
+    attempt: number | null
+    costUsd: Decimal | null
+    latencyMs: number | null
+    totalTokens: number | null
+  }
+
+  export type CollectiveRunTaskMinAggregateOutputType = {
+    id: string | null
+    runId: string | null
+    organizationId: string | null
+    branchKey: string | null
+    seq: number | null
+    type: string | null
+    status: string | null
+    attempt: number | null
+    modelId: string | null
+    inputRef: string | null
+    outputRef: string | null
+    errorClass: string | null
+    costUsd: Decimal | null
+    latencyMs: number | null
+    totalTokens: number | null
+    startedAt: Date | null
+    completedAt: Date | null
+    createdAt: Date | null
+  }
+
+  export type CollectiveRunTaskMaxAggregateOutputType = {
+    id: string | null
+    runId: string | null
+    organizationId: string | null
+    branchKey: string | null
+    seq: number | null
+    type: string | null
+    status: string | null
+    attempt: number | null
+    modelId: string | null
+    inputRef: string | null
+    outputRef: string | null
+    errorClass: string | null
+    costUsd: Decimal | null
+    latencyMs: number | null
+    totalTokens: number | null
+    startedAt: Date | null
+    completedAt: Date | null
+    createdAt: Date | null
+  }
+
+  export type CollectiveRunTaskCountAggregateOutputType = {
+    id: number
+    runId: number
+    organizationId: number
+    branchKey: number
+    seq: number
+    type: number
+    status: number
+    attempt: number
+    dependsOn: number
+    modelId: number
+    inputRef: number
+    outputRef: number
+    errorClass: number
+    costUsd: number
+    latencyMs: number
+    totalTokens: number
+    startedAt: number
+    completedAt: number
+    createdAt: number
+    _all: number
+  }
+
+
+  export type CollectiveRunTaskAvgAggregateInputType = {
+    seq?: true
+    attempt?: true
+    costUsd?: true
+    latencyMs?: true
+    totalTokens?: true
+  }
+
+  export type CollectiveRunTaskSumAggregateInputType = {
+    seq?: true
+    attempt?: true
+    costUsd?: true
+    latencyMs?: true
+    totalTokens?: true
+  }
+
+  export type CollectiveRunTaskMinAggregateInputType = {
+    id?: true
+    runId?: true
+    organizationId?: true
+    branchKey?: true
+    seq?: true
+    type?: true
+    status?: true
+    attempt?: true
+    modelId?: true
+    inputRef?: true
+    outputRef?: true
+    errorClass?: true
+    costUsd?: true
+    latencyMs?: true
+    totalTokens?: true
+    startedAt?: true
+    completedAt?: true
+    createdAt?: true
+  }
+
+  export type CollectiveRunTaskMaxAggregateInputType = {
+    id?: true
+    runId?: true
+    organizationId?: true
+    branchKey?: true
+    seq?: true
+    type?: true
+    status?: true
+    attempt?: true
+    modelId?: true
+    inputRef?: true
+    outputRef?: true
+    errorClass?: true
+    costUsd?: true
+    latencyMs?: true
+    totalTokens?: true
+    startedAt?: true
+    completedAt?: true
+    createdAt?: true
+  }
+
+  export type CollectiveRunTaskCountAggregateInputType = {
+    id?: true
+    runId?: true
+    organizationId?: true
+    branchKey?: true
+    seq?: true
+    type?: true
+    status?: true
+    attempt?: true
+    dependsOn?: true
+    modelId?: true
+    inputRef?: true
+    outputRef?: true
+    errorClass?: true
+    costUsd?: true
+    latencyMs?: true
+    totalTokens?: true
+    startedAt?: true
+    completedAt?: true
+    createdAt?: true
+    _all?: true
+  }
+
+  export type CollectiveRunTaskAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which CollectiveRunTask to aggregate.
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CollectiveRunTasks to fetch.
+     */
+    orderBy?: CollectiveRunTaskOrderByWithRelationInput | CollectiveRunTaskOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: CollectiveRunTaskWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CollectiveRunTasks from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CollectiveRunTasks.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned CollectiveRunTasks
+    **/
+    _count?: true | CollectiveRunTaskCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to average
+    **/
+    _avg?: CollectiveRunTaskAvgAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to sum
+    **/
+    _sum?: CollectiveRunTaskSumAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: CollectiveRunTaskMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: CollectiveRunTaskMaxAggregateInputType
+  }
+
+  export type GetCollectiveRunTaskAggregateType<T extends CollectiveRunTaskAggregateArgs> = {
+        [P in keyof T & keyof AggregateCollectiveRunTask]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateCollectiveRunTask[P]>
+      : GetScalarType<T[P], AggregateCollectiveRunTask[P]>
+  }
+
+
+
+
+  export type CollectiveRunTaskGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: CollectiveRunTaskWhereInput
+    orderBy?: CollectiveRunTaskOrderByWithAggregationInput | CollectiveRunTaskOrderByWithAggregationInput[]
+    by: CollectiveRunTaskScalarFieldEnum[] | CollectiveRunTaskScalarFieldEnum
+    having?: CollectiveRunTaskScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: CollectiveRunTaskCountAggregateInputType | true
+    _avg?: CollectiveRunTaskAvgAggregateInputType
+    _sum?: CollectiveRunTaskSumAggregateInputType
+    _min?: CollectiveRunTaskMinAggregateInputType
+    _max?: CollectiveRunTaskMaxAggregateInputType
+  }
+
+  export type CollectiveRunTaskGroupByOutputType = {
+    id: string
+    runId: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status: string
+    attempt: number
+    dependsOn: JsonValue
+    modelId: string | null
+    inputRef: string | null
+    outputRef: string | null
+    errorClass: string | null
+    costUsd: Decimal
+    latencyMs: number
+    totalTokens: number
+    startedAt: Date | null
+    completedAt: Date | null
+    createdAt: Date
+    _count: CollectiveRunTaskCountAggregateOutputType | null
+    _avg: CollectiveRunTaskAvgAggregateOutputType | null
+    _sum: CollectiveRunTaskSumAggregateOutputType | null
+    _min: CollectiveRunTaskMinAggregateOutputType | null
+    _max: CollectiveRunTaskMaxAggregateOutputType | null
+  }
+
+  type GetCollectiveRunTaskGroupByPayload<T extends CollectiveRunTaskGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<CollectiveRunTaskGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof CollectiveRunTaskGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], CollectiveRunTaskGroupByOutputType[P]>
+            : GetScalarType<T[P], CollectiveRunTaskGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type CollectiveRunTaskSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    runId?: boolean
+    organizationId?: boolean
+    branchKey?: boolean
+    seq?: boolean
+    type?: boolean
+    status?: boolean
+    attempt?: boolean
+    dependsOn?: boolean
+    modelId?: boolean
+    inputRef?: boolean
+    outputRef?: boolean
+    errorClass?: boolean
+    costUsd?: boolean
+    latencyMs?: boolean
+    totalTokens?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    createdAt?: boolean
+    run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
+  }, ExtArgs["result"]["collectiveRunTask"]>
+
+  export type CollectiveRunTaskSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    runId?: boolean
+    organizationId?: boolean
+    branchKey?: boolean
+    seq?: boolean
+    type?: boolean
+    status?: boolean
+    attempt?: boolean
+    dependsOn?: boolean
+    modelId?: boolean
+    inputRef?: boolean
+    outputRef?: boolean
+    errorClass?: boolean
+    costUsd?: boolean
+    latencyMs?: boolean
+    totalTokens?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    createdAt?: boolean
+    run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
+  }, ExtArgs["result"]["collectiveRunTask"]>
+
+  export type CollectiveRunTaskSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    runId?: boolean
+    organizationId?: boolean
+    branchKey?: boolean
+    seq?: boolean
+    type?: boolean
+    status?: boolean
+    attempt?: boolean
+    dependsOn?: boolean
+    modelId?: boolean
+    inputRef?: boolean
+    outputRef?: boolean
+    errorClass?: boolean
+    costUsd?: boolean
+    latencyMs?: boolean
+    totalTokens?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    createdAt?: boolean
+    run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
+  }, ExtArgs["result"]["collectiveRunTask"]>
+
+  export type CollectiveRunTaskSelectScalar = {
+    id?: boolean
+    runId?: boolean
+    organizationId?: boolean
+    branchKey?: boolean
+    seq?: boolean
+    type?: boolean
+    status?: boolean
+    attempt?: boolean
+    dependsOn?: boolean
+    modelId?: boolean
+    inputRef?: boolean
+    outputRef?: boolean
+    errorClass?: boolean
+    costUsd?: boolean
+    latencyMs?: boolean
+    totalTokens?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    createdAt?: boolean
+  }
+
+  export type CollectiveRunTaskOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "runId" | "organizationId" | "branchKey" | "seq" | "type" | "status" | "attempt" | "dependsOn" | "modelId" | "inputRef" | "outputRef" | "errorClass" | "costUsd" | "latencyMs" | "totalTokens" | "startedAt" | "completedAt" | "createdAt", ExtArgs["result"]["collectiveRunTask"]>
+  export type CollectiveRunTaskInclude<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
+  }
+  export type CollectiveRunTaskIncludeCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
+  }
+  export type CollectiveRunTaskIncludeUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
+  }
+
+  export type $CollectiveRunTaskPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "CollectiveRunTask"
+    objects: {
+      run: Prisma.$CollectiveRunPayload<ExtArgs>
+    }
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      runId: string
+      organizationId: string
+      branchKey: string
+      seq: number
+      type: string
+      status: string
+      attempt: number
+      dependsOn: Prisma.JsonValue
+      modelId: string | null
+      inputRef: string | null
+      outputRef: string | null
+      errorClass: string | null
+      costUsd: Prisma.Decimal
+      latencyMs: number
+      totalTokens: number
+      startedAt: Date | null
+      completedAt: Date | null
+      createdAt: Date
+    }, ExtArgs["result"]["collectiveRunTask"]>
+    composites: {}
+  }
+
+  type CollectiveRunTaskGetPayload<S extends boolean | null | undefined | CollectiveRunTaskDefaultArgs> = $Result.GetResult<Prisma.$CollectiveRunTaskPayload, S>
+
+  type CollectiveRunTaskCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<CollectiveRunTaskFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: CollectiveRunTaskCountAggregateInputType | true
+    }
+
+  export interface CollectiveRunTaskDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['CollectiveRunTask'], meta: { name: 'CollectiveRunTask' } }
+    /**
+     * Find zero or one CollectiveRunTask that matches the filter.
+     * @param {CollectiveRunTaskFindUniqueArgs} args - Arguments to find a CollectiveRunTask
+     * @example
+     * // Get one CollectiveRunTask
+     * const collectiveRunTask = await prisma.collectiveRunTask.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends CollectiveRunTaskFindUniqueArgs>(args: SelectSubset<T, CollectiveRunTaskFindUniqueArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one CollectiveRunTask that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {CollectiveRunTaskFindUniqueOrThrowArgs} args - Arguments to find a CollectiveRunTask
+     * @example
+     * // Get one CollectiveRunTask
+     * const collectiveRunTask = await prisma.collectiveRunTask.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends CollectiveRunTaskFindUniqueOrThrowArgs>(args: SelectSubset<T, CollectiveRunTaskFindUniqueOrThrowArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first CollectiveRunTask that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskFindFirstArgs} args - Arguments to find a CollectiveRunTask
+     * @example
+     * // Get one CollectiveRunTask
+     * const collectiveRunTask = await prisma.collectiveRunTask.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends CollectiveRunTaskFindFirstArgs>(args?: SelectSubset<T, CollectiveRunTaskFindFirstArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first CollectiveRunTask that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskFindFirstOrThrowArgs} args - Arguments to find a CollectiveRunTask
+     * @example
+     * // Get one CollectiveRunTask
+     * const collectiveRunTask = await prisma.collectiveRunTask.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends CollectiveRunTaskFindFirstOrThrowArgs>(args?: SelectSubset<T, CollectiveRunTaskFindFirstOrThrowArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more CollectiveRunTasks that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all CollectiveRunTasks
+     * const collectiveRunTasks = await prisma.collectiveRunTask.findMany()
+     * 
+     * // Get first 10 CollectiveRunTasks
+     * const collectiveRunTasks = await prisma.collectiveRunTask.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const collectiveRunTaskWithIdOnly = await prisma.collectiveRunTask.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends CollectiveRunTaskFindManyArgs>(args?: SelectSubset<T, CollectiveRunTaskFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a CollectiveRunTask.
+     * @param {CollectiveRunTaskCreateArgs} args - Arguments to create a CollectiveRunTask.
+     * @example
+     * // Create one CollectiveRunTask
+     * const CollectiveRunTask = await prisma.collectiveRunTask.create({
+     *   data: {
+     *     // ... data to create a CollectiveRunTask
+     *   }
+     * })
+     * 
+     */
+    create<T extends CollectiveRunTaskCreateArgs>(args: SelectSubset<T, CollectiveRunTaskCreateArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many CollectiveRunTasks.
+     * @param {CollectiveRunTaskCreateManyArgs} args - Arguments to create many CollectiveRunTasks.
+     * @example
+     * // Create many CollectiveRunTasks
+     * const collectiveRunTask = await prisma.collectiveRunTask.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends CollectiveRunTaskCreateManyArgs>(args?: SelectSubset<T, CollectiveRunTaskCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many CollectiveRunTasks and returns the data saved in the database.
+     * @param {CollectiveRunTaskCreateManyAndReturnArgs} args - Arguments to create many CollectiveRunTasks.
+     * @example
+     * // Create many CollectiveRunTasks
+     * const collectiveRunTask = await prisma.collectiveRunTask.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many CollectiveRunTasks and only return the `id`
+     * const collectiveRunTaskWithIdOnly = await prisma.collectiveRunTask.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends CollectiveRunTaskCreateManyAndReturnArgs>(args?: SelectSubset<T, CollectiveRunTaskCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a CollectiveRunTask.
+     * @param {CollectiveRunTaskDeleteArgs} args - Arguments to delete one CollectiveRunTask.
+     * @example
+     * // Delete one CollectiveRunTask
+     * const CollectiveRunTask = await prisma.collectiveRunTask.delete({
+     *   where: {
+     *     // ... filter to delete one CollectiveRunTask
+     *   }
+     * })
+     * 
+     */
+    delete<T extends CollectiveRunTaskDeleteArgs>(args: SelectSubset<T, CollectiveRunTaskDeleteArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one CollectiveRunTask.
+     * @param {CollectiveRunTaskUpdateArgs} args - Arguments to update one CollectiveRunTask.
+     * @example
+     * // Update one CollectiveRunTask
+     * const collectiveRunTask = await prisma.collectiveRunTask.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends CollectiveRunTaskUpdateArgs>(args: SelectSubset<T, CollectiveRunTaskUpdateArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more CollectiveRunTasks.
+     * @param {CollectiveRunTaskDeleteManyArgs} args - Arguments to filter CollectiveRunTasks to delete.
+     * @example
+     * // Delete a few CollectiveRunTasks
+     * const { count } = await prisma.collectiveRunTask.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends CollectiveRunTaskDeleteManyArgs>(args?: SelectSubset<T, CollectiveRunTaskDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more CollectiveRunTasks.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many CollectiveRunTasks
+     * const collectiveRunTask = await prisma.collectiveRunTask.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends CollectiveRunTaskUpdateManyArgs>(args: SelectSubset<T, CollectiveRunTaskUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more CollectiveRunTasks and returns the data updated in the database.
+     * @param {CollectiveRunTaskUpdateManyAndReturnArgs} args - Arguments to update many CollectiveRunTasks.
+     * @example
+     * // Update many CollectiveRunTasks
+     * const collectiveRunTask = await prisma.collectiveRunTask.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more CollectiveRunTasks and only return the `id`
+     * const collectiveRunTaskWithIdOnly = await prisma.collectiveRunTask.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends CollectiveRunTaskUpdateManyAndReturnArgs>(args: SelectSubset<T, CollectiveRunTaskUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one CollectiveRunTask.
+     * @param {CollectiveRunTaskUpsertArgs} args - Arguments to update or create a CollectiveRunTask.
+     * @example
+     * // Update or create a CollectiveRunTask
+     * const collectiveRunTask = await prisma.collectiveRunTask.upsert({
+     *   create: {
+     *     // ... data to create a CollectiveRunTask
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the CollectiveRunTask we want to update
+     *   }
+     * })
+     */
+    upsert<T extends CollectiveRunTaskUpsertArgs>(args: SelectSubset<T, CollectiveRunTaskUpsertArgs<ExtArgs>>): Prisma__CollectiveRunTaskClient<$Result.GetResult<Prisma.$CollectiveRunTaskPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of CollectiveRunTasks.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskCountArgs} args - Arguments to filter CollectiveRunTasks to count.
+     * @example
+     * // Count the number of CollectiveRunTasks
+     * const count = await prisma.collectiveRunTask.count({
+     *   where: {
+     *     // ... the filter for the CollectiveRunTasks we want to count
+     *   }
+     * })
+    **/
+    count<T extends CollectiveRunTaskCountArgs>(
+      args?: Subset<T, CollectiveRunTaskCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], CollectiveRunTaskCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a CollectiveRunTask.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends CollectiveRunTaskAggregateArgs>(args: Subset<T, CollectiveRunTaskAggregateArgs>): Prisma.PrismaPromise<GetCollectiveRunTaskAggregateType<T>>
+
+    /**
+     * Group by CollectiveRunTask.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CollectiveRunTaskGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends CollectiveRunTaskGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: CollectiveRunTaskGroupByArgs['orderBy'] }
+        : { orderBy?: CollectiveRunTaskGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, CollectiveRunTaskGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetCollectiveRunTaskGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the CollectiveRunTask model
+   */
+  readonly fields: CollectiveRunTaskFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for CollectiveRunTask.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__CollectiveRunTaskClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    run<T extends CollectiveRunDefaultArgs<ExtArgs> = {}>(args?: Subset<T, CollectiveRunDefaultArgs<ExtArgs>>): Prisma__CollectiveRunClient<$Result.GetResult<Prisma.$CollectiveRunPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions> | Null, Null, ExtArgs, GlobalOmitOptions>
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the CollectiveRunTask model
+   */
+  interface CollectiveRunTaskFieldRefs {
+    readonly id: FieldRef<"CollectiveRunTask", 'String'>
+    readonly runId: FieldRef<"CollectiveRunTask", 'String'>
+    readonly organizationId: FieldRef<"CollectiveRunTask", 'String'>
+    readonly branchKey: FieldRef<"CollectiveRunTask", 'String'>
+    readonly seq: FieldRef<"CollectiveRunTask", 'Int'>
+    readonly type: FieldRef<"CollectiveRunTask", 'String'>
+    readonly status: FieldRef<"CollectiveRunTask", 'String'>
+    readonly attempt: FieldRef<"CollectiveRunTask", 'Int'>
+    readonly dependsOn: FieldRef<"CollectiveRunTask", 'Json'>
+    readonly modelId: FieldRef<"CollectiveRunTask", 'String'>
+    readonly inputRef: FieldRef<"CollectiveRunTask", 'String'>
+    readonly outputRef: FieldRef<"CollectiveRunTask", 'String'>
+    readonly errorClass: FieldRef<"CollectiveRunTask", 'String'>
+    readonly costUsd: FieldRef<"CollectiveRunTask", 'Decimal'>
+    readonly latencyMs: FieldRef<"CollectiveRunTask", 'Int'>
+    readonly totalTokens: FieldRef<"CollectiveRunTask", 'Int'>
+    readonly startedAt: FieldRef<"CollectiveRunTask", 'DateTime'>
+    readonly completedAt: FieldRef<"CollectiveRunTask", 'DateTime'>
+    readonly createdAt: FieldRef<"CollectiveRunTask", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * CollectiveRunTask findUnique
+   */
+  export type CollectiveRunTaskFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * Filter, which CollectiveRunTask to fetch.
+     */
+    where: CollectiveRunTaskWhereUniqueInput
+  }
+
+  /**
+   * CollectiveRunTask findUniqueOrThrow
+   */
+  export type CollectiveRunTaskFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * Filter, which CollectiveRunTask to fetch.
+     */
+    where: CollectiveRunTaskWhereUniqueInput
+  }
+
+  /**
+   * CollectiveRunTask findFirst
+   */
+  export type CollectiveRunTaskFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * Filter, which CollectiveRunTask to fetch.
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CollectiveRunTasks to fetch.
+     */
+    orderBy?: CollectiveRunTaskOrderByWithRelationInput | CollectiveRunTaskOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for CollectiveRunTasks.
+     */
+    cursor?: CollectiveRunTaskWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CollectiveRunTasks from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CollectiveRunTasks.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of CollectiveRunTasks.
+     */
+    distinct?: CollectiveRunTaskScalarFieldEnum | CollectiveRunTaskScalarFieldEnum[]
+  }
+
+  /**
+   * CollectiveRunTask findFirstOrThrow
+   */
+  export type CollectiveRunTaskFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * Filter, which CollectiveRunTask to fetch.
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CollectiveRunTasks to fetch.
+     */
+    orderBy?: CollectiveRunTaskOrderByWithRelationInput | CollectiveRunTaskOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for CollectiveRunTasks.
+     */
+    cursor?: CollectiveRunTaskWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CollectiveRunTasks from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CollectiveRunTasks.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of CollectiveRunTasks.
+     */
+    distinct?: CollectiveRunTaskScalarFieldEnum | CollectiveRunTaskScalarFieldEnum[]
+  }
+
+  /**
+   * CollectiveRunTask findMany
+   */
+  export type CollectiveRunTaskFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * Filter, which CollectiveRunTasks to fetch.
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CollectiveRunTasks to fetch.
+     */
+    orderBy?: CollectiveRunTaskOrderByWithRelationInput | CollectiveRunTaskOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing CollectiveRunTasks.
+     */
+    cursor?: CollectiveRunTaskWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CollectiveRunTasks from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CollectiveRunTasks.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of CollectiveRunTasks.
+     */
+    distinct?: CollectiveRunTaskScalarFieldEnum | CollectiveRunTaskScalarFieldEnum[]
+  }
+
+  /**
+   * CollectiveRunTask create
+   */
+  export type CollectiveRunTaskCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * The data needed to create a CollectiveRunTask.
+     */
+    data: XOR<CollectiveRunTaskCreateInput, CollectiveRunTaskUncheckedCreateInput>
+  }
+
+  /**
+   * CollectiveRunTask createMany
+   */
+  export type CollectiveRunTaskCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many CollectiveRunTasks.
+     */
+    data: CollectiveRunTaskCreateManyInput | CollectiveRunTaskCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * CollectiveRunTask createManyAndReturn
+   */
+  export type CollectiveRunTaskCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * The data used to create many CollectiveRunTasks.
+     */
+    data: CollectiveRunTaskCreateManyInput | CollectiveRunTaskCreateManyInput[]
+    skipDuplicates?: boolean
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskIncludeCreateManyAndReturn<ExtArgs> | null
+  }
+
+  /**
+   * CollectiveRunTask update
+   */
+  export type CollectiveRunTaskUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * The data needed to update a CollectiveRunTask.
+     */
+    data: XOR<CollectiveRunTaskUpdateInput, CollectiveRunTaskUncheckedUpdateInput>
+    /**
+     * Choose, which CollectiveRunTask to update.
+     */
+    where: CollectiveRunTaskWhereUniqueInput
+  }
+
+  /**
+   * CollectiveRunTask updateMany
+   */
+  export type CollectiveRunTaskUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update CollectiveRunTasks.
+     */
+    data: XOR<CollectiveRunTaskUpdateManyMutationInput, CollectiveRunTaskUncheckedUpdateManyInput>
+    /**
+     * Filter which CollectiveRunTasks to update
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * Limit how many CollectiveRunTasks to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * CollectiveRunTask updateManyAndReturn
+   */
+  export type CollectiveRunTaskUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * The data used to update CollectiveRunTasks.
+     */
+    data: XOR<CollectiveRunTaskUpdateManyMutationInput, CollectiveRunTaskUncheckedUpdateManyInput>
+    /**
+     * Filter which CollectiveRunTasks to update
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * Limit how many CollectiveRunTasks to update.
+     */
+    limit?: number
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskIncludeUpdateManyAndReturn<ExtArgs> | null
+  }
+
+  /**
+   * CollectiveRunTask upsert
+   */
+  export type CollectiveRunTaskUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * The filter to search for the CollectiveRunTask to update in case it exists.
+     */
+    where: CollectiveRunTaskWhereUniqueInput
+    /**
+     * In case the CollectiveRunTask found by the `where` argument doesn't exist, create a new CollectiveRunTask with this data.
+     */
+    create: XOR<CollectiveRunTaskCreateInput, CollectiveRunTaskUncheckedCreateInput>
+    /**
+     * In case the CollectiveRunTask was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<CollectiveRunTaskUpdateInput, CollectiveRunTaskUncheckedUpdateInput>
+  }
+
+  /**
+   * CollectiveRunTask delete
+   */
+  export type CollectiveRunTaskDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+    /**
+     * Filter which CollectiveRunTask to delete.
+     */
+    where: CollectiveRunTaskWhereUniqueInput
+  }
+
+  /**
+   * CollectiveRunTask deleteMany
+   */
+  export type CollectiveRunTaskDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which CollectiveRunTasks to delete
+     */
+    where?: CollectiveRunTaskWhereInput
+    /**
+     * Limit how many CollectiveRunTasks to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * CollectiveRunTask without action
+   */
+  export type CollectiveRunTaskDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CollectiveRunTask
+     */
+    select?: CollectiveRunTaskSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CollectiveRunTask
+     */
+    omit?: CollectiveRunTaskOmit<ExtArgs> | null
+    /**
+     * Choose, which related nodes to fetch as well
+     */
+    include?: CollectiveRunTaskInclude<ExtArgs> | null
+  }
+
+
+  /**
    * Model CollectiveSignal
    */
 
@@ -27545,6 +29755,7 @@ export namespace Prisma {
 
   export type CollectiveSignalAvgAggregateOutputType = {
     round: number | null
+    participantIndex: number | null
     decisionConfidence: Decimal | null
     latencyMs: number | null
     inputTokens: number | null
@@ -27554,6 +29765,7 @@ export namespace Prisma {
 
   export type CollectiveSignalSumAggregateOutputType = {
     round: number | null
+    participantIndex: number | null
     decisionConfidence: Decimal | null
     latencyMs: number | null
     inputTokens: number | null
@@ -27569,6 +29781,7 @@ export namespace Prisma {
     modelId: string | null
     providerId: string | null
     role: string | null
+    participantIndex: number | null
     decisionType: string | null
     decisionConfidence: Decimal | null
     decisionRationale: string | null
@@ -27587,6 +29800,7 @@ export namespace Prisma {
     modelId: string | null
     providerId: string | null
     role: string | null
+    participantIndex: number | null
     decisionType: string | null
     decisionConfidence: Decimal | null
     decisionRationale: string | null
@@ -27605,6 +29819,8 @@ export namespace Prisma {
     modelId: number
     providerId: number
     role: number
+    participantIndex: number
+    parents: number
     decisionType: number
     decisionValue: number
     decisionConfidence: number
@@ -27621,6 +29837,7 @@ export namespace Prisma {
 
   export type CollectiveSignalAvgAggregateInputType = {
     round?: true
+    participantIndex?: true
     decisionConfidence?: true
     latencyMs?: true
     inputTokens?: true
@@ -27630,6 +29847,7 @@ export namespace Prisma {
 
   export type CollectiveSignalSumAggregateInputType = {
     round?: true
+    participantIndex?: true
     decisionConfidence?: true
     latencyMs?: true
     inputTokens?: true
@@ -27645,6 +29863,7 @@ export namespace Prisma {
     modelId?: true
     providerId?: true
     role?: true
+    participantIndex?: true
     decisionType?: true
     decisionConfidence?: true
     decisionRationale?: true
@@ -27663,6 +29882,7 @@ export namespace Prisma {
     modelId?: true
     providerId?: true
     role?: true
+    participantIndex?: true
     decisionType?: true
     decisionConfidence?: true
     decisionRationale?: true
@@ -27681,6 +29901,8 @@ export namespace Prisma {
     modelId?: true
     providerId?: true
     role?: true
+    participantIndex?: true
+    parents?: true
     decisionType?: true
     decisionValue?: true
     decisionConfidence?: true
@@ -27788,6 +30010,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role: string | null
+    participantIndex: number | null
+    parents: JsonValue | null
     decisionType: string
     decisionValue: JsonValue
     decisionConfidence: Decimal
@@ -27827,6 +30051,8 @@ export namespace Prisma {
     modelId?: boolean
     providerId?: boolean
     role?: boolean
+    participantIndex?: boolean
+    parents?: boolean
     decisionType?: boolean
     decisionValue?: boolean
     decisionConfidence?: boolean
@@ -27848,6 +30074,8 @@ export namespace Prisma {
     modelId?: boolean
     providerId?: boolean
     role?: boolean
+    participantIndex?: boolean
+    parents?: boolean
     decisionType?: boolean
     decisionValue?: boolean
     decisionConfidence?: boolean
@@ -27869,6 +30097,8 @@ export namespace Prisma {
     modelId?: boolean
     providerId?: boolean
     role?: boolean
+    participantIndex?: boolean
+    parents?: boolean
     decisionType?: boolean
     decisionValue?: boolean
     decisionConfidence?: boolean
@@ -27890,6 +30120,8 @@ export namespace Prisma {
     modelId?: boolean
     providerId?: boolean
     role?: boolean
+    participantIndex?: boolean
+    parents?: boolean
     decisionType?: boolean
     decisionValue?: boolean
     decisionConfidence?: boolean
@@ -27902,7 +30134,7 @@ export namespace Prisma {
     createdAt?: boolean
   }
 
-  export type CollectiveSignalOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "runId" | "round" | "agentId" | "modelId" | "providerId" | "role" | "decisionType" | "decisionValue" | "decisionConfidence" | "decisionRationale" | "sensitivities" | "latencyMs" | "inputTokens" | "outputTokens" | "costUsd" | "createdAt", ExtArgs["result"]["collectiveSignal"]>
+  export type CollectiveSignalOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "runId" | "round" | "agentId" | "modelId" | "providerId" | "role" | "participantIndex" | "parents" | "decisionType" | "decisionValue" | "decisionConfidence" | "decisionRationale" | "sensitivities" | "latencyMs" | "inputTokens" | "outputTokens" | "costUsd" | "createdAt", ExtArgs["result"]["collectiveSignal"]>
   export type CollectiveSignalInclude<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
     run?: boolean | CollectiveRunDefaultArgs<ExtArgs>
   }
@@ -27926,6 +30158,8 @@ export namespace Prisma {
       modelId: string
       providerId: string
       role: string | null
+      participantIndex: number | null
+      parents: Prisma.JsonValue | null
       decisionType: string
       decisionValue: Prisma.JsonValue
       decisionConfidence: Prisma.Decimal
@@ -28367,6 +30601,8 @@ export namespace Prisma {
     readonly modelId: FieldRef<"CollectiveSignal", 'String'>
     readonly providerId: FieldRef<"CollectiveSignal", 'String'>
     readonly role: FieldRef<"CollectiveSignal", 'String'>
+    readonly participantIndex: FieldRef<"CollectiveSignal", 'Int'>
+    readonly parents: FieldRef<"CollectiveSignal", 'Json'>
     readonly decisionType: FieldRef<"CollectiveSignal", 'String'>
     readonly decisionValue: FieldRef<"CollectiveSignal", 'Json'>
     readonly decisionConfidence: FieldRef<"CollectiveSignal", 'Decimal'>
@@ -29939,6 +32175,1083 @@ export namespace Prisma {
      * Omit specific fields from the LearningData
      */
     omit?: LearningDataOmit<ExtArgs> | null
+  }
+
+
+  /**
+   * Model TriageCalibrationSample
+   */
+
+  export type AggregateTriageCalibrationSample = {
+    _count: TriageCalibrationSampleCountAggregateOutputType | null
+    _avg: TriageCalibrationSampleAvgAggregateOutputType | null
+    _sum: TriageCalibrationSampleSumAggregateOutputType | null
+    _min: TriageCalibrationSampleMinAggregateOutputType | null
+    _max: TriageCalibrationSampleMaxAggregateOutputType | null
+  }
+
+  export type TriageCalibrationSampleAvgAggregateOutputType = {
+    confidence: number | null
+    outcomeQuality: number | null
+  }
+
+  export type TriageCalibrationSampleSumAggregateOutputType = {
+    confidence: number | null
+    outcomeQuality: number | null
+  }
+
+  export type TriageCalibrationSampleMinAggregateOutputType = {
+    id: string | null
+    confidence: number | null
+    outcomeSuccess: boolean | null
+    outcomeQuality: number | null
+    taskType: string | null
+    complexity: string | null
+    triageStrategy: string | null
+    capturedAt: Date | null
+  }
+
+  export type TriageCalibrationSampleMaxAggregateOutputType = {
+    id: string | null
+    confidence: number | null
+    outcomeSuccess: boolean | null
+    outcomeQuality: number | null
+    taskType: string | null
+    complexity: string | null
+    triageStrategy: string | null
+    capturedAt: Date | null
+  }
+
+  export type TriageCalibrationSampleCountAggregateOutputType = {
+    id: number
+    confidence: number
+    outcomeSuccess: number
+    outcomeQuality: number
+    taskType: number
+    complexity: number
+    triageStrategy: number
+    capturedAt: number
+    _all: number
+  }
+
+
+  export type TriageCalibrationSampleAvgAggregateInputType = {
+    confidence?: true
+    outcomeQuality?: true
+  }
+
+  export type TriageCalibrationSampleSumAggregateInputType = {
+    confidence?: true
+    outcomeQuality?: true
+  }
+
+  export type TriageCalibrationSampleMinAggregateInputType = {
+    id?: true
+    confidence?: true
+    outcomeSuccess?: true
+    outcomeQuality?: true
+    taskType?: true
+    complexity?: true
+    triageStrategy?: true
+    capturedAt?: true
+  }
+
+  export type TriageCalibrationSampleMaxAggregateInputType = {
+    id?: true
+    confidence?: true
+    outcomeSuccess?: true
+    outcomeQuality?: true
+    taskType?: true
+    complexity?: true
+    triageStrategy?: true
+    capturedAt?: true
+  }
+
+  export type TriageCalibrationSampleCountAggregateInputType = {
+    id?: true
+    confidence?: true
+    outcomeSuccess?: true
+    outcomeQuality?: true
+    taskType?: true
+    complexity?: true
+    triageStrategy?: true
+    capturedAt?: true
+    _all?: true
+  }
+
+  export type TriageCalibrationSampleAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which TriageCalibrationSample to aggregate.
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of TriageCalibrationSamples to fetch.
+     */
+    orderBy?: TriageCalibrationSampleOrderByWithRelationInput | TriageCalibrationSampleOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: TriageCalibrationSampleWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` TriageCalibrationSamples from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` TriageCalibrationSamples.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned TriageCalibrationSamples
+    **/
+    _count?: true | TriageCalibrationSampleCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to average
+    **/
+    _avg?: TriageCalibrationSampleAvgAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to sum
+    **/
+    _sum?: TriageCalibrationSampleSumAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: TriageCalibrationSampleMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: TriageCalibrationSampleMaxAggregateInputType
+  }
+
+  export type GetTriageCalibrationSampleAggregateType<T extends TriageCalibrationSampleAggregateArgs> = {
+        [P in keyof T & keyof AggregateTriageCalibrationSample]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateTriageCalibrationSample[P]>
+      : GetScalarType<T[P], AggregateTriageCalibrationSample[P]>
+  }
+
+
+
+
+  export type TriageCalibrationSampleGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: TriageCalibrationSampleWhereInput
+    orderBy?: TriageCalibrationSampleOrderByWithAggregationInput | TriageCalibrationSampleOrderByWithAggregationInput[]
+    by: TriageCalibrationSampleScalarFieldEnum[] | TriageCalibrationSampleScalarFieldEnum
+    having?: TriageCalibrationSampleScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: TriageCalibrationSampleCountAggregateInputType | true
+    _avg?: TriageCalibrationSampleAvgAggregateInputType
+    _sum?: TriageCalibrationSampleSumAggregateInputType
+    _min?: TriageCalibrationSampleMinAggregateInputType
+    _max?: TriageCalibrationSampleMaxAggregateInputType
+  }
+
+  export type TriageCalibrationSampleGroupByOutputType = {
+    id: string
+    confidence: number
+    outcomeSuccess: boolean
+    outcomeQuality: number
+    taskType: string
+    complexity: string
+    triageStrategy: string
+    capturedAt: Date
+    _count: TriageCalibrationSampleCountAggregateOutputType | null
+    _avg: TriageCalibrationSampleAvgAggregateOutputType | null
+    _sum: TriageCalibrationSampleSumAggregateOutputType | null
+    _min: TriageCalibrationSampleMinAggregateOutputType | null
+    _max: TriageCalibrationSampleMaxAggregateOutputType | null
+  }
+
+  type GetTriageCalibrationSampleGroupByPayload<T extends TriageCalibrationSampleGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<TriageCalibrationSampleGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof TriageCalibrationSampleGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], TriageCalibrationSampleGroupByOutputType[P]>
+            : GetScalarType<T[P], TriageCalibrationSampleGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type TriageCalibrationSampleSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    confidence?: boolean
+    outcomeSuccess?: boolean
+    outcomeQuality?: boolean
+    taskType?: boolean
+    complexity?: boolean
+    triageStrategy?: boolean
+    capturedAt?: boolean
+  }, ExtArgs["result"]["triageCalibrationSample"]>
+
+  export type TriageCalibrationSampleSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    confidence?: boolean
+    outcomeSuccess?: boolean
+    outcomeQuality?: boolean
+    taskType?: boolean
+    complexity?: boolean
+    triageStrategy?: boolean
+    capturedAt?: boolean
+  }, ExtArgs["result"]["triageCalibrationSample"]>
+
+  export type TriageCalibrationSampleSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    confidence?: boolean
+    outcomeSuccess?: boolean
+    outcomeQuality?: boolean
+    taskType?: boolean
+    complexity?: boolean
+    triageStrategy?: boolean
+    capturedAt?: boolean
+  }, ExtArgs["result"]["triageCalibrationSample"]>
+
+  export type TriageCalibrationSampleSelectScalar = {
+    id?: boolean
+    confidence?: boolean
+    outcomeSuccess?: boolean
+    outcomeQuality?: boolean
+    taskType?: boolean
+    complexity?: boolean
+    triageStrategy?: boolean
+    capturedAt?: boolean
+  }
+
+  export type TriageCalibrationSampleOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "confidence" | "outcomeSuccess" | "outcomeQuality" | "taskType" | "complexity" | "triageStrategy" | "capturedAt", ExtArgs["result"]["triageCalibrationSample"]>
+
+  export type $TriageCalibrationSamplePayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "TriageCalibrationSample"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      confidence: number
+      outcomeSuccess: boolean
+      outcomeQuality: number
+      taskType: string
+      complexity: string
+      triageStrategy: string
+      capturedAt: Date
+    }, ExtArgs["result"]["triageCalibrationSample"]>
+    composites: {}
+  }
+
+  type TriageCalibrationSampleGetPayload<S extends boolean | null | undefined | TriageCalibrationSampleDefaultArgs> = $Result.GetResult<Prisma.$TriageCalibrationSamplePayload, S>
+
+  type TriageCalibrationSampleCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<TriageCalibrationSampleFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: TriageCalibrationSampleCountAggregateInputType | true
+    }
+
+  export interface TriageCalibrationSampleDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['TriageCalibrationSample'], meta: { name: 'TriageCalibrationSample' } }
+    /**
+     * Find zero or one TriageCalibrationSample that matches the filter.
+     * @param {TriageCalibrationSampleFindUniqueArgs} args - Arguments to find a TriageCalibrationSample
+     * @example
+     * // Get one TriageCalibrationSample
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends TriageCalibrationSampleFindUniqueArgs>(args: SelectSubset<T, TriageCalibrationSampleFindUniqueArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one TriageCalibrationSample that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {TriageCalibrationSampleFindUniqueOrThrowArgs} args - Arguments to find a TriageCalibrationSample
+     * @example
+     * // Get one TriageCalibrationSample
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends TriageCalibrationSampleFindUniqueOrThrowArgs>(args: SelectSubset<T, TriageCalibrationSampleFindUniqueOrThrowArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first TriageCalibrationSample that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleFindFirstArgs} args - Arguments to find a TriageCalibrationSample
+     * @example
+     * // Get one TriageCalibrationSample
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends TriageCalibrationSampleFindFirstArgs>(args?: SelectSubset<T, TriageCalibrationSampleFindFirstArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first TriageCalibrationSample that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleFindFirstOrThrowArgs} args - Arguments to find a TriageCalibrationSample
+     * @example
+     * // Get one TriageCalibrationSample
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends TriageCalibrationSampleFindFirstOrThrowArgs>(args?: SelectSubset<T, TriageCalibrationSampleFindFirstOrThrowArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more TriageCalibrationSamples that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all TriageCalibrationSamples
+     * const triageCalibrationSamples = await prisma.triageCalibrationSample.findMany()
+     * 
+     * // Get first 10 TriageCalibrationSamples
+     * const triageCalibrationSamples = await prisma.triageCalibrationSample.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const triageCalibrationSampleWithIdOnly = await prisma.triageCalibrationSample.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends TriageCalibrationSampleFindManyArgs>(args?: SelectSubset<T, TriageCalibrationSampleFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a TriageCalibrationSample.
+     * @param {TriageCalibrationSampleCreateArgs} args - Arguments to create a TriageCalibrationSample.
+     * @example
+     * // Create one TriageCalibrationSample
+     * const TriageCalibrationSample = await prisma.triageCalibrationSample.create({
+     *   data: {
+     *     // ... data to create a TriageCalibrationSample
+     *   }
+     * })
+     * 
+     */
+    create<T extends TriageCalibrationSampleCreateArgs>(args: SelectSubset<T, TriageCalibrationSampleCreateArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many TriageCalibrationSamples.
+     * @param {TriageCalibrationSampleCreateManyArgs} args - Arguments to create many TriageCalibrationSamples.
+     * @example
+     * // Create many TriageCalibrationSamples
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends TriageCalibrationSampleCreateManyArgs>(args?: SelectSubset<T, TriageCalibrationSampleCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many TriageCalibrationSamples and returns the data saved in the database.
+     * @param {TriageCalibrationSampleCreateManyAndReturnArgs} args - Arguments to create many TriageCalibrationSamples.
+     * @example
+     * // Create many TriageCalibrationSamples
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many TriageCalibrationSamples and only return the `id`
+     * const triageCalibrationSampleWithIdOnly = await prisma.triageCalibrationSample.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends TriageCalibrationSampleCreateManyAndReturnArgs>(args?: SelectSubset<T, TriageCalibrationSampleCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a TriageCalibrationSample.
+     * @param {TriageCalibrationSampleDeleteArgs} args - Arguments to delete one TriageCalibrationSample.
+     * @example
+     * // Delete one TriageCalibrationSample
+     * const TriageCalibrationSample = await prisma.triageCalibrationSample.delete({
+     *   where: {
+     *     // ... filter to delete one TriageCalibrationSample
+     *   }
+     * })
+     * 
+     */
+    delete<T extends TriageCalibrationSampleDeleteArgs>(args: SelectSubset<T, TriageCalibrationSampleDeleteArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one TriageCalibrationSample.
+     * @param {TriageCalibrationSampleUpdateArgs} args - Arguments to update one TriageCalibrationSample.
+     * @example
+     * // Update one TriageCalibrationSample
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends TriageCalibrationSampleUpdateArgs>(args: SelectSubset<T, TriageCalibrationSampleUpdateArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more TriageCalibrationSamples.
+     * @param {TriageCalibrationSampleDeleteManyArgs} args - Arguments to filter TriageCalibrationSamples to delete.
+     * @example
+     * // Delete a few TriageCalibrationSamples
+     * const { count } = await prisma.triageCalibrationSample.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends TriageCalibrationSampleDeleteManyArgs>(args?: SelectSubset<T, TriageCalibrationSampleDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more TriageCalibrationSamples.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many TriageCalibrationSamples
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends TriageCalibrationSampleUpdateManyArgs>(args: SelectSubset<T, TriageCalibrationSampleUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more TriageCalibrationSamples and returns the data updated in the database.
+     * @param {TriageCalibrationSampleUpdateManyAndReturnArgs} args - Arguments to update many TriageCalibrationSamples.
+     * @example
+     * // Update many TriageCalibrationSamples
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more TriageCalibrationSamples and only return the `id`
+     * const triageCalibrationSampleWithIdOnly = await prisma.triageCalibrationSample.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends TriageCalibrationSampleUpdateManyAndReturnArgs>(args: SelectSubset<T, TriageCalibrationSampleUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one TriageCalibrationSample.
+     * @param {TriageCalibrationSampleUpsertArgs} args - Arguments to update or create a TriageCalibrationSample.
+     * @example
+     * // Update or create a TriageCalibrationSample
+     * const triageCalibrationSample = await prisma.triageCalibrationSample.upsert({
+     *   create: {
+     *     // ... data to create a TriageCalibrationSample
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the TriageCalibrationSample we want to update
+     *   }
+     * })
+     */
+    upsert<T extends TriageCalibrationSampleUpsertArgs>(args: SelectSubset<T, TriageCalibrationSampleUpsertArgs<ExtArgs>>): Prisma__TriageCalibrationSampleClient<$Result.GetResult<Prisma.$TriageCalibrationSamplePayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of TriageCalibrationSamples.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleCountArgs} args - Arguments to filter TriageCalibrationSamples to count.
+     * @example
+     * // Count the number of TriageCalibrationSamples
+     * const count = await prisma.triageCalibrationSample.count({
+     *   where: {
+     *     // ... the filter for the TriageCalibrationSamples we want to count
+     *   }
+     * })
+    **/
+    count<T extends TriageCalibrationSampleCountArgs>(
+      args?: Subset<T, TriageCalibrationSampleCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], TriageCalibrationSampleCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a TriageCalibrationSample.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends TriageCalibrationSampleAggregateArgs>(args: Subset<T, TriageCalibrationSampleAggregateArgs>): Prisma.PrismaPromise<GetTriageCalibrationSampleAggregateType<T>>
+
+    /**
+     * Group by TriageCalibrationSample.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {TriageCalibrationSampleGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends TriageCalibrationSampleGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: TriageCalibrationSampleGroupByArgs['orderBy'] }
+        : { orderBy?: TriageCalibrationSampleGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, TriageCalibrationSampleGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetTriageCalibrationSampleGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the TriageCalibrationSample model
+   */
+  readonly fields: TriageCalibrationSampleFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for TriageCalibrationSample.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__TriageCalibrationSampleClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the TriageCalibrationSample model
+   */
+  interface TriageCalibrationSampleFieldRefs {
+    readonly id: FieldRef<"TriageCalibrationSample", 'String'>
+    readonly confidence: FieldRef<"TriageCalibrationSample", 'Float'>
+    readonly outcomeSuccess: FieldRef<"TriageCalibrationSample", 'Boolean'>
+    readonly outcomeQuality: FieldRef<"TriageCalibrationSample", 'Float'>
+    readonly taskType: FieldRef<"TriageCalibrationSample", 'String'>
+    readonly complexity: FieldRef<"TriageCalibrationSample", 'String'>
+    readonly triageStrategy: FieldRef<"TriageCalibrationSample", 'String'>
+    readonly capturedAt: FieldRef<"TriageCalibrationSample", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * TriageCalibrationSample findUnique
+   */
+  export type TriageCalibrationSampleFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * Filter, which TriageCalibrationSample to fetch.
+     */
+    where: TriageCalibrationSampleWhereUniqueInput
+  }
+
+  /**
+   * TriageCalibrationSample findUniqueOrThrow
+   */
+  export type TriageCalibrationSampleFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * Filter, which TriageCalibrationSample to fetch.
+     */
+    where: TriageCalibrationSampleWhereUniqueInput
+  }
+
+  /**
+   * TriageCalibrationSample findFirst
+   */
+  export type TriageCalibrationSampleFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * Filter, which TriageCalibrationSample to fetch.
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of TriageCalibrationSamples to fetch.
+     */
+    orderBy?: TriageCalibrationSampleOrderByWithRelationInput | TriageCalibrationSampleOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for TriageCalibrationSamples.
+     */
+    cursor?: TriageCalibrationSampleWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` TriageCalibrationSamples from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` TriageCalibrationSamples.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of TriageCalibrationSamples.
+     */
+    distinct?: TriageCalibrationSampleScalarFieldEnum | TriageCalibrationSampleScalarFieldEnum[]
+  }
+
+  /**
+   * TriageCalibrationSample findFirstOrThrow
+   */
+  export type TriageCalibrationSampleFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * Filter, which TriageCalibrationSample to fetch.
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of TriageCalibrationSamples to fetch.
+     */
+    orderBy?: TriageCalibrationSampleOrderByWithRelationInput | TriageCalibrationSampleOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for TriageCalibrationSamples.
+     */
+    cursor?: TriageCalibrationSampleWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` TriageCalibrationSamples from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` TriageCalibrationSamples.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of TriageCalibrationSamples.
+     */
+    distinct?: TriageCalibrationSampleScalarFieldEnum | TriageCalibrationSampleScalarFieldEnum[]
+  }
+
+  /**
+   * TriageCalibrationSample findMany
+   */
+  export type TriageCalibrationSampleFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * Filter, which TriageCalibrationSamples to fetch.
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of TriageCalibrationSamples to fetch.
+     */
+    orderBy?: TriageCalibrationSampleOrderByWithRelationInput | TriageCalibrationSampleOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing TriageCalibrationSamples.
+     */
+    cursor?: TriageCalibrationSampleWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` TriageCalibrationSamples from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` TriageCalibrationSamples.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of TriageCalibrationSamples.
+     */
+    distinct?: TriageCalibrationSampleScalarFieldEnum | TriageCalibrationSampleScalarFieldEnum[]
+  }
+
+  /**
+   * TriageCalibrationSample create
+   */
+  export type TriageCalibrationSampleCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * The data needed to create a TriageCalibrationSample.
+     */
+    data: XOR<TriageCalibrationSampleCreateInput, TriageCalibrationSampleUncheckedCreateInput>
+  }
+
+  /**
+   * TriageCalibrationSample createMany
+   */
+  export type TriageCalibrationSampleCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many TriageCalibrationSamples.
+     */
+    data: TriageCalibrationSampleCreateManyInput | TriageCalibrationSampleCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * TriageCalibrationSample createManyAndReturn
+   */
+  export type TriageCalibrationSampleCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * The data used to create many TriageCalibrationSamples.
+     */
+    data: TriageCalibrationSampleCreateManyInput | TriageCalibrationSampleCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * TriageCalibrationSample update
+   */
+  export type TriageCalibrationSampleUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * The data needed to update a TriageCalibrationSample.
+     */
+    data: XOR<TriageCalibrationSampleUpdateInput, TriageCalibrationSampleUncheckedUpdateInput>
+    /**
+     * Choose, which TriageCalibrationSample to update.
+     */
+    where: TriageCalibrationSampleWhereUniqueInput
+  }
+
+  /**
+   * TriageCalibrationSample updateMany
+   */
+  export type TriageCalibrationSampleUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update TriageCalibrationSamples.
+     */
+    data: XOR<TriageCalibrationSampleUpdateManyMutationInput, TriageCalibrationSampleUncheckedUpdateManyInput>
+    /**
+     * Filter which TriageCalibrationSamples to update
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * Limit how many TriageCalibrationSamples to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * TriageCalibrationSample updateManyAndReturn
+   */
+  export type TriageCalibrationSampleUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * The data used to update TriageCalibrationSamples.
+     */
+    data: XOR<TriageCalibrationSampleUpdateManyMutationInput, TriageCalibrationSampleUncheckedUpdateManyInput>
+    /**
+     * Filter which TriageCalibrationSamples to update
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * Limit how many TriageCalibrationSamples to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * TriageCalibrationSample upsert
+   */
+  export type TriageCalibrationSampleUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * The filter to search for the TriageCalibrationSample to update in case it exists.
+     */
+    where: TriageCalibrationSampleWhereUniqueInput
+    /**
+     * In case the TriageCalibrationSample found by the `where` argument doesn't exist, create a new TriageCalibrationSample with this data.
+     */
+    create: XOR<TriageCalibrationSampleCreateInput, TriageCalibrationSampleUncheckedCreateInput>
+    /**
+     * In case the TriageCalibrationSample was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<TriageCalibrationSampleUpdateInput, TriageCalibrationSampleUncheckedUpdateInput>
+  }
+
+  /**
+   * TriageCalibrationSample delete
+   */
+  export type TriageCalibrationSampleDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
+    /**
+     * Filter which TriageCalibrationSample to delete.
+     */
+    where: TriageCalibrationSampleWhereUniqueInput
+  }
+
+  /**
+   * TriageCalibrationSample deleteMany
+   */
+  export type TriageCalibrationSampleDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which TriageCalibrationSamples to delete
+     */
+    where?: TriageCalibrationSampleWhereInput
+    /**
+     * Limit how many TriageCalibrationSamples to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * TriageCalibrationSample without action
+   */
+  export type TriageCalibrationSampleDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the TriageCalibrationSample
+     */
+    select?: TriageCalibrationSampleSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the TriageCalibrationSample
+     */
+    omit?: TriageCalibrationSampleOmit<ExtArgs> | null
   }
 
 
@@ -94021,6 +97334,1044 @@ export namespace Prisma {
 
 
   /**
+   * Model CogsCalibration
+   */
+
+  export type AggregateCogsCalibration = {
+    _count: CogsCalibrationCountAggregateOutputType | null
+    _avg: CogsCalibrationAvgAggregateOutputType | null
+    _sum: CogsCalibrationSumAggregateOutputType | null
+    _min: CogsCalibrationMinAggregateOutputType | null
+    _max: CogsCalibrationMaxAggregateOutputType | null
+  }
+
+  export type CogsCalibrationAvgAggregateOutputType = {
+    p95CostUsd: Decimal | null
+    sampleCount: number | null
+  }
+
+  export type CogsCalibrationSumAggregateOutputType = {
+    p95CostUsd: Decimal | null
+    sampleCount: number | null
+  }
+
+  export type CogsCalibrationMinAggregateOutputType = {
+    strategy: string | null
+    complexity: string | null
+    p95CostUsd: Decimal | null
+    sampleCount: number | null
+    calibratedAt: Date | null
+  }
+
+  export type CogsCalibrationMaxAggregateOutputType = {
+    strategy: string | null
+    complexity: string | null
+    p95CostUsd: Decimal | null
+    sampleCount: number | null
+    calibratedAt: Date | null
+  }
+
+  export type CogsCalibrationCountAggregateOutputType = {
+    strategy: number
+    complexity: number
+    p95CostUsd: number
+    sampleCount: number
+    calibratedAt: number
+    _all: number
+  }
+
+
+  export type CogsCalibrationAvgAggregateInputType = {
+    p95CostUsd?: true
+    sampleCount?: true
+  }
+
+  export type CogsCalibrationSumAggregateInputType = {
+    p95CostUsd?: true
+    sampleCount?: true
+  }
+
+  export type CogsCalibrationMinAggregateInputType = {
+    strategy?: true
+    complexity?: true
+    p95CostUsd?: true
+    sampleCount?: true
+    calibratedAt?: true
+  }
+
+  export type CogsCalibrationMaxAggregateInputType = {
+    strategy?: true
+    complexity?: true
+    p95CostUsd?: true
+    sampleCount?: true
+    calibratedAt?: true
+  }
+
+  export type CogsCalibrationCountAggregateInputType = {
+    strategy?: true
+    complexity?: true
+    p95CostUsd?: true
+    sampleCount?: true
+    calibratedAt?: true
+    _all?: true
+  }
+
+  export type CogsCalibrationAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which CogsCalibration to aggregate.
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CogsCalibrations to fetch.
+     */
+    orderBy?: CogsCalibrationOrderByWithRelationInput | CogsCalibrationOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: CogsCalibrationWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CogsCalibrations from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CogsCalibrations.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned CogsCalibrations
+    **/
+    _count?: true | CogsCalibrationCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to average
+    **/
+    _avg?: CogsCalibrationAvgAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to sum
+    **/
+    _sum?: CogsCalibrationSumAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: CogsCalibrationMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: CogsCalibrationMaxAggregateInputType
+  }
+
+  export type GetCogsCalibrationAggregateType<T extends CogsCalibrationAggregateArgs> = {
+        [P in keyof T & keyof AggregateCogsCalibration]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateCogsCalibration[P]>
+      : GetScalarType<T[P], AggregateCogsCalibration[P]>
+  }
+
+
+
+
+  export type CogsCalibrationGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: CogsCalibrationWhereInput
+    orderBy?: CogsCalibrationOrderByWithAggregationInput | CogsCalibrationOrderByWithAggregationInput[]
+    by: CogsCalibrationScalarFieldEnum[] | CogsCalibrationScalarFieldEnum
+    having?: CogsCalibrationScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: CogsCalibrationCountAggregateInputType | true
+    _avg?: CogsCalibrationAvgAggregateInputType
+    _sum?: CogsCalibrationSumAggregateInputType
+    _min?: CogsCalibrationMinAggregateInputType
+    _max?: CogsCalibrationMaxAggregateInputType
+  }
+
+  export type CogsCalibrationGroupByOutputType = {
+    strategy: string
+    complexity: string
+    p95CostUsd: Decimal
+    sampleCount: number
+    calibratedAt: Date
+    _count: CogsCalibrationCountAggregateOutputType | null
+    _avg: CogsCalibrationAvgAggregateOutputType | null
+    _sum: CogsCalibrationSumAggregateOutputType | null
+    _min: CogsCalibrationMinAggregateOutputType | null
+    _max: CogsCalibrationMaxAggregateOutputType | null
+  }
+
+  type GetCogsCalibrationGroupByPayload<T extends CogsCalibrationGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<CogsCalibrationGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof CogsCalibrationGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], CogsCalibrationGroupByOutputType[P]>
+            : GetScalarType<T[P], CogsCalibrationGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type CogsCalibrationSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    strategy?: boolean
+    complexity?: boolean
+    p95CostUsd?: boolean
+    sampleCount?: boolean
+    calibratedAt?: boolean
+  }, ExtArgs["result"]["cogsCalibration"]>
+
+  export type CogsCalibrationSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    strategy?: boolean
+    complexity?: boolean
+    p95CostUsd?: boolean
+    sampleCount?: boolean
+    calibratedAt?: boolean
+  }, ExtArgs["result"]["cogsCalibration"]>
+
+  export type CogsCalibrationSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    strategy?: boolean
+    complexity?: boolean
+    p95CostUsd?: boolean
+    sampleCount?: boolean
+    calibratedAt?: boolean
+  }, ExtArgs["result"]["cogsCalibration"]>
+
+  export type CogsCalibrationSelectScalar = {
+    strategy?: boolean
+    complexity?: boolean
+    p95CostUsd?: boolean
+    sampleCount?: boolean
+    calibratedAt?: boolean
+  }
+
+  export type CogsCalibrationOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"strategy" | "complexity" | "p95CostUsd" | "sampleCount" | "calibratedAt", ExtArgs["result"]["cogsCalibration"]>
+
+  export type $CogsCalibrationPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "CogsCalibration"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      strategy: string
+      complexity: string
+      p95CostUsd: Prisma.Decimal
+      sampleCount: number
+      calibratedAt: Date
+    }, ExtArgs["result"]["cogsCalibration"]>
+    composites: {}
+  }
+
+  type CogsCalibrationGetPayload<S extends boolean | null | undefined | CogsCalibrationDefaultArgs> = $Result.GetResult<Prisma.$CogsCalibrationPayload, S>
+
+  type CogsCalibrationCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<CogsCalibrationFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: CogsCalibrationCountAggregateInputType | true
+    }
+
+  export interface CogsCalibrationDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['CogsCalibration'], meta: { name: 'CogsCalibration' } }
+    /**
+     * Find zero or one CogsCalibration that matches the filter.
+     * @param {CogsCalibrationFindUniqueArgs} args - Arguments to find a CogsCalibration
+     * @example
+     * // Get one CogsCalibration
+     * const cogsCalibration = await prisma.cogsCalibration.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends CogsCalibrationFindUniqueArgs>(args: SelectSubset<T, CogsCalibrationFindUniqueArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one CogsCalibration that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {CogsCalibrationFindUniqueOrThrowArgs} args - Arguments to find a CogsCalibration
+     * @example
+     * // Get one CogsCalibration
+     * const cogsCalibration = await prisma.cogsCalibration.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends CogsCalibrationFindUniqueOrThrowArgs>(args: SelectSubset<T, CogsCalibrationFindUniqueOrThrowArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first CogsCalibration that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationFindFirstArgs} args - Arguments to find a CogsCalibration
+     * @example
+     * // Get one CogsCalibration
+     * const cogsCalibration = await prisma.cogsCalibration.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends CogsCalibrationFindFirstArgs>(args?: SelectSubset<T, CogsCalibrationFindFirstArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first CogsCalibration that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationFindFirstOrThrowArgs} args - Arguments to find a CogsCalibration
+     * @example
+     * // Get one CogsCalibration
+     * const cogsCalibration = await prisma.cogsCalibration.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends CogsCalibrationFindFirstOrThrowArgs>(args?: SelectSubset<T, CogsCalibrationFindFirstOrThrowArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more CogsCalibrations that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all CogsCalibrations
+     * const cogsCalibrations = await prisma.cogsCalibration.findMany()
+     * 
+     * // Get first 10 CogsCalibrations
+     * const cogsCalibrations = await prisma.cogsCalibration.findMany({ take: 10 })
+     * 
+     * // Only select the `strategy`
+     * const cogsCalibrationWithStrategyOnly = await prisma.cogsCalibration.findMany({ select: { strategy: true } })
+     * 
+     */
+    findMany<T extends CogsCalibrationFindManyArgs>(args?: SelectSubset<T, CogsCalibrationFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a CogsCalibration.
+     * @param {CogsCalibrationCreateArgs} args - Arguments to create a CogsCalibration.
+     * @example
+     * // Create one CogsCalibration
+     * const CogsCalibration = await prisma.cogsCalibration.create({
+     *   data: {
+     *     // ... data to create a CogsCalibration
+     *   }
+     * })
+     * 
+     */
+    create<T extends CogsCalibrationCreateArgs>(args: SelectSubset<T, CogsCalibrationCreateArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many CogsCalibrations.
+     * @param {CogsCalibrationCreateManyArgs} args - Arguments to create many CogsCalibrations.
+     * @example
+     * // Create many CogsCalibrations
+     * const cogsCalibration = await prisma.cogsCalibration.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends CogsCalibrationCreateManyArgs>(args?: SelectSubset<T, CogsCalibrationCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many CogsCalibrations and returns the data saved in the database.
+     * @param {CogsCalibrationCreateManyAndReturnArgs} args - Arguments to create many CogsCalibrations.
+     * @example
+     * // Create many CogsCalibrations
+     * const cogsCalibration = await prisma.cogsCalibration.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many CogsCalibrations and only return the `strategy`
+     * const cogsCalibrationWithStrategyOnly = await prisma.cogsCalibration.createManyAndReturn({
+     *   select: { strategy: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends CogsCalibrationCreateManyAndReturnArgs>(args?: SelectSubset<T, CogsCalibrationCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a CogsCalibration.
+     * @param {CogsCalibrationDeleteArgs} args - Arguments to delete one CogsCalibration.
+     * @example
+     * // Delete one CogsCalibration
+     * const CogsCalibration = await prisma.cogsCalibration.delete({
+     *   where: {
+     *     // ... filter to delete one CogsCalibration
+     *   }
+     * })
+     * 
+     */
+    delete<T extends CogsCalibrationDeleteArgs>(args: SelectSubset<T, CogsCalibrationDeleteArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one CogsCalibration.
+     * @param {CogsCalibrationUpdateArgs} args - Arguments to update one CogsCalibration.
+     * @example
+     * // Update one CogsCalibration
+     * const cogsCalibration = await prisma.cogsCalibration.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends CogsCalibrationUpdateArgs>(args: SelectSubset<T, CogsCalibrationUpdateArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more CogsCalibrations.
+     * @param {CogsCalibrationDeleteManyArgs} args - Arguments to filter CogsCalibrations to delete.
+     * @example
+     * // Delete a few CogsCalibrations
+     * const { count } = await prisma.cogsCalibration.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends CogsCalibrationDeleteManyArgs>(args?: SelectSubset<T, CogsCalibrationDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more CogsCalibrations.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many CogsCalibrations
+     * const cogsCalibration = await prisma.cogsCalibration.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends CogsCalibrationUpdateManyArgs>(args: SelectSubset<T, CogsCalibrationUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more CogsCalibrations and returns the data updated in the database.
+     * @param {CogsCalibrationUpdateManyAndReturnArgs} args - Arguments to update many CogsCalibrations.
+     * @example
+     * // Update many CogsCalibrations
+     * const cogsCalibration = await prisma.cogsCalibration.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more CogsCalibrations and only return the `strategy`
+     * const cogsCalibrationWithStrategyOnly = await prisma.cogsCalibration.updateManyAndReturn({
+     *   select: { strategy: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends CogsCalibrationUpdateManyAndReturnArgs>(args: SelectSubset<T, CogsCalibrationUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one CogsCalibration.
+     * @param {CogsCalibrationUpsertArgs} args - Arguments to update or create a CogsCalibration.
+     * @example
+     * // Update or create a CogsCalibration
+     * const cogsCalibration = await prisma.cogsCalibration.upsert({
+     *   create: {
+     *     // ... data to create a CogsCalibration
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the CogsCalibration we want to update
+     *   }
+     * })
+     */
+    upsert<T extends CogsCalibrationUpsertArgs>(args: SelectSubset<T, CogsCalibrationUpsertArgs<ExtArgs>>): Prisma__CogsCalibrationClient<$Result.GetResult<Prisma.$CogsCalibrationPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of CogsCalibrations.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationCountArgs} args - Arguments to filter CogsCalibrations to count.
+     * @example
+     * // Count the number of CogsCalibrations
+     * const count = await prisma.cogsCalibration.count({
+     *   where: {
+     *     // ... the filter for the CogsCalibrations we want to count
+     *   }
+     * })
+    **/
+    count<T extends CogsCalibrationCountArgs>(
+      args?: Subset<T, CogsCalibrationCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], CogsCalibrationCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a CogsCalibration.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends CogsCalibrationAggregateArgs>(args: Subset<T, CogsCalibrationAggregateArgs>): Prisma.PrismaPromise<GetCogsCalibrationAggregateType<T>>
+
+    /**
+     * Group by CogsCalibration.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {CogsCalibrationGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends CogsCalibrationGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: CogsCalibrationGroupByArgs['orderBy'] }
+        : { orderBy?: CogsCalibrationGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, CogsCalibrationGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetCogsCalibrationGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the CogsCalibration model
+   */
+  readonly fields: CogsCalibrationFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for CogsCalibration.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__CogsCalibrationClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the CogsCalibration model
+   */
+  interface CogsCalibrationFieldRefs {
+    readonly strategy: FieldRef<"CogsCalibration", 'String'>
+    readonly complexity: FieldRef<"CogsCalibration", 'String'>
+    readonly p95CostUsd: FieldRef<"CogsCalibration", 'Decimal'>
+    readonly sampleCount: FieldRef<"CogsCalibration", 'Int'>
+    readonly calibratedAt: FieldRef<"CogsCalibration", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * CogsCalibration findUnique
+   */
+  export type CogsCalibrationFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * Filter, which CogsCalibration to fetch.
+     */
+    where: CogsCalibrationWhereUniqueInput
+  }
+
+  /**
+   * CogsCalibration findUniqueOrThrow
+   */
+  export type CogsCalibrationFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * Filter, which CogsCalibration to fetch.
+     */
+    where: CogsCalibrationWhereUniqueInput
+  }
+
+  /**
+   * CogsCalibration findFirst
+   */
+  export type CogsCalibrationFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * Filter, which CogsCalibration to fetch.
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CogsCalibrations to fetch.
+     */
+    orderBy?: CogsCalibrationOrderByWithRelationInput | CogsCalibrationOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for CogsCalibrations.
+     */
+    cursor?: CogsCalibrationWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CogsCalibrations from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CogsCalibrations.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of CogsCalibrations.
+     */
+    distinct?: CogsCalibrationScalarFieldEnum | CogsCalibrationScalarFieldEnum[]
+  }
+
+  /**
+   * CogsCalibration findFirstOrThrow
+   */
+  export type CogsCalibrationFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * Filter, which CogsCalibration to fetch.
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CogsCalibrations to fetch.
+     */
+    orderBy?: CogsCalibrationOrderByWithRelationInput | CogsCalibrationOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for CogsCalibrations.
+     */
+    cursor?: CogsCalibrationWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CogsCalibrations from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CogsCalibrations.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of CogsCalibrations.
+     */
+    distinct?: CogsCalibrationScalarFieldEnum | CogsCalibrationScalarFieldEnum[]
+  }
+
+  /**
+   * CogsCalibration findMany
+   */
+  export type CogsCalibrationFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * Filter, which CogsCalibrations to fetch.
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of CogsCalibrations to fetch.
+     */
+    orderBy?: CogsCalibrationOrderByWithRelationInput | CogsCalibrationOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing CogsCalibrations.
+     */
+    cursor?: CogsCalibrationWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` CogsCalibrations from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` CogsCalibrations.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of CogsCalibrations.
+     */
+    distinct?: CogsCalibrationScalarFieldEnum | CogsCalibrationScalarFieldEnum[]
+  }
+
+  /**
+   * CogsCalibration create
+   */
+  export type CogsCalibrationCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * The data needed to create a CogsCalibration.
+     */
+    data: XOR<CogsCalibrationCreateInput, CogsCalibrationUncheckedCreateInput>
+  }
+
+  /**
+   * CogsCalibration createMany
+   */
+  export type CogsCalibrationCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many CogsCalibrations.
+     */
+    data: CogsCalibrationCreateManyInput | CogsCalibrationCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * CogsCalibration createManyAndReturn
+   */
+  export type CogsCalibrationCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * The data used to create many CogsCalibrations.
+     */
+    data: CogsCalibrationCreateManyInput | CogsCalibrationCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * CogsCalibration update
+   */
+  export type CogsCalibrationUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * The data needed to update a CogsCalibration.
+     */
+    data: XOR<CogsCalibrationUpdateInput, CogsCalibrationUncheckedUpdateInput>
+    /**
+     * Choose, which CogsCalibration to update.
+     */
+    where: CogsCalibrationWhereUniqueInput
+  }
+
+  /**
+   * CogsCalibration updateMany
+   */
+  export type CogsCalibrationUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update CogsCalibrations.
+     */
+    data: XOR<CogsCalibrationUpdateManyMutationInput, CogsCalibrationUncheckedUpdateManyInput>
+    /**
+     * Filter which CogsCalibrations to update
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * Limit how many CogsCalibrations to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * CogsCalibration updateManyAndReturn
+   */
+  export type CogsCalibrationUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * The data used to update CogsCalibrations.
+     */
+    data: XOR<CogsCalibrationUpdateManyMutationInput, CogsCalibrationUncheckedUpdateManyInput>
+    /**
+     * Filter which CogsCalibrations to update
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * Limit how many CogsCalibrations to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * CogsCalibration upsert
+   */
+  export type CogsCalibrationUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * The filter to search for the CogsCalibration to update in case it exists.
+     */
+    where: CogsCalibrationWhereUniqueInput
+    /**
+     * In case the CogsCalibration found by the `where` argument doesn't exist, create a new CogsCalibration with this data.
+     */
+    create: XOR<CogsCalibrationCreateInput, CogsCalibrationUncheckedCreateInput>
+    /**
+     * In case the CogsCalibration was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<CogsCalibrationUpdateInput, CogsCalibrationUncheckedUpdateInput>
+  }
+
+  /**
+   * CogsCalibration delete
+   */
+  export type CogsCalibrationDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+    /**
+     * Filter which CogsCalibration to delete.
+     */
+    where: CogsCalibrationWhereUniqueInput
+  }
+
+  /**
+   * CogsCalibration deleteMany
+   */
+  export type CogsCalibrationDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which CogsCalibrations to delete
+     */
+    where?: CogsCalibrationWhereInput
+    /**
+     * Limit how many CogsCalibrations to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * CogsCalibration without action
+   */
+  export type CogsCalibrationDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the CogsCalibration
+     */
+    select?: CogsCalibrationSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the CogsCalibration
+     */
+    omit?: CogsCalibrationOmit<ExtArgs> | null
+  }
+
+
+  /**
    * Model ShadowEvaluation
    */
 
@@ -107632,6 +111983,7 @@ export namespace Prisma {
     requestId: string | null
     description: string | null
     createdAt: Date | null
+    idempotencyKey: string | null
   }
 
   export type CreditTransactionMaxAggregateOutputType = {
@@ -107643,6 +111995,7 @@ export namespace Prisma {
     requestId: string | null
     description: string | null
     createdAt: Date | null
+    idempotencyKey: string | null
   }
 
   export type CreditTransactionCountAggregateOutputType = {
@@ -107654,6 +112007,7 @@ export namespace Prisma {
     requestId: number
     description: number
     createdAt: number
+    idempotencyKey: number
     _all: number
   }
 
@@ -107679,6 +112033,7 @@ export namespace Prisma {
     requestId?: true
     description?: true
     createdAt?: true
+    idempotencyKey?: true
   }
 
   export type CreditTransactionMaxAggregateInputType = {
@@ -107690,6 +112045,7 @@ export namespace Prisma {
     requestId?: true
     description?: true
     createdAt?: true
+    idempotencyKey?: true
   }
 
   export type CreditTransactionCountAggregateInputType = {
@@ -107701,6 +112057,7 @@ export namespace Prisma {
     requestId?: true
     description?: true
     createdAt?: true
+    idempotencyKey?: true
     _all?: true
   }
 
@@ -107799,6 +112156,7 @@ export namespace Prisma {
     requestId: string | null
     description: string | null
     createdAt: Date
+    idempotencyKey: string | null
     _count: CreditTransactionCountAggregateOutputType | null
     _avg: CreditTransactionAvgAggregateOutputType | null
     _sum: CreditTransactionSumAggregateOutputType | null
@@ -107829,6 +112187,7 @@ export namespace Prisma {
     requestId?: boolean
     description?: boolean
     createdAt?: boolean
+    idempotencyKey?: boolean
   }, ExtArgs["result"]["creditTransaction"]>
 
   export type CreditTransactionSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
@@ -107840,6 +112199,7 @@ export namespace Prisma {
     requestId?: boolean
     description?: boolean
     createdAt?: boolean
+    idempotencyKey?: boolean
   }, ExtArgs["result"]["creditTransaction"]>
 
   export type CreditTransactionSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
@@ -107851,6 +112211,7 @@ export namespace Prisma {
     requestId?: boolean
     description?: boolean
     createdAt?: boolean
+    idempotencyKey?: boolean
   }, ExtArgs["result"]["creditTransaction"]>
 
   export type CreditTransactionSelectScalar = {
@@ -107862,9 +112223,10 @@ export namespace Prisma {
     requestId?: boolean
     description?: boolean
     createdAt?: boolean
+    idempotencyKey?: boolean
   }
 
-  export type CreditTransactionOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "kind" | "amountUsd" | "balanceAfterUsd" | "requestId" | "description" | "createdAt", ExtArgs["result"]["creditTransaction"]>
+  export type CreditTransactionOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "kind" | "amountUsd" | "balanceAfterUsd" | "requestId" | "description" | "createdAt" | "idempotencyKey", ExtArgs["result"]["creditTransaction"]>
 
   export type $CreditTransactionPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
     name: "CreditTransaction"
@@ -107878,6 +112240,7 @@ export namespace Prisma {
       requestId: string | null
       description: string | null
       createdAt: Date
+      idempotencyKey: string | null
     }, ExtArgs["result"]["creditTransaction"]>
     composites: {}
   }
@@ -108309,6 +112672,7 @@ export namespace Prisma {
     readonly requestId: FieldRef<"CreditTransaction", 'String'>
     readonly description: FieldRef<"CreditTransaction", 'String'>
     readonly createdAt: FieldRef<"CreditTransaction", 'DateTime'>
+    readonly idempotencyKey: FieldRef<"CreditTransaction", 'String'>
   }
     
 
@@ -108677,6 +113041,3263 @@ export namespace Prisma {
      * Omit specific fields from the CreditTransaction
      */
     omit?: CreditTransactionOmit<ExtArgs> | null
+  }
+
+
+  /**
+   * Model WalletHold
+   */
+
+  export type AggregateWalletHold = {
+    _count: WalletHoldCountAggregateOutputType | null
+    _avg: WalletHoldAvgAggregateOutputType | null
+    _sum: WalletHoldSumAggregateOutputType | null
+    _min: WalletHoldMinAggregateOutputType | null
+    _max: WalletHoldMaxAggregateOutputType | null
+  }
+
+  export type WalletHoldAvgAggregateOutputType = {
+    amountUsd: Decimal | null
+  }
+
+  export type WalletHoldSumAggregateOutputType = {
+    amountUsd: Decimal | null
+  }
+
+  export type WalletHoldMinAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    amountUsd: Decimal | null
+    status: string | null
+    createdAt: Date | null
+    expiresAt: Date | null
+    settledAt: Date | null
+  }
+
+  export type WalletHoldMaxAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    amountUsd: Decimal | null
+    status: string | null
+    createdAt: Date | null
+    expiresAt: Date | null
+    settledAt: Date | null
+  }
+
+  export type WalletHoldCountAggregateOutputType = {
+    id: number
+    organizationId: number
+    amountUsd: number
+    status: number
+    createdAt: number
+    expiresAt: number
+    settledAt: number
+    _all: number
+  }
+
+
+  export type WalletHoldAvgAggregateInputType = {
+    amountUsd?: true
+  }
+
+  export type WalletHoldSumAggregateInputType = {
+    amountUsd?: true
+  }
+
+  export type WalletHoldMinAggregateInputType = {
+    id?: true
+    organizationId?: true
+    amountUsd?: true
+    status?: true
+    createdAt?: true
+    expiresAt?: true
+    settledAt?: true
+  }
+
+  export type WalletHoldMaxAggregateInputType = {
+    id?: true
+    organizationId?: true
+    amountUsd?: true
+    status?: true
+    createdAt?: true
+    expiresAt?: true
+    settledAt?: true
+  }
+
+  export type WalletHoldCountAggregateInputType = {
+    id?: true
+    organizationId?: true
+    amountUsd?: true
+    status?: true
+    createdAt?: true
+    expiresAt?: true
+    settledAt?: true
+    _all?: true
+  }
+
+  export type WalletHoldAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which WalletHold to aggregate.
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletHolds to fetch.
+     */
+    orderBy?: WalletHoldOrderByWithRelationInput | WalletHoldOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: WalletHoldWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletHolds from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletHolds.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned WalletHolds
+    **/
+    _count?: true | WalletHoldCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to average
+    **/
+    _avg?: WalletHoldAvgAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to sum
+    **/
+    _sum?: WalletHoldSumAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: WalletHoldMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: WalletHoldMaxAggregateInputType
+  }
+
+  export type GetWalletHoldAggregateType<T extends WalletHoldAggregateArgs> = {
+        [P in keyof T & keyof AggregateWalletHold]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateWalletHold[P]>
+      : GetScalarType<T[P], AggregateWalletHold[P]>
+  }
+
+
+
+
+  export type WalletHoldGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: WalletHoldWhereInput
+    orderBy?: WalletHoldOrderByWithAggregationInput | WalletHoldOrderByWithAggregationInput[]
+    by: WalletHoldScalarFieldEnum[] | WalletHoldScalarFieldEnum
+    having?: WalletHoldScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: WalletHoldCountAggregateInputType | true
+    _avg?: WalletHoldAvgAggregateInputType
+    _sum?: WalletHoldSumAggregateInputType
+    _min?: WalletHoldMinAggregateInputType
+    _max?: WalletHoldMaxAggregateInputType
+  }
+
+  export type WalletHoldGroupByOutputType = {
+    id: string
+    organizationId: string
+    amountUsd: Decimal
+    status: string
+    createdAt: Date
+    expiresAt: Date
+    settledAt: Date | null
+    _count: WalletHoldCountAggregateOutputType | null
+    _avg: WalletHoldAvgAggregateOutputType | null
+    _sum: WalletHoldSumAggregateOutputType | null
+    _min: WalletHoldMinAggregateOutputType | null
+    _max: WalletHoldMaxAggregateOutputType | null
+  }
+
+  type GetWalletHoldGroupByPayload<T extends WalletHoldGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<WalletHoldGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof WalletHoldGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], WalletHoldGroupByOutputType[P]>
+            : GetScalarType<T[P], WalletHoldGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type WalletHoldSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    amountUsd?: boolean
+    status?: boolean
+    createdAt?: boolean
+    expiresAt?: boolean
+    settledAt?: boolean
+  }, ExtArgs["result"]["walletHold"]>
+
+  export type WalletHoldSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    amountUsd?: boolean
+    status?: boolean
+    createdAt?: boolean
+    expiresAt?: boolean
+    settledAt?: boolean
+  }, ExtArgs["result"]["walletHold"]>
+
+  export type WalletHoldSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    amountUsd?: boolean
+    status?: boolean
+    createdAt?: boolean
+    expiresAt?: boolean
+    settledAt?: boolean
+  }, ExtArgs["result"]["walletHold"]>
+
+  export type WalletHoldSelectScalar = {
+    id?: boolean
+    organizationId?: boolean
+    amountUsd?: boolean
+    status?: boolean
+    createdAt?: boolean
+    expiresAt?: boolean
+    settledAt?: boolean
+  }
+
+  export type WalletHoldOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "amountUsd" | "status" | "createdAt" | "expiresAt" | "settledAt", ExtArgs["result"]["walletHold"]>
+
+  export type $WalletHoldPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "WalletHold"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      organizationId: string
+      amountUsd: Prisma.Decimal
+      status: string
+      createdAt: Date
+      expiresAt: Date
+      settledAt: Date | null
+    }, ExtArgs["result"]["walletHold"]>
+    composites: {}
+  }
+
+  type WalletHoldGetPayload<S extends boolean | null | undefined | WalletHoldDefaultArgs> = $Result.GetResult<Prisma.$WalletHoldPayload, S>
+
+  type WalletHoldCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<WalletHoldFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: WalletHoldCountAggregateInputType | true
+    }
+
+  export interface WalletHoldDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['WalletHold'], meta: { name: 'WalletHold' } }
+    /**
+     * Find zero or one WalletHold that matches the filter.
+     * @param {WalletHoldFindUniqueArgs} args - Arguments to find a WalletHold
+     * @example
+     * // Get one WalletHold
+     * const walletHold = await prisma.walletHold.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends WalletHoldFindUniqueArgs>(args: SelectSubset<T, WalletHoldFindUniqueArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one WalletHold that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {WalletHoldFindUniqueOrThrowArgs} args - Arguments to find a WalletHold
+     * @example
+     * // Get one WalletHold
+     * const walletHold = await prisma.walletHold.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends WalletHoldFindUniqueOrThrowArgs>(args: SelectSubset<T, WalletHoldFindUniqueOrThrowArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first WalletHold that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldFindFirstArgs} args - Arguments to find a WalletHold
+     * @example
+     * // Get one WalletHold
+     * const walletHold = await prisma.walletHold.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends WalletHoldFindFirstArgs>(args?: SelectSubset<T, WalletHoldFindFirstArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first WalletHold that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldFindFirstOrThrowArgs} args - Arguments to find a WalletHold
+     * @example
+     * // Get one WalletHold
+     * const walletHold = await prisma.walletHold.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends WalletHoldFindFirstOrThrowArgs>(args?: SelectSubset<T, WalletHoldFindFirstOrThrowArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more WalletHolds that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all WalletHolds
+     * const walletHolds = await prisma.walletHold.findMany()
+     * 
+     * // Get first 10 WalletHolds
+     * const walletHolds = await prisma.walletHold.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const walletHoldWithIdOnly = await prisma.walletHold.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends WalletHoldFindManyArgs>(args?: SelectSubset<T, WalletHoldFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a WalletHold.
+     * @param {WalletHoldCreateArgs} args - Arguments to create a WalletHold.
+     * @example
+     * // Create one WalletHold
+     * const WalletHold = await prisma.walletHold.create({
+     *   data: {
+     *     // ... data to create a WalletHold
+     *   }
+     * })
+     * 
+     */
+    create<T extends WalletHoldCreateArgs>(args: SelectSubset<T, WalletHoldCreateArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many WalletHolds.
+     * @param {WalletHoldCreateManyArgs} args - Arguments to create many WalletHolds.
+     * @example
+     * // Create many WalletHolds
+     * const walletHold = await prisma.walletHold.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends WalletHoldCreateManyArgs>(args?: SelectSubset<T, WalletHoldCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many WalletHolds and returns the data saved in the database.
+     * @param {WalletHoldCreateManyAndReturnArgs} args - Arguments to create many WalletHolds.
+     * @example
+     * // Create many WalletHolds
+     * const walletHold = await prisma.walletHold.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many WalletHolds and only return the `id`
+     * const walletHoldWithIdOnly = await prisma.walletHold.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends WalletHoldCreateManyAndReturnArgs>(args?: SelectSubset<T, WalletHoldCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a WalletHold.
+     * @param {WalletHoldDeleteArgs} args - Arguments to delete one WalletHold.
+     * @example
+     * // Delete one WalletHold
+     * const WalletHold = await prisma.walletHold.delete({
+     *   where: {
+     *     // ... filter to delete one WalletHold
+     *   }
+     * })
+     * 
+     */
+    delete<T extends WalletHoldDeleteArgs>(args: SelectSubset<T, WalletHoldDeleteArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one WalletHold.
+     * @param {WalletHoldUpdateArgs} args - Arguments to update one WalletHold.
+     * @example
+     * // Update one WalletHold
+     * const walletHold = await prisma.walletHold.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends WalletHoldUpdateArgs>(args: SelectSubset<T, WalletHoldUpdateArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more WalletHolds.
+     * @param {WalletHoldDeleteManyArgs} args - Arguments to filter WalletHolds to delete.
+     * @example
+     * // Delete a few WalletHolds
+     * const { count } = await prisma.walletHold.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends WalletHoldDeleteManyArgs>(args?: SelectSubset<T, WalletHoldDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more WalletHolds.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many WalletHolds
+     * const walletHold = await prisma.walletHold.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends WalletHoldUpdateManyArgs>(args: SelectSubset<T, WalletHoldUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more WalletHolds and returns the data updated in the database.
+     * @param {WalletHoldUpdateManyAndReturnArgs} args - Arguments to update many WalletHolds.
+     * @example
+     * // Update many WalletHolds
+     * const walletHold = await prisma.walletHold.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more WalletHolds and only return the `id`
+     * const walletHoldWithIdOnly = await prisma.walletHold.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends WalletHoldUpdateManyAndReturnArgs>(args: SelectSubset<T, WalletHoldUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one WalletHold.
+     * @param {WalletHoldUpsertArgs} args - Arguments to update or create a WalletHold.
+     * @example
+     * // Update or create a WalletHold
+     * const walletHold = await prisma.walletHold.upsert({
+     *   create: {
+     *     // ... data to create a WalletHold
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the WalletHold we want to update
+     *   }
+     * })
+     */
+    upsert<T extends WalletHoldUpsertArgs>(args: SelectSubset<T, WalletHoldUpsertArgs<ExtArgs>>): Prisma__WalletHoldClient<$Result.GetResult<Prisma.$WalletHoldPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of WalletHolds.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldCountArgs} args - Arguments to filter WalletHolds to count.
+     * @example
+     * // Count the number of WalletHolds
+     * const count = await prisma.walletHold.count({
+     *   where: {
+     *     // ... the filter for the WalletHolds we want to count
+     *   }
+     * })
+    **/
+    count<T extends WalletHoldCountArgs>(
+      args?: Subset<T, WalletHoldCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], WalletHoldCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a WalletHold.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends WalletHoldAggregateArgs>(args: Subset<T, WalletHoldAggregateArgs>): Prisma.PrismaPromise<GetWalletHoldAggregateType<T>>
+
+    /**
+     * Group by WalletHold.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletHoldGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends WalletHoldGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: WalletHoldGroupByArgs['orderBy'] }
+        : { orderBy?: WalletHoldGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, WalletHoldGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetWalletHoldGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the WalletHold model
+   */
+  readonly fields: WalletHoldFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for WalletHold.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__WalletHoldClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the WalletHold model
+   */
+  interface WalletHoldFieldRefs {
+    readonly id: FieldRef<"WalletHold", 'String'>
+    readonly organizationId: FieldRef<"WalletHold", 'String'>
+    readonly amountUsd: FieldRef<"WalletHold", 'Decimal'>
+    readonly status: FieldRef<"WalletHold", 'String'>
+    readonly createdAt: FieldRef<"WalletHold", 'DateTime'>
+    readonly expiresAt: FieldRef<"WalletHold", 'DateTime'>
+    readonly settledAt: FieldRef<"WalletHold", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * WalletHold findUnique
+   */
+  export type WalletHoldFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletHold to fetch.
+     */
+    where: WalletHoldWhereUniqueInput
+  }
+
+  /**
+   * WalletHold findUniqueOrThrow
+   */
+  export type WalletHoldFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletHold to fetch.
+     */
+    where: WalletHoldWhereUniqueInput
+  }
+
+  /**
+   * WalletHold findFirst
+   */
+  export type WalletHoldFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletHold to fetch.
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletHolds to fetch.
+     */
+    orderBy?: WalletHoldOrderByWithRelationInput | WalletHoldOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for WalletHolds.
+     */
+    cursor?: WalletHoldWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletHolds from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletHolds.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletHolds.
+     */
+    distinct?: WalletHoldScalarFieldEnum | WalletHoldScalarFieldEnum[]
+  }
+
+  /**
+   * WalletHold findFirstOrThrow
+   */
+  export type WalletHoldFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletHold to fetch.
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletHolds to fetch.
+     */
+    orderBy?: WalletHoldOrderByWithRelationInput | WalletHoldOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for WalletHolds.
+     */
+    cursor?: WalletHoldWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletHolds from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletHolds.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletHolds.
+     */
+    distinct?: WalletHoldScalarFieldEnum | WalletHoldScalarFieldEnum[]
+  }
+
+  /**
+   * WalletHold findMany
+   */
+  export type WalletHoldFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletHolds to fetch.
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletHolds to fetch.
+     */
+    orderBy?: WalletHoldOrderByWithRelationInput | WalletHoldOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing WalletHolds.
+     */
+    cursor?: WalletHoldWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletHolds from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletHolds.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletHolds.
+     */
+    distinct?: WalletHoldScalarFieldEnum | WalletHoldScalarFieldEnum[]
+  }
+
+  /**
+   * WalletHold create
+   */
+  export type WalletHoldCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * The data needed to create a WalletHold.
+     */
+    data: XOR<WalletHoldCreateInput, WalletHoldUncheckedCreateInput>
+  }
+
+  /**
+   * WalletHold createMany
+   */
+  export type WalletHoldCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many WalletHolds.
+     */
+    data: WalletHoldCreateManyInput | WalletHoldCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * WalletHold createManyAndReturn
+   */
+  export type WalletHoldCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * The data used to create many WalletHolds.
+     */
+    data: WalletHoldCreateManyInput | WalletHoldCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * WalletHold update
+   */
+  export type WalletHoldUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * The data needed to update a WalletHold.
+     */
+    data: XOR<WalletHoldUpdateInput, WalletHoldUncheckedUpdateInput>
+    /**
+     * Choose, which WalletHold to update.
+     */
+    where: WalletHoldWhereUniqueInput
+  }
+
+  /**
+   * WalletHold updateMany
+   */
+  export type WalletHoldUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update WalletHolds.
+     */
+    data: XOR<WalletHoldUpdateManyMutationInput, WalletHoldUncheckedUpdateManyInput>
+    /**
+     * Filter which WalletHolds to update
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * Limit how many WalletHolds to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletHold updateManyAndReturn
+   */
+  export type WalletHoldUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * The data used to update WalletHolds.
+     */
+    data: XOR<WalletHoldUpdateManyMutationInput, WalletHoldUncheckedUpdateManyInput>
+    /**
+     * Filter which WalletHolds to update
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * Limit how many WalletHolds to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletHold upsert
+   */
+  export type WalletHoldUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * The filter to search for the WalletHold to update in case it exists.
+     */
+    where: WalletHoldWhereUniqueInput
+    /**
+     * In case the WalletHold found by the `where` argument doesn't exist, create a new WalletHold with this data.
+     */
+    create: XOR<WalletHoldCreateInput, WalletHoldUncheckedCreateInput>
+    /**
+     * In case the WalletHold was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<WalletHoldUpdateInput, WalletHoldUncheckedUpdateInput>
+  }
+
+  /**
+   * WalletHold delete
+   */
+  export type WalletHoldDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+    /**
+     * Filter which WalletHold to delete.
+     */
+    where: WalletHoldWhereUniqueInput
+  }
+
+  /**
+   * WalletHold deleteMany
+   */
+  export type WalletHoldDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which WalletHolds to delete
+     */
+    where?: WalletHoldWhereInput
+    /**
+     * Limit how many WalletHolds to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletHold without action
+   */
+  export type WalletHoldDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletHold
+     */
+    select?: WalletHoldSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletHold
+     */
+    omit?: WalletHoldOmit<ExtArgs> | null
+  }
+
+
+  /**
+   * Model WalletFailedDebit
+   */
+
+  export type AggregateWalletFailedDebit = {
+    _count: WalletFailedDebitCountAggregateOutputType | null
+    _avg: WalletFailedDebitAvgAggregateOutputType | null
+    _sum: WalletFailedDebitSumAggregateOutputType | null
+    _min: WalletFailedDebitMinAggregateOutputType | null
+    _max: WalletFailedDebitMaxAggregateOutputType | null
+  }
+
+  export type WalletFailedDebitAvgAggregateOutputType = {
+    id: number | null
+    amountUsd: Decimal | null
+    attempts: number | null
+  }
+
+  export type WalletFailedDebitSumAggregateOutputType = {
+    id: bigint | null
+    amountUsd: Decimal | null
+    attempts: number | null
+  }
+
+  export type WalletFailedDebitMinAggregateOutputType = {
+    id: bigint | null
+    organizationId: string | null
+    idempotencyKey: string | null
+    amountUsd: Decimal | null
+    requestId: string | null
+    error: string | null
+    status: string | null
+    attempts: number | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type WalletFailedDebitMaxAggregateOutputType = {
+    id: bigint | null
+    organizationId: string | null
+    idempotencyKey: string | null
+    amountUsd: Decimal | null
+    requestId: string | null
+    error: string | null
+    status: string | null
+    attempts: number | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type WalletFailedDebitCountAggregateOutputType = {
+    id: number
+    organizationId: number
+    idempotencyKey: number
+    amountUsd: number
+    requestId: number
+    error: number
+    status: number
+    attempts: number
+    createdAt: number
+    updatedAt: number
+    _all: number
+  }
+
+
+  export type WalletFailedDebitAvgAggregateInputType = {
+    id?: true
+    amountUsd?: true
+    attempts?: true
+  }
+
+  export type WalletFailedDebitSumAggregateInputType = {
+    id?: true
+    amountUsd?: true
+    attempts?: true
+  }
+
+  export type WalletFailedDebitMinAggregateInputType = {
+    id?: true
+    organizationId?: true
+    idempotencyKey?: true
+    amountUsd?: true
+    requestId?: true
+    error?: true
+    status?: true
+    attempts?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type WalletFailedDebitMaxAggregateInputType = {
+    id?: true
+    organizationId?: true
+    idempotencyKey?: true
+    amountUsd?: true
+    requestId?: true
+    error?: true
+    status?: true
+    attempts?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type WalletFailedDebitCountAggregateInputType = {
+    id?: true
+    organizationId?: true
+    idempotencyKey?: true
+    amountUsd?: true
+    requestId?: true
+    error?: true
+    status?: true
+    attempts?: true
+    createdAt?: true
+    updatedAt?: true
+    _all?: true
+  }
+
+  export type WalletFailedDebitAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which WalletFailedDebit to aggregate.
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletFailedDebits to fetch.
+     */
+    orderBy?: WalletFailedDebitOrderByWithRelationInput | WalletFailedDebitOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: WalletFailedDebitWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletFailedDebits from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletFailedDebits.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned WalletFailedDebits
+    **/
+    _count?: true | WalletFailedDebitCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to average
+    **/
+    _avg?: WalletFailedDebitAvgAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to sum
+    **/
+    _sum?: WalletFailedDebitSumAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: WalletFailedDebitMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: WalletFailedDebitMaxAggregateInputType
+  }
+
+  export type GetWalletFailedDebitAggregateType<T extends WalletFailedDebitAggregateArgs> = {
+        [P in keyof T & keyof AggregateWalletFailedDebit]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateWalletFailedDebit[P]>
+      : GetScalarType<T[P], AggregateWalletFailedDebit[P]>
+  }
+
+
+
+
+  export type WalletFailedDebitGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: WalletFailedDebitWhereInput
+    orderBy?: WalletFailedDebitOrderByWithAggregationInput | WalletFailedDebitOrderByWithAggregationInput[]
+    by: WalletFailedDebitScalarFieldEnum[] | WalletFailedDebitScalarFieldEnum
+    having?: WalletFailedDebitScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: WalletFailedDebitCountAggregateInputType | true
+    _avg?: WalletFailedDebitAvgAggregateInputType
+    _sum?: WalletFailedDebitSumAggregateInputType
+    _min?: WalletFailedDebitMinAggregateInputType
+    _max?: WalletFailedDebitMaxAggregateInputType
+  }
+
+  export type WalletFailedDebitGroupByOutputType = {
+    id: bigint
+    organizationId: string
+    idempotencyKey: string | null
+    amountUsd: Decimal
+    requestId: string | null
+    error: string | null
+    status: string
+    attempts: number
+    createdAt: Date
+    updatedAt: Date
+    _count: WalletFailedDebitCountAggregateOutputType | null
+    _avg: WalletFailedDebitAvgAggregateOutputType | null
+    _sum: WalletFailedDebitSumAggregateOutputType | null
+    _min: WalletFailedDebitMinAggregateOutputType | null
+    _max: WalletFailedDebitMaxAggregateOutputType | null
+  }
+
+  type GetWalletFailedDebitGroupByPayload<T extends WalletFailedDebitGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<WalletFailedDebitGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof WalletFailedDebitGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], WalletFailedDebitGroupByOutputType[P]>
+            : GetScalarType<T[P], WalletFailedDebitGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type WalletFailedDebitSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    idempotencyKey?: boolean
+    amountUsd?: boolean
+    requestId?: boolean
+    error?: boolean
+    status?: boolean
+    attempts?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["walletFailedDebit"]>
+
+  export type WalletFailedDebitSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    idempotencyKey?: boolean
+    amountUsd?: boolean
+    requestId?: boolean
+    error?: boolean
+    status?: boolean
+    attempts?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["walletFailedDebit"]>
+
+  export type WalletFailedDebitSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    idempotencyKey?: boolean
+    amountUsd?: boolean
+    requestId?: boolean
+    error?: boolean
+    status?: boolean
+    attempts?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["walletFailedDebit"]>
+
+  export type WalletFailedDebitSelectScalar = {
+    id?: boolean
+    organizationId?: boolean
+    idempotencyKey?: boolean
+    amountUsd?: boolean
+    requestId?: boolean
+    error?: boolean
+    status?: boolean
+    attempts?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }
+
+  export type WalletFailedDebitOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "idempotencyKey" | "amountUsd" | "requestId" | "error" | "status" | "attempts" | "createdAt" | "updatedAt", ExtArgs["result"]["walletFailedDebit"]>
+
+  export type $WalletFailedDebitPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "WalletFailedDebit"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: bigint
+      organizationId: string
+      idempotencyKey: string | null
+      amountUsd: Prisma.Decimal
+      requestId: string | null
+      error: string | null
+      status: string
+      attempts: number
+      createdAt: Date
+      updatedAt: Date
+    }, ExtArgs["result"]["walletFailedDebit"]>
+    composites: {}
+  }
+
+  type WalletFailedDebitGetPayload<S extends boolean | null | undefined | WalletFailedDebitDefaultArgs> = $Result.GetResult<Prisma.$WalletFailedDebitPayload, S>
+
+  type WalletFailedDebitCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<WalletFailedDebitFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: WalletFailedDebitCountAggregateInputType | true
+    }
+
+  export interface WalletFailedDebitDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['WalletFailedDebit'], meta: { name: 'WalletFailedDebit' } }
+    /**
+     * Find zero or one WalletFailedDebit that matches the filter.
+     * @param {WalletFailedDebitFindUniqueArgs} args - Arguments to find a WalletFailedDebit
+     * @example
+     * // Get one WalletFailedDebit
+     * const walletFailedDebit = await prisma.walletFailedDebit.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends WalletFailedDebitFindUniqueArgs>(args: SelectSubset<T, WalletFailedDebitFindUniqueArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one WalletFailedDebit that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {WalletFailedDebitFindUniqueOrThrowArgs} args - Arguments to find a WalletFailedDebit
+     * @example
+     * // Get one WalletFailedDebit
+     * const walletFailedDebit = await prisma.walletFailedDebit.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends WalletFailedDebitFindUniqueOrThrowArgs>(args: SelectSubset<T, WalletFailedDebitFindUniqueOrThrowArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first WalletFailedDebit that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitFindFirstArgs} args - Arguments to find a WalletFailedDebit
+     * @example
+     * // Get one WalletFailedDebit
+     * const walletFailedDebit = await prisma.walletFailedDebit.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends WalletFailedDebitFindFirstArgs>(args?: SelectSubset<T, WalletFailedDebitFindFirstArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first WalletFailedDebit that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitFindFirstOrThrowArgs} args - Arguments to find a WalletFailedDebit
+     * @example
+     * // Get one WalletFailedDebit
+     * const walletFailedDebit = await prisma.walletFailedDebit.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends WalletFailedDebitFindFirstOrThrowArgs>(args?: SelectSubset<T, WalletFailedDebitFindFirstOrThrowArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more WalletFailedDebits that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all WalletFailedDebits
+     * const walletFailedDebits = await prisma.walletFailedDebit.findMany()
+     * 
+     * // Get first 10 WalletFailedDebits
+     * const walletFailedDebits = await prisma.walletFailedDebit.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const walletFailedDebitWithIdOnly = await prisma.walletFailedDebit.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends WalletFailedDebitFindManyArgs>(args?: SelectSubset<T, WalletFailedDebitFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a WalletFailedDebit.
+     * @param {WalletFailedDebitCreateArgs} args - Arguments to create a WalletFailedDebit.
+     * @example
+     * // Create one WalletFailedDebit
+     * const WalletFailedDebit = await prisma.walletFailedDebit.create({
+     *   data: {
+     *     // ... data to create a WalletFailedDebit
+     *   }
+     * })
+     * 
+     */
+    create<T extends WalletFailedDebitCreateArgs>(args: SelectSubset<T, WalletFailedDebitCreateArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many WalletFailedDebits.
+     * @param {WalletFailedDebitCreateManyArgs} args - Arguments to create many WalletFailedDebits.
+     * @example
+     * // Create many WalletFailedDebits
+     * const walletFailedDebit = await prisma.walletFailedDebit.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends WalletFailedDebitCreateManyArgs>(args?: SelectSubset<T, WalletFailedDebitCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many WalletFailedDebits and returns the data saved in the database.
+     * @param {WalletFailedDebitCreateManyAndReturnArgs} args - Arguments to create many WalletFailedDebits.
+     * @example
+     * // Create many WalletFailedDebits
+     * const walletFailedDebit = await prisma.walletFailedDebit.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many WalletFailedDebits and only return the `id`
+     * const walletFailedDebitWithIdOnly = await prisma.walletFailedDebit.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends WalletFailedDebitCreateManyAndReturnArgs>(args?: SelectSubset<T, WalletFailedDebitCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a WalletFailedDebit.
+     * @param {WalletFailedDebitDeleteArgs} args - Arguments to delete one WalletFailedDebit.
+     * @example
+     * // Delete one WalletFailedDebit
+     * const WalletFailedDebit = await prisma.walletFailedDebit.delete({
+     *   where: {
+     *     // ... filter to delete one WalletFailedDebit
+     *   }
+     * })
+     * 
+     */
+    delete<T extends WalletFailedDebitDeleteArgs>(args: SelectSubset<T, WalletFailedDebitDeleteArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one WalletFailedDebit.
+     * @param {WalletFailedDebitUpdateArgs} args - Arguments to update one WalletFailedDebit.
+     * @example
+     * // Update one WalletFailedDebit
+     * const walletFailedDebit = await prisma.walletFailedDebit.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends WalletFailedDebitUpdateArgs>(args: SelectSubset<T, WalletFailedDebitUpdateArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more WalletFailedDebits.
+     * @param {WalletFailedDebitDeleteManyArgs} args - Arguments to filter WalletFailedDebits to delete.
+     * @example
+     * // Delete a few WalletFailedDebits
+     * const { count } = await prisma.walletFailedDebit.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends WalletFailedDebitDeleteManyArgs>(args?: SelectSubset<T, WalletFailedDebitDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more WalletFailedDebits.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many WalletFailedDebits
+     * const walletFailedDebit = await prisma.walletFailedDebit.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends WalletFailedDebitUpdateManyArgs>(args: SelectSubset<T, WalletFailedDebitUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more WalletFailedDebits and returns the data updated in the database.
+     * @param {WalletFailedDebitUpdateManyAndReturnArgs} args - Arguments to update many WalletFailedDebits.
+     * @example
+     * // Update many WalletFailedDebits
+     * const walletFailedDebit = await prisma.walletFailedDebit.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more WalletFailedDebits and only return the `id`
+     * const walletFailedDebitWithIdOnly = await prisma.walletFailedDebit.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends WalletFailedDebitUpdateManyAndReturnArgs>(args: SelectSubset<T, WalletFailedDebitUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one WalletFailedDebit.
+     * @param {WalletFailedDebitUpsertArgs} args - Arguments to update or create a WalletFailedDebit.
+     * @example
+     * // Update or create a WalletFailedDebit
+     * const walletFailedDebit = await prisma.walletFailedDebit.upsert({
+     *   create: {
+     *     // ... data to create a WalletFailedDebit
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the WalletFailedDebit we want to update
+     *   }
+     * })
+     */
+    upsert<T extends WalletFailedDebitUpsertArgs>(args: SelectSubset<T, WalletFailedDebitUpsertArgs<ExtArgs>>): Prisma__WalletFailedDebitClient<$Result.GetResult<Prisma.$WalletFailedDebitPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of WalletFailedDebits.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitCountArgs} args - Arguments to filter WalletFailedDebits to count.
+     * @example
+     * // Count the number of WalletFailedDebits
+     * const count = await prisma.walletFailedDebit.count({
+     *   where: {
+     *     // ... the filter for the WalletFailedDebits we want to count
+     *   }
+     * })
+    **/
+    count<T extends WalletFailedDebitCountArgs>(
+      args?: Subset<T, WalletFailedDebitCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], WalletFailedDebitCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a WalletFailedDebit.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends WalletFailedDebitAggregateArgs>(args: Subset<T, WalletFailedDebitAggregateArgs>): Prisma.PrismaPromise<GetWalletFailedDebitAggregateType<T>>
+
+    /**
+     * Group by WalletFailedDebit.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletFailedDebitGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends WalletFailedDebitGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: WalletFailedDebitGroupByArgs['orderBy'] }
+        : { orderBy?: WalletFailedDebitGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, WalletFailedDebitGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetWalletFailedDebitGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the WalletFailedDebit model
+   */
+  readonly fields: WalletFailedDebitFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for WalletFailedDebit.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__WalletFailedDebitClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the WalletFailedDebit model
+   */
+  interface WalletFailedDebitFieldRefs {
+    readonly id: FieldRef<"WalletFailedDebit", 'BigInt'>
+    readonly organizationId: FieldRef<"WalletFailedDebit", 'String'>
+    readonly idempotencyKey: FieldRef<"WalletFailedDebit", 'String'>
+    readonly amountUsd: FieldRef<"WalletFailedDebit", 'Decimal'>
+    readonly requestId: FieldRef<"WalletFailedDebit", 'String'>
+    readonly error: FieldRef<"WalletFailedDebit", 'String'>
+    readonly status: FieldRef<"WalletFailedDebit", 'String'>
+    readonly attempts: FieldRef<"WalletFailedDebit", 'Int'>
+    readonly createdAt: FieldRef<"WalletFailedDebit", 'DateTime'>
+    readonly updatedAt: FieldRef<"WalletFailedDebit", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * WalletFailedDebit findUnique
+   */
+  export type WalletFailedDebitFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletFailedDebit to fetch.
+     */
+    where: WalletFailedDebitWhereUniqueInput
+  }
+
+  /**
+   * WalletFailedDebit findUniqueOrThrow
+   */
+  export type WalletFailedDebitFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletFailedDebit to fetch.
+     */
+    where: WalletFailedDebitWhereUniqueInput
+  }
+
+  /**
+   * WalletFailedDebit findFirst
+   */
+  export type WalletFailedDebitFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletFailedDebit to fetch.
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletFailedDebits to fetch.
+     */
+    orderBy?: WalletFailedDebitOrderByWithRelationInput | WalletFailedDebitOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for WalletFailedDebits.
+     */
+    cursor?: WalletFailedDebitWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletFailedDebits from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletFailedDebits.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletFailedDebits.
+     */
+    distinct?: WalletFailedDebitScalarFieldEnum | WalletFailedDebitScalarFieldEnum[]
+  }
+
+  /**
+   * WalletFailedDebit findFirstOrThrow
+   */
+  export type WalletFailedDebitFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletFailedDebit to fetch.
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletFailedDebits to fetch.
+     */
+    orderBy?: WalletFailedDebitOrderByWithRelationInput | WalletFailedDebitOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for WalletFailedDebits.
+     */
+    cursor?: WalletFailedDebitWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletFailedDebits from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletFailedDebits.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletFailedDebits.
+     */
+    distinct?: WalletFailedDebitScalarFieldEnum | WalletFailedDebitScalarFieldEnum[]
+  }
+
+  /**
+   * WalletFailedDebit findMany
+   */
+  export type WalletFailedDebitFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletFailedDebits to fetch.
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletFailedDebits to fetch.
+     */
+    orderBy?: WalletFailedDebitOrderByWithRelationInput | WalletFailedDebitOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing WalletFailedDebits.
+     */
+    cursor?: WalletFailedDebitWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletFailedDebits from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletFailedDebits.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletFailedDebits.
+     */
+    distinct?: WalletFailedDebitScalarFieldEnum | WalletFailedDebitScalarFieldEnum[]
+  }
+
+  /**
+   * WalletFailedDebit create
+   */
+  export type WalletFailedDebitCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * The data needed to create a WalletFailedDebit.
+     */
+    data: XOR<WalletFailedDebitCreateInput, WalletFailedDebitUncheckedCreateInput>
+  }
+
+  /**
+   * WalletFailedDebit createMany
+   */
+  export type WalletFailedDebitCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many WalletFailedDebits.
+     */
+    data: WalletFailedDebitCreateManyInput | WalletFailedDebitCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * WalletFailedDebit createManyAndReturn
+   */
+  export type WalletFailedDebitCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * The data used to create many WalletFailedDebits.
+     */
+    data: WalletFailedDebitCreateManyInput | WalletFailedDebitCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * WalletFailedDebit update
+   */
+  export type WalletFailedDebitUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * The data needed to update a WalletFailedDebit.
+     */
+    data: XOR<WalletFailedDebitUpdateInput, WalletFailedDebitUncheckedUpdateInput>
+    /**
+     * Choose, which WalletFailedDebit to update.
+     */
+    where: WalletFailedDebitWhereUniqueInput
+  }
+
+  /**
+   * WalletFailedDebit updateMany
+   */
+  export type WalletFailedDebitUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update WalletFailedDebits.
+     */
+    data: XOR<WalletFailedDebitUpdateManyMutationInput, WalletFailedDebitUncheckedUpdateManyInput>
+    /**
+     * Filter which WalletFailedDebits to update
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * Limit how many WalletFailedDebits to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletFailedDebit updateManyAndReturn
+   */
+  export type WalletFailedDebitUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * The data used to update WalletFailedDebits.
+     */
+    data: XOR<WalletFailedDebitUpdateManyMutationInput, WalletFailedDebitUncheckedUpdateManyInput>
+    /**
+     * Filter which WalletFailedDebits to update
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * Limit how many WalletFailedDebits to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletFailedDebit upsert
+   */
+  export type WalletFailedDebitUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * The filter to search for the WalletFailedDebit to update in case it exists.
+     */
+    where: WalletFailedDebitWhereUniqueInput
+    /**
+     * In case the WalletFailedDebit found by the `where` argument doesn't exist, create a new WalletFailedDebit with this data.
+     */
+    create: XOR<WalletFailedDebitCreateInput, WalletFailedDebitUncheckedCreateInput>
+    /**
+     * In case the WalletFailedDebit was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<WalletFailedDebitUpdateInput, WalletFailedDebitUncheckedUpdateInput>
+  }
+
+  /**
+   * WalletFailedDebit delete
+   */
+  export type WalletFailedDebitDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+    /**
+     * Filter which WalletFailedDebit to delete.
+     */
+    where: WalletFailedDebitWhereUniqueInput
+  }
+
+  /**
+   * WalletFailedDebit deleteMany
+   */
+  export type WalletFailedDebitDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which WalletFailedDebits to delete
+     */
+    where?: WalletFailedDebitWhereInput
+    /**
+     * Limit how many WalletFailedDebits to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletFailedDebit without action
+   */
+  export type WalletFailedDebitDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletFailedDebit
+     */
+    select?: WalletFailedDebitSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletFailedDebit
+     */
+    omit?: WalletFailedDebitOmit<ExtArgs> | null
+  }
+
+
+  /**
+   * Model WalletGrant
+   */
+
+  export type AggregateWalletGrant = {
+    _count: WalletGrantCountAggregateOutputType | null
+    _avg: WalletGrantAvgAggregateOutputType | null
+    _sum: WalletGrantSumAggregateOutputType | null
+    _min: WalletGrantMinAggregateOutputType | null
+    _max: WalletGrantMaxAggregateOutputType | null
+  }
+
+  export type WalletGrantAvgAggregateOutputType = {
+    grantedUsd: Decimal | null
+    remainingUsd: Decimal | null
+  }
+
+  export type WalletGrantSumAggregateOutputType = {
+    grantedUsd: Decimal | null
+    remainingUsd: Decimal | null
+  }
+
+  export type WalletGrantMinAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    source: string | null
+    grantedUsd: Decimal | null
+    remainingUsd: Decimal | null
+    status: string | null
+    expiresAt: Date | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type WalletGrantMaxAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    source: string | null
+    grantedUsd: Decimal | null
+    remainingUsd: Decimal | null
+    status: string | null
+    expiresAt: Date | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type WalletGrantCountAggregateOutputType = {
+    id: number
+    organizationId: number
+    source: number
+    grantedUsd: number
+    remainingUsd: number
+    status: number
+    expiresAt: number
+    createdAt: number
+    updatedAt: number
+    _all: number
+  }
+
+
+  export type WalletGrantAvgAggregateInputType = {
+    grantedUsd?: true
+    remainingUsd?: true
+  }
+
+  export type WalletGrantSumAggregateInputType = {
+    grantedUsd?: true
+    remainingUsd?: true
+  }
+
+  export type WalletGrantMinAggregateInputType = {
+    id?: true
+    organizationId?: true
+    source?: true
+    grantedUsd?: true
+    remainingUsd?: true
+    status?: true
+    expiresAt?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type WalletGrantMaxAggregateInputType = {
+    id?: true
+    organizationId?: true
+    source?: true
+    grantedUsd?: true
+    remainingUsd?: true
+    status?: true
+    expiresAt?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type WalletGrantCountAggregateInputType = {
+    id?: true
+    organizationId?: true
+    source?: true
+    grantedUsd?: true
+    remainingUsd?: true
+    status?: true
+    expiresAt?: true
+    createdAt?: true
+    updatedAt?: true
+    _all?: true
+  }
+
+  export type WalletGrantAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which WalletGrant to aggregate.
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletGrants to fetch.
+     */
+    orderBy?: WalletGrantOrderByWithRelationInput | WalletGrantOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: WalletGrantWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletGrants from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletGrants.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned WalletGrants
+    **/
+    _count?: true | WalletGrantCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to average
+    **/
+    _avg?: WalletGrantAvgAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to sum
+    **/
+    _sum?: WalletGrantSumAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: WalletGrantMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: WalletGrantMaxAggregateInputType
+  }
+
+  export type GetWalletGrantAggregateType<T extends WalletGrantAggregateArgs> = {
+        [P in keyof T & keyof AggregateWalletGrant]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateWalletGrant[P]>
+      : GetScalarType<T[P], AggregateWalletGrant[P]>
+  }
+
+
+
+
+  export type WalletGrantGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: WalletGrantWhereInput
+    orderBy?: WalletGrantOrderByWithAggregationInput | WalletGrantOrderByWithAggregationInput[]
+    by: WalletGrantScalarFieldEnum[] | WalletGrantScalarFieldEnum
+    having?: WalletGrantScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: WalletGrantCountAggregateInputType | true
+    _avg?: WalletGrantAvgAggregateInputType
+    _sum?: WalletGrantSumAggregateInputType
+    _min?: WalletGrantMinAggregateInputType
+    _max?: WalletGrantMaxAggregateInputType
+  }
+
+  export type WalletGrantGroupByOutputType = {
+    id: string
+    organizationId: string
+    source: string
+    grantedUsd: Decimal
+    remainingUsd: Decimal
+    status: string
+    expiresAt: Date
+    createdAt: Date
+    updatedAt: Date
+    _count: WalletGrantCountAggregateOutputType | null
+    _avg: WalletGrantAvgAggregateOutputType | null
+    _sum: WalletGrantSumAggregateOutputType | null
+    _min: WalletGrantMinAggregateOutputType | null
+    _max: WalletGrantMaxAggregateOutputType | null
+  }
+
+  type GetWalletGrantGroupByPayload<T extends WalletGrantGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<WalletGrantGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof WalletGrantGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], WalletGrantGroupByOutputType[P]>
+            : GetScalarType<T[P], WalletGrantGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type WalletGrantSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    source?: boolean
+    grantedUsd?: boolean
+    remainingUsd?: boolean
+    status?: boolean
+    expiresAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["walletGrant"]>
+
+  export type WalletGrantSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    source?: boolean
+    grantedUsd?: boolean
+    remainingUsd?: boolean
+    status?: boolean
+    expiresAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["walletGrant"]>
+
+  export type WalletGrantSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    source?: boolean
+    grantedUsd?: boolean
+    remainingUsd?: boolean
+    status?: boolean
+    expiresAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["walletGrant"]>
+
+  export type WalletGrantSelectScalar = {
+    id?: boolean
+    organizationId?: boolean
+    source?: boolean
+    grantedUsd?: boolean
+    remainingUsd?: boolean
+    status?: boolean
+    expiresAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }
+
+  export type WalletGrantOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "source" | "grantedUsd" | "remainingUsd" | "status" | "expiresAt" | "createdAt" | "updatedAt", ExtArgs["result"]["walletGrant"]>
+
+  export type $WalletGrantPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "WalletGrant"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      organizationId: string
+      source: string
+      grantedUsd: Prisma.Decimal
+      remainingUsd: Prisma.Decimal
+      status: string
+      expiresAt: Date
+      createdAt: Date
+      updatedAt: Date
+    }, ExtArgs["result"]["walletGrant"]>
+    composites: {}
+  }
+
+  type WalletGrantGetPayload<S extends boolean | null | undefined | WalletGrantDefaultArgs> = $Result.GetResult<Prisma.$WalletGrantPayload, S>
+
+  type WalletGrantCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<WalletGrantFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: WalletGrantCountAggregateInputType | true
+    }
+
+  export interface WalletGrantDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['WalletGrant'], meta: { name: 'WalletGrant' } }
+    /**
+     * Find zero or one WalletGrant that matches the filter.
+     * @param {WalletGrantFindUniqueArgs} args - Arguments to find a WalletGrant
+     * @example
+     * // Get one WalletGrant
+     * const walletGrant = await prisma.walletGrant.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends WalletGrantFindUniqueArgs>(args: SelectSubset<T, WalletGrantFindUniqueArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one WalletGrant that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {WalletGrantFindUniqueOrThrowArgs} args - Arguments to find a WalletGrant
+     * @example
+     * // Get one WalletGrant
+     * const walletGrant = await prisma.walletGrant.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends WalletGrantFindUniqueOrThrowArgs>(args: SelectSubset<T, WalletGrantFindUniqueOrThrowArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first WalletGrant that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantFindFirstArgs} args - Arguments to find a WalletGrant
+     * @example
+     * // Get one WalletGrant
+     * const walletGrant = await prisma.walletGrant.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends WalletGrantFindFirstArgs>(args?: SelectSubset<T, WalletGrantFindFirstArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first WalletGrant that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantFindFirstOrThrowArgs} args - Arguments to find a WalletGrant
+     * @example
+     * // Get one WalletGrant
+     * const walletGrant = await prisma.walletGrant.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends WalletGrantFindFirstOrThrowArgs>(args?: SelectSubset<T, WalletGrantFindFirstOrThrowArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more WalletGrants that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all WalletGrants
+     * const walletGrants = await prisma.walletGrant.findMany()
+     * 
+     * // Get first 10 WalletGrants
+     * const walletGrants = await prisma.walletGrant.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const walletGrantWithIdOnly = await prisma.walletGrant.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends WalletGrantFindManyArgs>(args?: SelectSubset<T, WalletGrantFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a WalletGrant.
+     * @param {WalletGrantCreateArgs} args - Arguments to create a WalletGrant.
+     * @example
+     * // Create one WalletGrant
+     * const WalletGrant = await prisma.walletGrant.create({
+     *   data: {
+     *     // ... data to create a WalletGrant
+     *   }
+     * })
+     * 
+     */
+    create<T extends WalletGrantCreateArgs>(args: SelectSubset<T, WalletGrantCreateArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many WalletGrants.
+     * @param {WalletGrantCreateManyArgs} args - Arguments to create many WalletGrants.
+     * @example
+     * // Create many WalletGrants
+     * const walletGrant = await prisma.walletGrant.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends WalletGrantCreateManyArgs>(args?: SelectSubset<T, WalletGrantCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many WalletGrants and returns the data saved in the database.
+     * @param {WalletGrantCreateManyAndReturnArgs} args - Arguments to create many WalletGrants.
+     * @example
+     * // Create many WalletGrants
+     * const walletGrant = await prisma.walletGrant.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many WalletGrants and only return the `id`
+     * const walletGrantWithIdOnly = await prisma.walletGrant.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends WalletGrantCreateManyAndReturnArgs>(args?: SelectSubset<T, WalletGrantCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a WalletGrant.
+     * @param {WalletGrantDeleteArgs} args - Arguments to delete one WalletGrant.
+     * @example
+     * // Delete one WalletGrant
+     * const WalletGrant = await prisma.walletGrant.delete({
+     *   where: {
+     *     // ... filter to delete one WalletGrant
+     *   }
+     * })
+     * 
+     */
+    delete<T extends WalletGrantDeleteArgs>(args: SelectSubset<T, WalletGrantDeleteArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one WalletGrant.
+     * @param {WalletGrantUpdateArgs} args - Arguments to update one WalletGrant.
+     * @example
+     * // Update one WalletGrant
+     * const walletGrant = await prisma.walletGrant.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends WalletGrantUpdateArgs>(args: SelectSubset<T, WalletGrantUpdateArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more WalletGrants.
+     * @param {WalletGrantDeleteManyArgs} args - Arguments to filter WalletGrants to delete.
+     * @example
+     * // Delete a few WalletGrants
+     * const { count } = await prisma.walletGrant.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends WalletGrantDeleteManyArgs>(args?: SelectSubset<T, WalletGrantDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more WalletGrants.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many WalletGrants
+     * const walletGrant = await prisma.walletGrant.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends WalletGrantUpdateManyArgs>(args: SelectSubset<T, WalletGrantUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more WalletGrants and returns the data updated in the database.
+     * @param {WalletGrantUpdateManyAndReturnArgs} args - Arguments to update many WalletGrants.
+     * @example
+     * // Update many WalletGrants
+     * const walletGrant = await prisma.walletGrant.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more WalletGrants and only return the `id`
+     * const walletGrantWithIdOnly = await prisma.walletGrant.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends WalletGrantUpdateManyAndReturnArgs>(args: SelectSubset<T, WalletGrantUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one WalletGrant.
+     * @param {WalletGrantUpsertArgs} args - Arguments to update or create a WalletGrant.
+     * @example
+     * // Update or create a WalletGrant
+     * const walletGrant = await prisma.walletGrant.upsert({
+     *   create: {
+     *     // ... data to create a WalletGrant
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the WalletGrant we want to update
+     *   }
+     * })
+     */
+    upsert<T extends WalletGrantUpsertArgs>(args: SelectSubset<T, WalletGrantUpsertArgs<ExtArgs>>): Prisma__WalletGrantClient<$Result.GetResult<Prisma.$WalletGrantPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of WalletGrants.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantCountArgs} args - Arguments to filter WalletGrants to count.
+     * @example
+     * // Count the number of WalletGrants
+     * const count = await prisma.walletGrant.count({
+     *   where: {
+     *     // ... the filter for the WalletGrants we want to count
+     *   }
+     * })
+    **/
+    count<T extends WalletGrantCountArgs>(
+      args?: Subset<T, WalletGrantCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], WalletGrantCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a WalletGrant.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends WalletGrantAggregateArgs>(args: Subset<T, WalletGrantAggregateArgs>): Prisma.PrismaPromise<GetWalletGrantAggregateType<T>>
+
+    /**
+     * Group by WalletGrant.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {WalletGrantGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends WalletGrantGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: WalletGrantGroupByArgs['orderBy'] }
+        : { orderBy?: WalletGrantGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, WalletGrantGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetWalletGrantGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the WalletGrant model
+   */
+  readonly fields: WalletGrantFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for WalletGrant.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__WalletGrantClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the WalletGrant model
+   */
+  interface WalletGrantFieldRefs {
+    readonly id: FieldRef<"WalletGrant", 'String'>
+    readonly organizationId: FieldRef<"WalletGrant", 'String'>
+    readonly source: FieldRef<"WalletGrant", 'String'>
+    readonly grantedUsd: FieldRef<"WalletGrant", 'Decimal'>
+    readonly remainingUsd: FieldRef<"WalletGrant", 'Decimal'>
+    readonly status: FieldRef<"WalletGrant", 'String'>
+    readonly expiresAt: FieldRef<"WalletGrant", 'DateTime'>
+    readonly createdAt: FieldRef<"WalletGrant", 'DateTime'>
+    readonly updatedAt: FieldRef<"WalletGrant", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * WalletGrant findUnique
+   */
+  export type WalletGrantFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletGrant to fetch.
+     */
+    where: WalletGrantWhereUniqueInput
+  }
+
+  /**
+   * WalletGrant findUniqueOrThrow
+   */
+  export type WalletGrantFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletGrant to fetch.
+     */
+    where: WalletGrantWhereUniqueInput
+  }
+
+  /**
+   * WalletGrant findFirst
+   */
+  export type WalletGrantFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletGrant to fetch.
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletGrants to fetch.
+     */
+    orderBy?: WalletGrantOrderByWithRelationInput | WalletGrantOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for WalletGrants.
+     */
+    cursor?: WalletGrantWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletGrants from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletGrants.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletGrants.
+     */
+    distinct?: WalletGrantScalarFieldEnum | WalletGrantScalarFieldEnum[]
+  }
+
+  /**
+   * WalletGrant findFirstOrThrow
+   */
+  export type WalletGrantFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletGrant to fetch.
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletGrants to fetch.
+     */
+    orderBy?: WalletGrantOrderByWithRelationInput | WalletGrantOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for WalletGrants.
+     */
+    cursor?: WalletGrantWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletGrants from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletGrants.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletGrants.
+     */
+    distinct?: WalletGrantScalarFieldEnum | WalletGrantScalarFieldEnum[]
+  }
+
+  /**
+   * WalletGrant findMany
+   */
+  export type WalletGrantFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * Filter, which WalletGrants to fetch.
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of WalletGrants to fetch.
+     */
+    orderBy?: WalletGrantOrderByWithRelationInput | WalletGrantOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing WalletGrants.
+     */
+    cursor?: WalletGrantWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` WalletGrants from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` WalletGrants.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of WalletGrants.
+     */
+    distinct?: WalletGrantScalarFieldEnum | WalletGrantScalarFieldEnum[]
+  }
+
+  /**
+   * WalletGrant create
+   */
+  export type WalletGrantCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * The data needed to create a WalletGrant.
+     */
+    data: XOR<WalletGrantCreateInput, WalletGrantUncheckedCreateInput>
+  }
+
+  /**
+   * WalletGrant createMany
+   */
+  export type WalletGrantCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many WalletGrants.
+     */
+    data: WalletGrantCreateManyInput | WalletGrantCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * WalletGrant createManyAndReturn
+   */
+  export type WalletGrantCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * The data used to create many WalletGrants.
+     */
+    data: WalletGrantCreateManyInput | WalletGrantCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * WalletGrant update
+   */
+  export type WalletGrantUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * The data needed to update a WalletGrant.
+     */
+    data: XOR<WalletGrantUpdateInput, WalletGrantUncheckedUpdateInput>
+    /**
+     * Choose, which WalletGrant to update.
+     */
+    where: WalletGrantWhereUniqueInput
+  }
+
+  /**
+   * WalletGrant updateMany
+   */
+  export type WalletGrantUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update WalletGrants.
+     */
+    data: XOR<WalletGrantUpdateManyMutationInput, WalletGrantUncheckedUpdateManyInput>
+    /**
+     * Filter which WalletGrants to update
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * Limit how many WalletGrants to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletGrant updateManyAndReturn
+   */
+  export type WalletGrantUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * The data used to update WalletGrants.
+     */
+    data: XOR<WalletGrantUpdateManyMutationInput, WalletGrantUncheckedUpdateManyInput>
+    /**
+     * Filter which WalletGrants to update
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * Limit how many WalletGrants to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletGrant upsert
+   */
+  export type WalletGrantUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * The filter to search for the WalletGrant to update in case it exists.
+     */
+    where: WalletGrantWhereUniqueInput
+    /**
+     * In case the WalletGrant found by the `where` argument doesn't exist, create a new WalletGrant with this data.
+     */
+    create: XOR<WalletGrantCreateInput, WalletGrantUncheckedCreateInput>
+    /**
+     * In case the WalletGrant was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<WalletGrantUpdateInput, WalletGrantUncheckedUpdateInput>
+  }
+
+  /**
+   * WalletGrant delete
+   */
+  export type WalletGrantDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
+    /**
+     * Filter which WalletGrant to delete.
+     */
+    where: WalletGrantWhereUniqueInput
+  }
+
+  /**
+   * WalletGrant deleteMany
+   */
+  export type WalletGrantDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which WalletGrants to delete
+     */
+    where?: WalletGrantWhereInput
+    /**
+     * Limit how many WalletGrants to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * WalletGrant without action
+   */
+  export type WalletGrantDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the WalletGrant
+     */
+    select?: WalletGrantSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the WalletGrant
+     */
+    omit?: WalletGrantOmit<ExtArgs> | null
   }
 
 
@@ -110941,6 +118562,3373 @@ export namespace Prisma {
 
 
   /**
+   * Model DecisionRecord
+   */
+
+  export type AggregateDecisionRecord = {
+    _count: DecisionRecordCountAggregateOutputType | null
+    _min: DecisionRecordMinAggregateOutputType | null
+    _max: DecisionRecordMaxAggregateOutputType | null
+  }
+
+  export type DecisionRecordMinAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    userId: string | null
+    title: string | null
+    body: string | null
+    kind: string | null
+    status: string | null
+    evidenceLevel: string | null
+    rationale: string | null
+    supersedesId: string | null
+    decidedAt: Date | null
+    decidedBy: string | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type DecisionRecordMaxAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    userId: string | null
+    title: string | null
+    body: string | null
+    kind: string | null
+    status: string | null
+    evidenceLevel: string | null
+    rationale: string | null
+    supersedesId: string | null
+    decidedAt: Date | null
+    decidedBy: string | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type DecisionRecordCountAggregateOutputType = {
+    id: number
+    organizationId: number
+    userId: number
+    title: number
+    body: number
+    kind: number
+    status: number
+    evidenceLevel: number
+    rationale: number
+    context: number
+    metadata: number
+    supersedesId: number
+    decidedAt: number
+    decidedBy: number
+    createdAt: number
+    updatedAt: number
+    _all: number
+  }
+
+
+  export type DecisionRecordMinAggregateInputType = {
+    id?: true
+    organizationId?: true
+    userId?: true
+    title?: true
+    body?: true
+    kind?: true
+    status?: true
+    evidenceLevel?: true
+    rationale?: true
+    supersedesId?: true
+    decidedAt?: true
+    decidedBy?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type DecisionRecordMaxAggregateInputType = {
+    id?: true
+    organizationId?: true
+    userId?: true
+    title?: true
+    body?: true
+    kind?: true
+    status?: true
+    evidenceLevel?: true
+    rationale?: true
+    supersedesId?: true
+    decidedAt?: true
+    decidedBy?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type DecisionRecordCountAggregateInputType = {
+    id?: true
+    organizationId?: true
+    userId?: true
+    title?: true
+    body?: true
+    kind?: true
+    status?: true
+    evidenceLevel?: true
+    rationale?: true
+    context?: true
+    metadata?: true
+    supersedesId?: true
+    decidedAt?: true
+    decidedBy?: true
+    createdAt?: true
+    updatedAt?: true
+    _all?: true
+  }
+
+  export type DecisionRecordAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which DecisionRecord to aggregate.
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of DecisionRecords to fetch.
+     */
+    orderBy?: DecisionRecordOrderByWithRelationInput | DecisionRecordOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: DecisionRecordWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` DecisionRecords from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` DecisionRecords.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned DecisionRecords
+    **/
+    _count?: true | DecisionRecordCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: DecisionRecordMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: DecisionRecordMaxAggregateInputType
+  }
+
+  export type GetDecisionRecordAggregateType<T extends DecisionRecordAggregateArgs> = {
+        [P in keyof T & keyof AggregateDecisionRecord]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateDecisionRecord[P]>
+      : GetScalarType<T[P], AggregateDecisionRecord[P]>
+  }
+
+
+
+
+  export type DecisionRecordGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: DecisionRecordWhereInput
+    orderBy?: DecisionRecordOrderByWithAggregationInput | DecisionRecordOrderByWithAggregationInput[]
+    by: DecisionRecordScalarFieldEnum[] | DecisionRecordScalarFieldEnum
+    having?: DecisionRecordScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: DecisionRecordCountAggregateInputType | true
+    _min?: DecisionRecordMinAggregateInputType
+    _max?: DecisionRecordMaxAggregateInputType
+  }
+
+  export type DecisionRecordGroupByOutputType = {
+    id: string
+    organizationId: string
+    userId: string | null
+    title: string
+    body: string | null
+    kind: string
+    status: string
+    evidenceLevel: string
+    rationale: string | null
+    context: JsonValue
+    metadata: JsonValue
+    supersedesId: string | null
+    decidedAt: Date | null
+    decidedBy: string | null
+    createdAt: Date
+    updatedAt: Date
+    _count: DecisionRecordCountAggregateOutputType | null
+    _min: DecisionRecordMinAggregateOutputType | null
+    _max: DecisionRecordMaxAggregateOutputType | null
+  }
+
+  type GetDecisionRecordGroupByPayload<T extends DecisionRecordGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<DecisionRecordGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof DecisionRecordGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], DecisionRecordGroupByOutputType[P]>
+            : GetScalarType<T[P], DecisionRecordGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type DecisionRecordSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    title?: boolean
+    body?: boolean
+    kind?: boolean
+    status?: boolean
+    evidenceLevel?: boolean
+    rationale?: boolean
+    context?: boolean
+    metadata?: boolean
+    supersedesId?: boolean
+    decidedAt?: boolean
+    decidedBy?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["decisionRecord"]>
+
+  export type DecisionRecordSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    title?: boolean
+    body?: boolean
+    kind?: boolean
+    status?: boolean
+    evidenceLevel?: boolean
+    rationale?: boolean
+    context?: boolean
+    metadata?: boolean
+    supersedesId?: boolean
+    decidedAt?: boolean
+    decidedBy?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["decisionRecord"]>
+
+  export type DecisionRecordSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    title?: boolean
+    body?: boolean
+    kind?: boolean
+    status?: boolean
+    evidenceLevel?: boolean
+    rationale?: boolean
+    context?: boolean
+    metadata?: boolean
+    supersedesId?: boolean
+    decidedAt?: boolean
+    decidedBy?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["decisionRecord"]>
+
+  export type DecisionRecordSelectScalar = {
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    title?: boolean
+    body?: boolean
+    kind?: boolean
+    status?: boolean
+    evidenceLevel?: boolean
+    rationale?: boolean
+    context?: boolean
+    metadata?: boolean
+    supersedesId?: boolean
+    decidedAt?: boolean
+    decidedBy?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }
+
+  export type DecisionRecordOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "userId" | "title" | "body" | "kind" | "status" | "evidenceLevel" | "rationale" | "context" | "metadata" | "supersedesId" | "decidedAt" | "decidedBy" | "createdAt" | "updatedAt", ExtArgs["result"]["decisionRecord"]>
+
+  export type $DecisionRecordPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "DecisionRecord"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      organizationId: string
+      userId: string | null
+      title: string
+      body: string | null
+      kind: string
+      status: string
+      evidenceLevel: string
+      rationale: string | null
+      context: Prisma.JsonValue
+      metadata: Prisma.JsonValue
+      supersedesId: string | null
+      decidedAt: Date | null
+      decidedBy: string | null
+      createdAt: Date
+      updatedAt: Date
+    }, ExtArgs["result"]["decisionRecord"]>
+    composites: {}
+  }
+
+  type DecisionRecordGetPayload<S extends boolean | null | undefined | DecisionRecordDefaultArgs> = $Result.GetResult<Prisma.$DecisionRecordPayload, S>
+
+  type DecisionRecordCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<DecisionRecordFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: DecisionRecordCountAggregateInputType | true
+    }
+
+  export interface DecisionRecordDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['DecisionRecord'], meta: { name: 'DecisionRecord' } }
+    /**
+     * Find zero or one DecisionRecord that matches the filter.
+     * @param {DecisionRecordFindUniqueArgs} args - Arguments to find a DecisionRecord
+     * @example
+     * // Get one DecisionRecord
+     * const decisionRecord = await prisma.decisionRecord.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends DecisionRecordFindUniqueArgs>(args: SelectSubset<T, DecisionRecordFindUniqueArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one DecisionRecord that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {DecisionRecordFindUniqueOrThrowArgs} args - Arguments to find a DecisionRecord
+     * @example
+     * // Get one DecisionRecord
+     * const decisionRecord = await prisma.decisionRecord.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends DecisionRecordFindUniqueOrThrowArgs>(args: SelectSubset<T, DecisionRecordFindUniqueOrThrowArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first DecisionRecord that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordFindFirstArgs} args - Arguments to find a DecisionRecord
+     * @example
+     * // Get one DecisionRecord
+     * const decisionRecord = await prisma.decisionRecord.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends DecisionRecordFindFirstArgs>(args?: SelectSubset<T, DecisionRecordFindFirstArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first DecisionRecord that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordFindFirstOrThrowArgs} args - Arguments to find a DecisionRecord
+     * @example
+     * // Get one DecisionRecord
+     * const decisionRecord = await prisma.decisionRecord.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends DecisionRecordFindFirstOrThrowArgs>(args?: SelectSubset<T, DecisionRecordFindFirstOrThrowArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more DecisionRecords that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all DecisionRecords
+     * const decisionRecords = await prisma.decisionRecord.findMany()
+     * 
+     * // Get first 10 DecisionRecords
+     * const decisionRecords = await prisma.decisionRecord.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const decisionRecordWithIdOnly = await prisma.decisionRecord.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends DecisionRecordFindManyArgs>(args?: SelectSubset<T, DecisionRecordFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a DecisionRecord.
+     * @param {DecisionRecordCreateArgs} args - Arguments to create a DecisionRecord.
+     * @example
+     * // Create one DecisionRecord
+     * const DecisionRecord = await prisma.decisionRecord.create({
+     *   data: {
+     *     // ... data to create a DecisionRecord
+     *   }
+     * })
+     * 
+     */
+    create<T extends DecisionRecordCreateArgs>(args: SelectSubset<T, DecisionRecordCreateArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many DecisionRecords.
+     * @param {DecisionRecordCreateManyArgs} args - Arguments to create many DecisionRecords.
+     * @example
+     * // Create many DecisionRecords
+     * const decisionRecord = await prisma.decisionRecord.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends DecisionRecordCreateManyArgs>(args?: SelectSubset<T, DecisionRecordCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many DecisionRecords and returns the data saved in the database.
+     * @param {DecisionRecordCreateManyAndReturnArgs} args - Arguments to create many DecisionRecords.
+     * @example
+     * // Create many DecisionRecords
+     * const decisionRecord = await prisma.decisionRecord.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many DecisionRecords and only return the `id`
+     * const decisionRecordWithIdOnly = await prisma.decisionRecord.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends DecisionRecordCreateManyAndReturnArgs>(args?: SelectSubset<T, DecisionRecordCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a DecisionRecord.
+     * @param {DecisionRecordDeleteArgs} args - Arguments to delete one DecisionRecord.
+     * @example
+     * // Delete one DecisionRecord
+     * const DecisionRecord = await prisma.decisionRecord.delete({
+     *   where: {
+     *     // ... filter to delete one DecisionRecord
+     *   }
+     * })
+     * 
+     */
+    delete<T extends DecisionRecordDeleteArgs>(args: SelectSubset<T, DecisionRecordDeleteArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one DecisionRecord.
+     * @param {DecisionRecordUpdateArgs} args - Arguments to update one DecisionRecord.
+     * @example
+     * // Update one DecisionRecord
+     * const decisionRecord = await prisma.decisionRecord.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends DecisionRecordUpdateArgs>(args: SelectSubset<T, DecisionRecordUpdateArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more DecisionRecords.
+     * @param {DecisionRecordDeleteManyArgs} args - Arguments to filter DecisionRecords to delete.
+     * @example
+     * // Delete a few DecisionRecords
+     * const { count } = await prisma.decisionRecord.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends DecisionRecordDeleteManyArgs>(args?: SelectSubset<T, DecisionRecordDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more DecisionRecords.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many DecisionRecords
+     * const decisionRecord = await prisma.decisionRecord.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends DecisionRecordUpdateManyArgs>(args: SelectSubset<T, DecisionRecordUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more DecisionRecords and returns the data updated in the database.
+     * @param {DecisionRecordUpdateManyAndReturnArgs} args - Arguments to update many DecisionRecords.
+     * @example
+     * // Update many DecisionRecords
+     * const decisionRecord = await prisma.decisionRecord.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more DecisionRecords and only return the `id`
+     * const decisionRecordWithIdOnly = await prisma.decisionRecord.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends DecisionRecordUpdateManyAndReturnArgs>(args: SelectSubset<T, DecisionRecordUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one DecisionRecord.
+     * @param {DecisionRecordUpsertArgs} args - Arguments to update or create a DecisionRecord.
+     * @example
+     * // Update or create a DecisionRecord
+     * const decisionRecord = await prisma.decisionRecord.upsert({
+     *   create: {
+     *     // ... data to create a DecisionRecord
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the DecisionRecord we want to update
+     *   }
+     * })
+     */
+    upsert<T extends DecisionRecordUpsertArgs>(args: SelectSubset<T, DecisionRecordUpsertArgs<ExtArgs>>): Prisma__DecisionRecordClient<$Result.GetResult<Prisma.$DecisionRecordPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of DecisionRecords.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordCountArgs} args - Arguments to filter DecisionRecords to count.
+     * @example
+     * // Count the number of DecisionRecords
+     * const count = await prisma.decisionRecord.count({
+     *   where: {
+     *     // ... the filter for the DecisionRecords we want to count
+     *   }
+     * })
+    **/
+    count<T extends DecisionRecordCountArgs>(
+      args?: Subset<T, DecisionRecordCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], DecisionRecordCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a DecisionRecord.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends DecisionRecordAggregateArgs>(args: Subset<T, DecisionRecordAggregateArgs>): Prisma.PrismaPromise<GetDecisionRecordAggregateType<T>>
+
+    /**
+     * Group by DecisionRecord.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {DecisionRecordGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends DecisionRecordGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: DecisionRecordGroupByArgs['orderBy'] }
+        : { orderBy?: DecisionRecordGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, DecisionRecordGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetDecisionRecordGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the DecisionRecord model
+   */
+  readonly fields: DecisionRecordFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for DecisionRecord.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__DecisionRecordClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the DecisionRecord model
+   */
+  interface DecisionRecordFieldRefs {
+    readonly id: FieldRef<"DecisionRecord", 'String'>
+    readonly organizationId: FieldRef<"DecisionRecord", 'String'>
+    readonly userId: FieldRef<"DecisionRecord", 'String'>
+    readonly title: FieldRef<"DecisionRecord", 'String'>
+    readonly body: FieldRef<"DecisionRecord", 'String'>
+    readonly kind: FieldRef<"DecisionRecord", 'String'>
+    readonly status: FieldRef<"DecisionRecord", 'String'>
+    readonly evidenceLevel: FieldRef<"DecisionRecord", 'String'>
+    readonly rationale: FieldRef<"DecisionRecord", 'String'>
+    readonly context: FieldRef<"DecisionRecord", 'Json'>
+    readonly metadata: FieldRef<"DecisionRecord", 'Json'>
+    readonly supersedesId: FieldRef<"DecisionRecord", 'String'>
+    readonly decidedAt: FieldRef<"DecisionRecord", 'DateTime'>
+    readonly decidedBy: FieldRef<"DecisionRecord", 'String'>
+    readonly createdAt: FieldRef<"DecisionRecord", 'DateTime'>
+    readonly updatedAt: FieldRef<"DecisionRecord", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * DecisionRecord findUnique
+   */
+  export type DecisionRecordFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * Filter, which DecisionRecord to fetch.
+     */
+    where: DecisionRecordWhereUniqueInput
+  }
+
+  /**
+   * DecisionRecord findUniqueOrThrow
+   */
+  export type DecisionRecordFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * Filter, which DecisionRecord to fetch.
+     */
+    where: DecisionRecordWhereUniqueInput
+  }
+
+  /**
+   * DecisionRecord findFirst
+   */
+  export type DecisionRecordFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * Filter, which DecisionRecord to fetch.
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of DecisionRecords to fetch.
+     */
+    orderBy?: DecisionRecordOrderByWithRelationInput | DecisionRecordOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for DecisionRecords.
+     */
+    cursor?: DecisionRecordWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` DecisionRecords from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` DecisionRecords.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of DecisionRecords.
+     */
+    distinct?: DecisionRecordScalarFieldEnum | DecisionRecordScalarFieldEnum[]
+  }
+
+  /**
+   * DecisionRecord findFirstOrThrow
+   */
+  export type DecisionRecordFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * Filter, which DecisionRecord to fetch.
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of DecisionRecords to fetch.
+     */
+    orderBy?: DecisionRecordOrderByWithRelationInput | DecisionRecordOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for DecisionRecords.
+     */
+    cursor?: DecisionRecordWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` DecisionRecords from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` DecisionRecords.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of DecisionRecords.
+     */
+    distinct?: DecisionRecordScalarFieldEnum | DecisionRecordScalarFieldEnum[]
+  }
+
+  /**
+   * DecisionRecord findMany
+   */
+  export type DecisionRecordFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * Filter, which DecisionRecords to fetch.
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of DecisionRecords to fetch.
+     */
+    orderBy?: DecisionRecordOrderByWithRelationInput | DecisionRecordOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing DecisionRecords.
+     */
+    cursor?: DecisionRecordWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` DecisionRecords from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` DecisionRecords.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of DecisionRecords.
+     */
+    distinct?: DecisionRecordScalarFieldEnum | DecisionRecordScalarFieldEnum[]
+  }
+
+  /**
+   * DecisionRecord create
+   */
+  export type DecisionRecordCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * The data needed to create a DecisionRecord.
+     */
+    data: XOR<DecisionRecordCreateInput, DecisionRecordUncheckedCreateInput>
+  }
+
+  /**
+   * DecisionRecord createMany
+   */
+  export type DecisionRecordCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many DecisionRecords.
+     */
+    data: DecisionRecordCreateManyInput | DecisionRecordCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * DecisionRecord createManyAndReturn
+   */
+  export type DecisionRecordCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * The data used to create many DecisionRecords.
+     */
+    data: DecisionRecordCreateManyInput | DecisionRecordCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * DecisionRecord update
+   */
+  export type DecisionRecordUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * The data needed to update a DecisionRecord.
+     */
+    data: XOR<DecisionRecordUpdateInput, DecisionRecordUncheckedUpdateInput>
+    /**
+     * Choose, which DecisionRecord to update.
+     */
+    where: DecisionRecordWhereUniqueInput
+  }
+
+  /**
+   * DecisionRecord updateMany
+   */
+  export type DecisionRecordUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update DecisionRecords.
+     */
+    data: XOR<DecisionRecordUpdateManyMutationInput, DecisionRecordUncheckedUpdateManyInput>
+    /**
+     * Filter which DecisionRecords to update
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * Limit how many DecisionRecords to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * DecisionRecord updateManyAndReturn
+   */
+  export type DecisionRecordUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * The data used to update DecisionRecords.
+     */
+    data: XOR<DecisionRecordUpdateManyMutationInput, DecisionRecordUncheckedUpdateManyInput>
+    /**
+     * Filter which DecisionRecords to update
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * Limit how many DecisionRecords to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * DecisionRecord upsert
+   */
+  export type DecisionRecordUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * The filter to search for the DecisionRecord to update in case it exists.
+     */
+    where: DecisionRecordWhereUniqueInput
+    /**
+     * In case the DecisionRecord found by the `where` argument doesn't exist, create a new DecisionRecord with this data.
+     */
+    create: XOR<DecisionRecordCreateInput, DecisionRecordUncheckedCreateInput>
+    /**
+     * In case the DecisionRecord was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<DecisionRecordUpdateInput, DecisionRecordUncheckedUpdateInput>
+  }
+
+  /**
+   * DecisionRecord delete
+   */
+  export type DecisionRecordDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+    /**
+     * Filter which DecisionRecord to delete.
+     */
+    where: DecisionRecordWhereUniqueInput
+  }
+
+  /**
+   * DecisionRecord deleteMany
+   */
+  export type DecisionRecordDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which DecisionRecords to delete
+     */
+    where?: DecisionRecordWhereInput
+    /**
+     * Limit how many DecisionRecords to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * DecisionRecord without action
+   */
+  export type DecisionRecordDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the DecisionRecord
+     */
+    select?: DecisionRecordSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the DecisionRecord
+     */
+    omit?: DecisionRecordOmit<ExtArgs> | null
+  }
+
+
+  /**
+   * Model Agent
+   */
+
+  export type AggregateAgent = {
+    _count: AgentCountAggregateOutputType | null
+    _min: AgentMinAggregateOutputType | null
+    _max: AgentMaxAggregateOutputType | null
+  }
+
+  export type AgentMinAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    userId: string | null
+    name: string | null
+    description: string | null
+    model: string | null
+    instructions: string | null
+    strategy: string | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type AgentMaxAggregateOutputType = {
+    id: string | null
+    organizationId: string | null
+    userId: string | null
+    name: string | null
+    description: string | null
+    model: string | null
+    instructions: string | null
+    strategy: string | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type AgentCountAggregateOutputType = {
+    id: number
+    organizationId: number
+    userId: number
+    name: number
+    description: number
+    model: number
+    instructions: number
+    tools: number
+    strategy: number
+    metadata: number
+    createdAt: number
+    updatedAt: number
+    _all: number
+  }
+
+
+  export type AgentMinAggregateInputType = {
+    id?: true
+    organizationId?: true
+    userId?: true
+    name?: true
+    description?: true
+    model?: true
+    instructions?: true
+    strategy?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type AgentMaxAggregateInputType = {
+    id?: true
+    organizationId?: true
+    userId?: true
+    name?: true
+    description?: true
+    model?: true
+    instructions?: true
+    strategy?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type AgentCountAggregateInputType = {
+    id?: true
+    organizationId?: true
+    userId?: true
+    name?: true
+    description?: true
+    model?: true
+    instructions?: true
+    tools?: true
+    strategy?: true
+    metadata?: true
+    createdAt?: true
+    updatedAt?: true
+    _all?: true
+  }
+
+  export type AgentAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which Agent to aggregate.
+     */
+    where?: AgentWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of Agents to fetch.
+     */
+    orderBy?: AgentOrderByWithRelationInput | AgentOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: AgentWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` Agents from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` Agents.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned Agents
+    **/
+    _count?: true | AgentCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: AgentMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: AgentMaxAggregateInputType
+  }
+
+  export type GetAgentAggregateType<T extends AgentAggregateArgs> = {
+        [P in keyof T & keyof AggregateAgent]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateAgent[P]>
+      : GetScalarType<T[P], AggregateAgent[P]>
+  }
+
+
+
+
+  export type AgentGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: AgentWhereInput
+    orderBy?: AgentOrderByWithAggregationInput | AgentOrderByWithAggregationInput[]
+    by: AgentScalarFieldEnum[] | AgentScalarFieldEnum
+    having?: AgentScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: AgentCountAggregateInputType | true
+    _min?: AgentMinAggregateInputType
+    _max?: AgentMaxAggregateInputType
+  }
+
+  export type AgentGroupByOutputType = {
+    id: string
+    organizationId: string
+    userId: string | null
+    name: string
+    description: string | null
+    model: string
+    instructions: string | null
+    tools: JsonValue
+    strategy: string | null
+    metadata: JsonValue
+    createdAt: Date
+    updatedAt: Date
+    _count: AgentCountAggregateOutputType | null
+    _min: AgentMinAggregateOutputType | null
+    _max: AgentMaxAggregateOutputType | null
+  }
+
+  type GetAgentGroupByPayload<T extends AgentGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<AgentGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof AgentGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], AgentGroupByOutputType[P]>
+            : GetScalarType<T[P], AgentGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type AgentSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    name?: boolean
+    description?: boolean
+    model?: boolean
+    instructions?: boolean
+    tools?: boolean
+    strategy?: boolean
+    metadata?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["agent"]>
+
+  export type AgentSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    name?: boolean
+    description?: boolean
+    model?: boolean
+    instructions?: boolean
+    tools?: boolean
+    strategy?: boolean
+    metadata?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["agent"]>
+
+  export type AgentSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    name?: boolean
+    description?: boolean
+    model?: boolean
+    instructions?: boolean
+    tools?: boolean
+    strategy?: boolean
+    metadata?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["agent"]>
+
+  export type AgentSelectScalar = {
+    id?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    name?: boolean
+    description?: boolean
+    model?: boolean
+    instructions?: boolean
+    tools?: boolean
+    strategy?: boolean
+    metadata?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }
+
+  export type AgentOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "organizationId" | "userId" | "name" | "description" | "model" | "instructions" | "tools" | "strategy" | "metadata" | "createdAt" | "updatedAt", ExtArgs["result"]["agent"]>
+
+  export type $AgentPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "Agent"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      organizationId: string
+      userId: string | null
+      name: string
+      description: string | null
+      model: string
+      instructions: string | null
+      tools: Prisma.JsonValue
+      strategy: string | null
+      metadata: Prisma.JsonValue
+      createdAt: Date
+      updatedAt: Date
+    }, ExtArgs["result"]["agent"]>
+    composites: {}
+  }
+
+  type AgentGetPayload<S extends boolean | null | undefined | AgentDefaultArgs> = $Result.GetResult<Prisma.$AgentPayload, S>
+
+  type AgentCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<AgentFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: AgentCountAggregateInputType | true
+    }
+
+  export interface AgentDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['Agent'], meta: { name: 'Agent' } }
+    /**
+     * Find zero or one Agent that matches the filter.
+     * @param {AgentFindUniqueArgs} args - Arguments to find a Agent
+     * @example
+     * // Get one Agent
+     * const agent = await prisma.agent.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends AgentFindUniqueArgs>(args: SelectSubset<T, AgentFindUniqueArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one Agent that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {AgentFindUniqueOrThrowArgs} args - Arguments to find a Agent
+     * @example
+     * // Get one Agent
+     * const agent = await prisma.agent.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends AgentFindUniqueOrThrowArgs>(args: SelectSubset<T, AgentFindUniqueOrThrowArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first Agent that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentFindFirstArgs} args - Arguments to find a Agent
+     * @example
+     * // Get one Agent
+     * const agent = await prisma.agent.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends AgentFindFirstArgs>(args?: SelectSubset<T, AgentFindFirstArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first Agent that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentFindFirstOrThrowArgs} args - Arguments to find a Agent
+     * @example
+     * // Get one Agent
+     * const agent = await prisma.agent.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends AgentFindFirstOrThrowArgs>(args?: SelectSubset<T, AgentFindFirstOrThrowArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more Agents that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all Agents
+     * const agents = await prisma.agent.findMany()
+     * 
+     * // Get first 10 Agents
+     * const agents = await prisma.agent.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const agentWithIdOnly = await prisma.agent.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends AgentFindManyArgs>(args?: SelectSubset<T, AgentFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a Agent.
+     * @param {AgentCreateArgs} args - Arguments to create a Agent.
+     * @example
+     * // Create one Agent
+     * const Agent = await prisma.agent.create({
+     *   data: {
+     *     // ... data to create a Agent
+     *   }
+     * })
+     * 
+     */
+    create<T extends AgentCreateArgs>(args: SelectSubset<T, AgentCreateArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many Agents.
+     * @param {AgentCreateManyArgs} args - Arguments to create many Agents.
+     * @example
+     * // Create many Agents
+     * const agent = await prisma.agent.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends AgentCreateManyArgs>(args?: SelectSubset<T, AgentCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many Agents and returns the data saved in the database.
+     * @param {AgentCreateManyAndReturnArgs} args - Arguments to create many Agents.
+     * @example
+     * // Create many Agents
+     * const agent = await prisma.agent.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many Agents and only return the `id`
+     * const agentWithIdOnly = await prisma.agent.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends AgentCreateManyAndReturnArgs>(args?: SelectSubset<T, AgentCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a Agent.
+     * @param {AgentDeleteArgs} args - Arguments to delete one Agent.
+     * @example
+     * // Delete one Agent
+     * const Agent = await prisma.agent.delete({
+     *   where: {
+     *     // ... filter to delete one Agent
+     *   }
+     * })
+     * 
+     */
+    delete<T extends AgentDeleteArgs>(args: SelectSubset<T, AgentDeleteArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one Agent.
+     * @param {AgentUpdateArgs} args - Arguments to update one Agent.
+     * @example
+     * // Update one Agent
+     * const agent = await prisma.agent.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends AgentUpdateArgs>(args: SelectSubset<T, AgentUpdateArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more Agents.
+     * @param {AgentDeleteManyArgs} args - Arguments to filter Agents to delete.
+     * @example
+     * // Delete a few Agents
+     * const { count } = await prisma.agent.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends AgentDeleteManyArgs>(args?: SelectSubset<T, AgentDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more Agents.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many Agents
+     * const agent = await prisma.agent.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends AgentUpdateManyArgs>(args: SelectSubset<T, AgentUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more Agents and returns the data updated in the database.
+     * @param {AgentUpdateManyAndReturnArgs} args - Arguments to update many Agents.
+     * @example
+     * // Update many Agents
+     * const agent = await prisma.agent.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more Agents and only return the `id`
+     * const agentWithIdOnly = await prisma.agent.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends AgentUpdateManyAndReturnArgs>(args: SelectSubset<T, AgentUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one Agent.
+     * @param {AgentUpsertArgs} args - Arguments to update or create a Agent.
+     * @example
+     * // Update or create a Agent
+     * const agent = await prisma.agent.upsert({
+     *   create: {
+     *     // ... data to create a Agent
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the Agent we want to update
+     *   }
+     * })
+     */
+    upsert<T extends AgentUpsertArgs>(args: SelectSubset<T, AgentUpsertArgs<ExtArgs>>): Prisma__AgentClient<$Result.GetResult<Prisma.$AgentPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of Agents.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentCountArgs} args - Arguments to filter Agents to count.
+     * @example
+     * // Count the number of Agents
+     * const count = await prisma.agent.count({
+     *   where: {
+     *     // ... the filter for the Agents we want to count
+     *   }
+     * })
+    **/
+    count<T extends AgentCountArgs>(
+      args?: Subset<T, AgentCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], AgentCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a Agent.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends AgentAggregateArgs>(args: Subset<T, AgentAggregateArgs>): Prisma.PrismaPromise<GetAgentAggregateType<T>>
+
+    /**
+     * Group by Agent.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends AgentGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: AgentGroupByArgs['orderBy'] }
+        : { orderBy?: AgentGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, AgentGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetAgentGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the Agent model
+   */
+  readonly fields: AgentFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for Agent.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__AgentClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the Agent model
+   */
+  interface AgentFieldRefs {
+    readonly id: FieldRef<"Agent", 'String'>
+    readonly organizationId: FieldRef<"Agent", 'String'>
+    readonly userId: FieldRef<"Agent", 'String'>
+    readonly name: FieldRef<"Agent", 'String'>
+    readonly description: FieldRef<"Agent", 'String'>
+    readonly model: FieldRef<"Agent", 'String'>
+    readonly instructions: FieldRef<"Agent", 'String'>
+    readonly tools: FieldRef<"Agent", 'Json'>
+    readonly strategy: FieldRef<"Agent", 'String'>
+    readonly metadata: FieldRef<"Agent", 'Json'>
+    readonly createdAt: FieldRef<"Agent", 'DateTime'>
+    readonly updatedAt: FieldRef<"Agent", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * Agent findUnique
+   */
+  export type AgentFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * Filter, which Agent to fetch.
+     */
+    where: AgentWhereUniqueInput
+  }
+
+  /**
+   * Agent findUniqueOrThrow
+   */
+  export type AgentFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * Filter, which Agent to fetch.
+     */
+    where: AgentWhereUniqueInput
+  }
+
+  /**
+   * Agent findFirst
+   */
+  export type AgentFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * Filter, which Agent to fetch.
+     */
+    where?: AgentWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of Agents to fetch.
+     */
+    orderBy?: AgentOrderByWithRelationInput | AgentOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for Agents.
+     */
+    cursor?: AgentWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` Agents from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` Agents.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of Agents.
+     */
+    distinct?: AgentScalarFieldEnum | AgentScalarFieldEnum[]
+  }
+
+  /**
+   * Agent findFirstOrThrow
+   */
+  export type AgentFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * Filter, which Agent to fetch.
+     */
+    where?: AgentWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of Agents to fetch.
+     */
+    orderBy?: AgentOrderByWithRelationInput | AgentOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for Agents.
+     */
+    cursor?: AgentWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` Agents from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` Agents.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of Agents.
+     */
+    distinct?: AgentScalarFieldEnum | AgentScalarFieldEnum[]
+  }
+
+  /**
+   * Agent findMany
+   */
+  export type AgentFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * Filter, which Agents to fetch.
+     */
+    where?: AgentWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of Agents to fetch.
+     */
+    orderBy?: AgentOrderByWithRelationInput | AgentOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing Agents.
+     */
+    cursor?: AgentWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` Agents from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` Agents.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of Agents.
+     */
+    distinct?: AgentScalarFieldEnum | AgentScalarFieldEnum[]
+  }
+
+  /**
+   * Agent create
+   */
+  export type AgentCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * The data needed to create a Agent.
+     */
+    data: XOR<AgentCreateInput, AgentUncheckedCreateInput>
+  }
+
+  /**
+   * Agent createMany
+   */
+  export type AgentCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many Agents.
+     */
+    data: AgentCreateManyInput | AgentCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * Agent createManyAndReturn
+   */
+  export type AgentCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * The data used to create many Agents.
+     */
+    data: AgentCreateManyInput | AgentCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * Agent update
+   */
+  export type AgentUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * The data needed to update a Agent.
+     */
+    data: XOR<AgentUpdateInput, AgentUncheckedUpdateInput>
+    /**
+     * Choose, which Agent to update.
+     */
+    where: AgentWhereUniqueInput
+  }
+
+  /**
+   * Agent updateMany
+   */
+  export type AgentUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update Agents.
+     */
+    data: XOR<AgentUpdateManyMutationInput, AgentUncheckedUpdateManyInput>
+    /**
+     * Filter which Agents to update
+     */
+    where?: AgentWhereInput
+    /**
+     * Limit how many Agents to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * Agent updateManyAndReturn
+   */
+  export type AgentUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * The data used to update Agents.
+     */
+    data: XOR<AgentUpdateManyMutationInput, AgentUncheckedUpdateManyInput>
+    /**
+     * Filter which Agents to update
+     */
+    where?: AgentWhereInput
+    /**
+     * Limit how many Agents to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * Agent upsert
+   */
+  export type AgentUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * The filter to search for the Agent to update in case it exists.
+     */
+    where: AgentWhereUniqueInput
+    /**
+     * In case the Agent found by the `where` argument doesn't exist, create a new Agent with this data.
+     */
+    create: XOR<AgentCreateInput, AgentUncheckedCreateInput>
+    /**
+     * In case the Agent was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<AgentUpdateInput, AgentUncheckedUpdateInput>
+  }
+
+  /**
+   * Agent delete
+   */
+  export type AgentDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+    /**
+     * Filter which Agent to delete.
+     */
+    where: AgentWhereUniqueInput
+  }
+
+  /**
+   * Agent deleteMany
+   */
+  export type AgentDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which Agents to delete
+     */
+    where?: AgentWhereInput
+    /**
+     * Limit how many Agents to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * Agent without action
+   */
+  export type AgentDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the Agent
+     */
+    select?: AgentSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the Agent
+     */
+    omit?: AgentOmit<ExtArgs> | null
+  }
+
+
+  /**
+   * Model AgentRun
+   */
+
+  export type AggregateAgentRun = {
+    _count: AgentRunCountAggregateOutputType | null
+    _min: AgentRunMinAggregateOutputType | null
+    _max: AgentRunMaxAggregateOutputType | null
+  }
+
+  export type AgentRunMinAggregateOutputType = {
+    id: string | null
+    agentId: string | null
+    organizationId: string | null
+    userId: string | null
+    status: string | null
+    requestId: string | null
+    model: string | null
+    startedAt: Date | null
+    completedAt: Date | null
+    failedAt: Date | null
+    cancelledAt: Date | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type AgentRunMaxAggregateOutputType = {
+    id: string | null
+    agentId: string | null
+    organizationId: string | null
+    userId: string | null
+    status: string | null
+    requestId: string | null
+    model: string | null
+    startedAt: Date | null
+    completedAt: Date | null
+    failedAt: Date | null
+    cancelledAt: Date | null
+    createdAt: Date | null
+    updatedAt: Date | null
+  }
+
+  export type AgentRunCountAggregateOutputType = {
+    id: number
+    agentId: number
+    organizationId: number
+    userId: number
+    status: number
+    input: number
+    output: number
+    error: number
+    usage: number
+    steps: number
+    requestId: number
+    model: number
+    startedAt: number
+    completedAt: number
+    failedAt: number
+    cancelledAt: number
+    createdAt: number
+    updatedAt: number
+    _all: number
+  }
+
+
+  export type AgentRunMinAggregateInputType = {
+    id?: true
+    agentId?: true
+    organizationId?: true
+    userId?: true
+    status?: true
+    requestId?: true
+    model?: true
+    startedAt?: true
+    completedAt?: true
+    failedAt?: true
+    cancelledAt?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type AgentRunMaxAggregateInputType = {
+    id?: true
+    agentId?: true
+    organizationId?: true
+    userId?: true
+    status?: true
+    requestId?: true
+    model?: true
+    startedAt?: true
+    completedAt?: true
+    failedAt?: true
+    cancelledAt?: true
+    createdAt?: true
+    updatedAt?: true
+  }
+
+  export type AgentRunCountAggregateInputType = {
+    id?: true
+    agentId?: true
+    organizationId?: true
+    userId?: true
+    status?: true
+    input?: true
+    output?: true
+    error?: true
+    usage?: true
+    steps?: true
+    requestId?: true
+    model?: true
+    startedAt?: true
+    completedAt?: true
+    failedAt?: true
+    cancelledAt?: true
+    createdAt?: true
+    updatedAt?: true
+    _all?: true
+  }
+
+  export type AgentRunAggregateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which AgentRun to aggregate.
+     */
+    where?: AgentRunWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of AgentRuns to fetch.
+     */
+    orderBy?: AgentRunOrderByWithRelationInput | AgentRunOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the start position
+     */
+    cursor?: AgentRunWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` AgentRuns from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` AgentRuns.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Count returned AgentRuns
+    **/
+    _count?: true | AgentRunCountAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the minimum value
+    **/
+    _min?: AgentRunMinAggregateInputType
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/aggregations Aggregation Docs}
+     * 
+     * Select which fields to find the maximum value
+    **/
+    _max?: AgentRunMaxAggregateInputType
+  }
+
+  export type GetAgentRunAggregateType<T extends AgentRunAggregateArgs> = {
+        [P in keyof T & keyof AggregateAgentRun]: P extends '_count' | 'count'
+      ? T[P] extends true
+        ? number
+        : GetScalarType<T[P], AggregateAgentRun[P]>
+      : GetScalarType<T[P], AggregateAgentRun[P]>
+  }
+
+
+
+
+  export type AgentRunGroupByArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    where?: AgentRunWhereInput
+    orderBy?: AgentRunOrderByWithAggregationInput | AgentRunOrderByWithAggregationInput[]
+    by: AgentRunScalarFieldEnum[] | AgentRunScalarFieldEnum
+    having?: AgentRunScalarWhereWithAggregatesInput
+    take?: number
+    skip?: number
+    _count?: AgentRunCountAggregateInputType | true
+    _min?: AgentRunMinAggregateInputType
+    _max?: AgentRunMaxAggregateInputType
+  }
+
+  export type AgentRunGroupByOutputType = {
+    id: string
+    agentId: string
+    organizationId: string
+    userId: string | null
+    status: string
+    input: JsonValue
+    output: JsonValue | null
+    error: JsonValue | null
+    usage: JsonValue | null
+    steps: JsonValue | null
+    requestId: string | null
+    model: string | null
+    startedAt: Date | null
+    completedAt: Date | null
+    failedAt: Date | null
+    cancelledAt: Date | null
+    createdAt: Date
+    updatedAt: Date
+    _count: AgentRunCountAggregateOutputType | null
+    _min: AgentRunMinAggregateOutputType | null
+    _max: AgentRunMaxAggregateOutputType | null
+  }
+
+  type GetAgentRunGroupByPayload<T extends AgentRunGroupByArgs> = Prisma.PrismaPromise<
+    Array<
+      PickEnumerable<AgentRunGroupByOutputType, T['by']> &
+        {
+          [P in ((keyof T) & (keyof AgentRunGroupByOutputType))]: P extends '_count'
+            ? T[P] extends boolean
+              ? number
+              : GetScalarType<T[P], AgentRunGroupByOutputType[P]>
+            : GetScalarType<T[P], AgentRunGroupByOutputType[P]>
+        }
+      >
+    >
+
+
+  export type AgentRunSelect<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    agentId?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    status?: boolean
+    input?: boolean
+    output?: boolean
+    error?: boolean
+    usage?: boolean
+    steps?: boolean
+    requestId?: boolean
+    model?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    failedAt?: boolean
+    cancelledAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["agentRun"]>
+
+  export type AgentRunSelectCreateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    agentId?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    status?: boolean
+    input?: boolean
+    output?: boolean
+    error?: boolean
+    usage?: boolean
+    steps?: boolean
+    requestId?: boolean
+    model?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    failedAt?: boolean
+    cancelledAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["agentRun"]>
+
+  export type AgentRunSelectUpdateManyAndReturn<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetSelect<{
+    id?: boolean
+    agentId?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    status?: boolean
+    input?: boolean
+    output?: boolean
+    error?: boolean
+    usage?: boolean
+    steps?: boolean
+    requestId?: boolean
+    model?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    failedAt?: boolean
+    cancelledAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }, ExtArgs["result"]["agentRun"]>
+
+  export type AgentRunSelectScalar = {
+    id?: boolean
+    agentId?: boolean
+    organizationId?: boolean
+    userId?: boolean
+    status?: boolean
+    input?: boolean
+    output?: boolean
+    error?: boolean
+    usage?: boolean
+    steps?: boolean
+    requestId?: boolean
+    model?: boolean
+    startedAt?: boolean
+    completedAt?: boolean
+    failedAt?: boolean
+    cancelledAt?: boolean
+    createdAt?: boolean
+    updatedAt?: boolean
+  }
+
+  export type AgentRunOmit<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = $Extensions.GetOmit<"id" | "agentId" | "organizationId" | "userId" | "status" | "input" | "output" | "error" | "usage" | "steps" | "requestId" | "model" | "startedAt" | "completedAt" | "failedAt" | "cancelledAt" | "createdAt" | "updatedAt", ExtArgs["result"]["agentRun"]>
+
+  export type $AgentRunPayload<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    name: "AgentRun"
+    objects: {}
+    scalars: $Extensions.GetPayloadResult<{
+      id: string
+      agentId: string
+      organizationId: string
+      userId: string | null
+      status: string
+      input: Prisma.JsonValue
+      output: Prisma.JsonValue | null
+      error: Prisma.JsonValue | null
+      usage: Prisma.JsonValue | null
+      steps: Prisma.JsonValue | null
+      requestId: string | null
+      model: string | null
+      startedAt: Date | null
+      completedAt: Date | null
+      failedAt: Date | null
+      cancelledAt: Date | null
+      createdAt: Date
+      updatedAt: Date
+    }, ExtArgs["result"]["agentRun"]>
+    composites: {}
+  }
+
+  type AgentRunGetPayload<S extends boolean | null | undefined | AgentRunDefaultArgs> = $Result.GetResult<Prisma.$AgentRunPayload, S>
+
+  type AgentRunCountArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> =
+    Omit<AgentRunFindManyArgs, 'select' | 'include' | 'distinct' | 'omit'> & {
+      select?: AgentRunCountAggregateInputType | true
+    }
+
+  export interface AgentRunDelegate<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> {
+    [K: symbol]: { types: Prisma.TypeMap<ExtArgs>['model']['AgentRun'], meta: { name: 'AgentRun' } }
+    /**
+     * Find zero or one AgentRun that matches the filter.
+     * @param {AgentRunFindUniqueArgs} args - Arguments to find a AgentRun
+     * @example
+     * // Get one AgentRun
+     * const agentRun = await prisma.agentRun.findUnique({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUnique<T extends AgentRunFindUniqueArgs>(args: SelectSubset<T, AgentRunFindUniqueArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "findUnique", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find one AgentRun that matches the filter or throw an error with `error.code='P2025'`
+     * if no matches were found.
+     * @param {AgentRunFindUniqueOrThrowArgs} args - Arguments to find a AgentRun
+     * @example
+     * // Get one AgentRun
+     * const agentRun = await prisma.agentRun.findUniqueOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findUniqueOrThrow<T extends AgentRunFindUniqueOrThrowArgs>(args: SelectSubset<T, AgentRunFindUniqueOrThrowArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "findUniqueOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first AgentRun that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunFindFirstArgs} args - Arguments to find a AgentRun
+     * @example
+     * // Get one AgentRun
+     * const agentRun = await prisma.agentRun.findFirst({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirst<T extends AgentRunFindFirstArgs>(args?: SelectSubset<T, AgentRunFindFirstArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "findFirst", GlobalOmitOptions> | null, null, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find the first AgentRun that matches the filter or
+     * throw `PrismaKnownClientError` with `P2025` code if no matches were found.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunFindFirstOrThrowArgs} args - Arguments to find a AgentRun
+     * @example
+     * // Get one AgentRun
+     * const agentRun = await prisma.agentRun.findFirstOrThrow({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     */
+    findFirstOrThrow<T extends AgentRunFindFirstOrThrowArgs>(args?: SelectSubset<T, AgentRunFindFirstOrThrowArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "findFirstOrThrow", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Find zero or more AgentRuns that matches the filter.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunFindManyArgs} args - Arguments to filter and select certain fields only.
+     * @example
+     * // Get all AgentRuns
+     * const agentRuns = await prisma.agentRun.findMany()
+     * 
+     * // Get first 10 AgentRuns
+     * const agentRuns = await prisma.agentRun.findMany({ take: 10 })
+     * 
+     * // Only select the `id`
+     * const agentRunWithIdOnly = await prisma.agentRun.findMany({ select: { id: true } })
+     * 
+     */
+    findMany<T extends AgentRunFindManyArgs>(args?: SelectSubset<T, AgentRunFindManyArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "findMany", GlobalOmitOptions>>
+
+    /**
+     * Create a AgentRun.
+     * @param {AgentRunCreateArgs} args - Arguments to create a AgentRun.
+     * @example
+     * // Create one AgentRun
+     * const AgentRun = await prisma.agentRun.create({
+     *   data: {
+     *     // ... data to create a AgentRun
+     *   }
+     * })
+     * 
+     */
+    create<T extends AgentRunCreateArgs>(args: SelectSubset<T, AgentRunCreateArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "create", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Create many AgentRuns.
+     * @param {AgentRunCreateManyArgs} args - Arguments to create many AgentRuns.
+     * @example
+     * // Create many AgentRuns
+     * const agentRun = await prisma.agentRun.createMany({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     *     
+     */
+    createMany<T extends AgentRunCreateManyArgs>(args?: SelectSubset<T, AgentRunCreateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Create many AgentRuns and returns the data saved in the database.
+     * @param {AgentRunCreateManyAndReturnArgs} args - Arguments to create many AgentRuns.
+     * @example
+     * // Create many AgentRuns
+     * const agentRun = await prisma.agentRun.createManyAndReturn({
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Create many AgentRuns and only return the `id`
+     * const agentRunWithIdOnly = await prisma.agentRun.createManyAndReturn({
+     *   select: { id: true },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    createManyAndReturn<T extends AgentRunCreateManyAndReturnArgs>(args?: SelectSubset<T, AgentRunCreateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "createManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Delete a AgentRun.
+     * @param {AgentRunDeleteArgs} args - Arguments to delete one AgentRun.
+     * @example
+     * // Delete one AgentRun
+     * const AgentRun = await prisma.agentRun.delete({
+     *   where: {
+     *     // ... filter to delete one AgentRun
+     *   }
+     * })
+     * 
+     */
+    delete<T extends AgentRunDeleteArgs>(args: SelectSubset<T, AgentRunDeleteArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "delete", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Update one AgentRun.
+     * @param {AgentRunUpdateArgs} args - Arguments to update one AgentRun.
+     * @example
+     * // Update one AgentRun
+     * const agentRun = await prisma.agentRun.update({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    update<T extends AgentRunUpdateArgs>(args: SelectSubset<T, AgentRunUpdateArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "update", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+    /**
+     * Delete zero or more AgentRuns.
+     * @param {AgentRunDeleteManyArgs} args - Arguments to filter AgentRuns to delete.
+     * @example
+     * // Delete a few AgentRuns
+     * const { count } = await prisma.agentRun.deleteMany({
+     *   where: {
+     *     // ... provide filter here
+     *   }
+     * })
+     * 
+     */
+    deleteMany<T extends AgentRunDeleteManyArgs>(args?: SelectSubset<T, AgentRunDeleteManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more AgentRuns.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunUpdateManyArgs} args - Arguments to update one or more rows.
+     * @example
+     * // Update many AgentRuns
+     * const agentRun = await prisma.agentRun.updateMany({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: {
+     *     // ... provide data here
+     *   }
+     * })
+     * 
+     */
+    updateMany<T extends AgentRunUpdateManyArgs>(args: SelectSubset<T, AgentRunUpdateManyArgs<ExtArgs>>): Prisma.PrismaPromise<BatchPayload>
+
+    /**
+     * Update zero or more AgentRuns and returns the data updated in the database.
+     * @param {AgentRunUpdateManyAndReturnArgs} args - Arguments to update many AgentRuns.
+     * @example
+     * // Update many AgentRuns
+     * const agentRun = await prisma.agentRun.updateManyAndReturn({
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * 
+     * // Update zero or more AgentRuns and only return the `id`
+     * const agentRunWithIdOnly = await prisma.agentRun.updateManyAndReturn({
+     *   select: { id: true },
+     *   where: {
+     *     // ... provide filter here
+     *   },
+     *   data: [
+     *     // ... provide data here
+     *   ]
+     * })
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * 
+     */
+    updateManyAndReturn<T extends AgentRunUpdateManyAndReturnArgs>(args: SelectSubset<T, AgentRunUpdateManyAndReturnArgs<ExtArgs>>): Prisma.PrismaPromise<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "updateManyAndReturn", GlobalOmitOptions>>
+
+    /**
+     * Create or update one AgentRun.
+     * @param {AgentRunUpsertArgs} args - Arguments to update or create a AgentRun.
+     * @example
+     * // Update or create a AgentRun
+     * const agentRun = await prisma.agentRun.upsert({
+     *   create: {
+     *     // ... data to create a AgentRun
+     *   },
+     *   update: {
+     *     // ... in case it already exists, update
+     *   },
+     *   where: {
+     *     // ... the filter for the AgentRun we want to update
+     *   }
+     * })
+     */
+    upsert<T extends AgentRunUpsertArgs>(args: SelectSubset<T, AgentRunUpsertArgs<ExtArgs>>): Prisma__AgentRunClient<$Result.GetResult<Prisma.$AgentRunPayload<ExtArgs>, T, "upsert", GlobalOmitOptions>, never, ExtArgs, GlobalOmitOptions>
+
+
+    /**
+     * Count the number of AgentRuns.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunCountArgs} args - Arguments to filter AgentRuns to count.
+     * @example
+     * // Count the number of AgentRuns
+     * const count = await prisma.agentRun.count({
+     *   where: {
+     *     // ... the filter for the AgentRuns we want to count
+     *   }
+     * })
+    **/
+    count<T extends AgentRunCountArgs>(
+      args?: Subset<T, AgentRunCountArgs>,
+    ): Prisma.PrismaPromise<
+      T extends $Utils.Record<'select', any>
+        ? T['select'] extends true
+          ? number
+          : GetScalarType<T['select'], AgentRunCountAggregateOutputType>
+        : number
+    >
+
+    /**
+     * Allows you to perform aggregations operations on a AgentRun.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunAggregateArgs} args - Select which aggregations you would like to apply and on what fields.
+     * @example
+     * // Ordered by age ascending
+     * // Where email contains prisma.io
+     * // Limited to the 10 users
+     * const aggregations = await prisma.user.aggregate({
+     *   _avg: {
+     *     age: true,
+     *   },
+     *   where: {
+     *     email: {
+     *       contains: "prisma.io",
+     *     },
+     *   },
+     *   orderBy: {
+     *     age: "asc",
+     *   },
+     *   take: 10,
+     * })
+    **/
+    aggregate<T extends AgentRunAggregateArgs>(args: Subset<T, AgentRunAggregateArgs>): Prisma.PrismaPromise<GetAgentRunAggregateType<T>>
+
+    /**
+     * Group by AgentRun.
+     * Note, that providing `undefined` is treated as the value not being there.
+     * Read more here: https://pris.ly/d/null-undefined
+     * @param {AgentRunGroupByArgs} args - Group by arguments.
+     * @example
+     * // Group by city, order by createdAt, get count
+     * const result = await prisma.user.groupBy({
+     *   by: ['city', 'createdAt'],
+     *   orderBy: {
+     *     createdAt: true
+     *   },
+     *   _count: {
+     *     _all: true
+     *   },
+     * })
+     * 
+    **/
+    groupBy<
+      T extends AgentRunGroupByArgs,
+      HasSelectOrTake extends Or<
+        Extends<'skip', Keys<T>>,
+        Extends<'take', Keys<T>>
+      >,
+      OrderByArg extends True extends HasSelectOrTake
+        ? { orderBy: AgentRunGroupByArgs['orderBy'] }
+        : { orderBy?: AgentRunGroupByArgs['orderBy'] },
+      OrderFields extends ExcludeUnderscoreKeys<Keys<MaybeTupleToUnion<T['orderBy']>>>,
+      ByFields extends MaybeTupleToUnion<T['by']>,
+      ByValid extends Has<ByFields, OrderFields>,
+      HavingFields extends GetHavingFields<T['having']>,
+      HavingValid extends Has<ByFields, HavingFields>,
+      ByEmpty extends T['by'] extends never[] ? True : False,
+      InputErrors extends ByEmpty extends True
+      ? `Error: "by" must not be empty.`
+      : HavingValid extends False
+      ? {
+          [P in HavingFields]: P extends ByFields
+            ? never
+            : P extends string
+            ? `Error: Field "${P}" used in "having" needs to be provided in "by".`
+            : [
+                Error,
+                'Field ',
+                P,
+                ` in "having" needs to be provided in "by"`,
+              ]
+        }[HavingFields]
+      : 'take' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "take", you also need to provide "orderBy"'
+      : 'skip' extends Keys<T>
+      ? 'orderBy' extends Keys<T>
+        ? ByValid extends True
+          ? {}
+          : {
+              [P in OrderFields]: P extends ByFields
+                ? never
+                : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+            }[OrderFields]
+        : 'Error: If you provide "skip", you also need to provide "orderBy"'
+      : ByValid extends True
+      ? {}
+      : {
+          [P in OrderFields]: P extends ByFields
+            ? never
+            : `Error: Field "${P}" in "orderBy" needs to be provided in "by"`
+        }[OrderFields]
+    >(args: SubsetIntersection<T, AgentRunGroupByArgs, OrderByArg> & InputErrors): {} extends InputErrors ? GetAgentRunGroupByPayload<T> : Prisma.PrismaPromise<InputErrors>
+  /**
+   * Fields of the AgentRun model
+   */
+  readonly fields: AgentRunFieldRefs;
+  }
+
+  /**
+   * The delegate class that acts as a "Promise-like" for AgentRun.
+   * Why is this prefixed with `Prisma__`?
+   * Because we want to prevent naming conflicts as mentioned in
+   * https://github.com/prisma/prisma-client-js/issues/707
+   */
+  export interface Prisma__AgentRunClient<T, Null = never, ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs, GlobalOmitOptions = {}> extends Prisma.PrismaPromise<T> {
+    readonly [Symbol.toStringTag]: "PrismaPromise"
+    /**
+     * Attaches callbacks for the resolution and/or rejection of the Promise.
+     * @param onfulfilled The callback to execute when the Promise is resolved.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of which ever callback is executed.
+     */
+    then<TResult1 = T, TResult2 = never>(onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | undefined | null, onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | undefined | null): $Utils.JsPromise<TResult1 | TResult2>
+    /**
+     * Attaches a callback for only the rejection of the Promise.
+     * @param onrejected The callback to execute when the Promise is rejected.
+     * @returns A Promise for the completion of the callback.
+     */
+    catch<TResult = never>(onrejected?: ((reason: any) => TResult | PromiseLike<TResult>) | undefined | null): $Utils.JsPromise<T | TResult>
+    /**
+     * Attaches a callback that is invoked when the Promise is settled (fulfilled or rejected). The
+     * resolved value cannot be modified from the callback.
+     * @param onfinally The callback to execute when the Promise is settled (fulfilled or rejected).
+     * @returns A Promise for the completion of the callback.
+     */
+    finally(onfinally?: (() => void) | undefined | null): $Utils.JsPromise<T>
+  }
+
+
+
+
+  /**
+   * Fields of the AgentRun model
+   */
+  interface AgentRunFieldRefs {
+    readonly id: FieldRef<"AgentRun", 'String'>
+    readonly agentId: FieldRef<"AgentRun", 'String'>
+    readonly organizationId: FieldRef<"AgentRun", 'String'>
+    readonly userId: FieldRef<"AgentRun", 'String'>
+    readonly status: FieldRef<"AgentRun", 'String'>
+    readonly input: FieldRef<"AgentRun", 'Json'>
+    readonly output: FieldRef<"AgentRun", 'Json'>
+    readonly error: FieldRef<"AgentRun", 'Json'>
+    readonly usage: FieldRef<"AgentRun", 'Json'>
+    readonly steps: FieldRef<"AgentRun", 'Json'>
+    readonly requestId: FieldRef<"AgentRun", 'String'>
+    readonly model: FieldRef<"AgentRun", 'String'>
+    readonly startedAt: FieldRef<"AgentRun", 'DateTime'>
+    readonly completedAt: FieldRef<"AgentRun", 'DateTime'>
+    readonly failedAt: FieldRef<"AgentRun", 'DateTime'>
+    readonly cancelledAt: FieldRef<"AgentRun", 'DateTime'>
+    readonly createdAt: FieldRef<"AgentRun", 'DateTime'>
+    readonly updatedAt: FieldRef<"AgentRun", 'DateTime'>
+  }
+    
+
+  // Custom InputTypes
+  /**
+   * AgentRun findUnique
+   */
+  export type AgentRunFindUniqueArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * Filter, which AgentRun to fetch.
+     */
+    where: AgentRunWhereUniqueInput
+  }
+
+  /**
+   * AgentRun findUniqueOrThrow
+   */
+  export type AgentRunFindUniqueOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * Filter, which AgentRun to fetch.
+     */
+    where: AgentRunWhereUniqueInput
+  }
+
+  /**
+   * AgentRun findFirst
+   */
+  export type AgentRunFindFirstArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * Filter, which AgentRun to fetch.
+     */
+    where?: AgentRunWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of AgentRuns to fetch.
+     */
+    orderBy?: AgentRunOrderByWithRelationInput | AgentRunOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for AgentRuns.
+     */
+    cursor?: AgentRunWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` AgentRuns from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` AgentRuns.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of AgentRuns.
+     */
+    distinct?: AgentRunScalarFieldEnum | AgentRunScalarFieldEnum[]
+  }
+
+  /**
+   * AgentRun findFirstOrThrow
+   */
+  export type AgentRunFindFirstOrThrowArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * Filter, which AgentRun to fetch.
+     */
+    where?: AgentRunWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of AgentRuns to fetch.
+     */
+    orderBy?: AgentRunOrderByWithRelationInput | AgentRunOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for searching for AgentRuns.
+     */
+    cursor?: AgentRunWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` AgentRuns from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` AgentRuns.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of AgentRuns.
+     */
+    distinct?: AgentRunScalarFieldEnum | AgentRunScalarFieldEnum[]
+  }
+
+  /**
+   * AgentRun findMany
+   */
+  export type AgentRunFindManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * Filter, which AgentRuns to fetch.
+     */
+    where?: AgentRunWhereInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/sorting Sorting Docs}
+     * 
+     * Determine the order of AgentRuns to fetch.
+     */
+    orderBy?: AgentRunOrderByWithRelationInput | AgentRunOrderByWithRelationInput[]
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination#cursor-based-pagination Cursor Docs}
+     * 
+     * Sets the position for listing AgentRuns.
+     */
+    cursor?: AgentRunWhereUniqueInput
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Take `±n` AgentRuns from the position of the cursor.
+     */
+    take?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/pagination Pagination Docs}
+     * 
+     * Skip the first `n` AgentRuns.
+     */
+    skip?: number
+    /**
+     * {@link https://www.prisma.io/docs/concepts/components/prisma-client/distinct Distinct Docs}
+     * 
+     * Filter by unique combinations of AgentRuns.
+     */
+    distinct?: AgentRunScalarFieldEnum | AgentRunScalarFieldEnum[]
+  }
+
+  /**
+   * AgentRun create
+   */
+  export type AgentRunCreateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * The data needed to create a AgentRun.
+     */
+    data: XOR<AgentRunCreateInput, AgentRunUncheckedCreateInput>
+  }
+
+  /**
+   * AgentRun createMany
+   */
+  export type AgentRunCreateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to create many AgentRuns.
+     */
+    data: AgentRunCreateManyInput | AgentRunCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * AgentRun createManyAndReturn
+   */
+  export type AgentRunCreateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelectCreateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * The data used to create many AgentRuns.
+     */
+    data: AgentRunCreateManyInput | AgentRunCreateManyInput[]
+    skipDuplicates?: boolean
+  }
+
+  /**
+   * AgentRun update
+   */
+  export type AgentRunUpdateArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * The data needed to update a AgentRun.
+     */
+    data: XOR<AgentRunUpdateInput, AgentRunUncheckedUpdateInput>
+    /**
+     * Choose, which AgentRun to update.
+     */
+    where: AgentRunWhereUniqueInput
+  }
+
+  /**
+   * AgentRun updateMany
+   */
+  export type AgentRunUpdateManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * The data used to update AgentRuns.
+     */
+    data: XOR<AgentRunUpdateManyMutationInput, AgentRunUncheckedUpdateManyInput>
+    /**
+     * Filter which AgentRuns to update
+     */
+    where?: AgentRunWhereInput
+    /**
+     * Limit how many AgentRuns to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * AgentRun updateManyAndReturn
+   */
+  export type AgentRunUpdateManyAndReturnArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelectUpdateManyAndReturn<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * The data used to update AgentRuns.
+     */
+    data: XOR<AgentRunUpdateManyMutationInput, AgentRunUncheckedUpdateManyInput>
+    /**
+     * Filter which AgentRuns to update
+     */
+    where?: AgentRunWhereInput
+    /**
+     * Limit how many AgentRuns to update.
+     */
+    limit?: number
+  }
+
+  /**
+   * AgentRun upsert
+   */
+  export type AgentRunUpsertArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * The filter to search for the AgentRun to update in case it exists.
+     */
+    where: AgentRunWhereUniqueInput
+    /**
+     * In case the AgentRun found by the `where` argument doesn't exist, create a new AgentRun with this data.
+     */
+    create: XOR<AgentRunCreateInput, AgentRunUncheckedCreateInput>
+    /**
+     * In case the AgentRun was found with the provided `where` argument, update it with this data.
+     */
+    update: XOR<AgentRunUpdateInput, AgentRunUncheckedUpdateInput>
+  }
+
+  /**
+   * AgentRun delete
+   */
+  export type AgentRunDeleteArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+    /**
+     * Filter which AgentRun to delete.
+     */
+    where: AgentRunWhereUniqueInput
+  }
+
+  /**
+   * AgentRun deleteMany
+   */
+  export type AgentRunDeleteManyArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Filter which AgentRuns to delete
+     */
+    where?: AgentRunWhereInput
+    /**
+     * Limit how many AgentRuns to delete.
+     */
+    limit?: number
+  }
+
+  /**
+   * AgentRun without action
+   */
+  export type AgentRunDefaultArgs<ExtArgs extends $Extensions.InternalArgs = $Extensions.DefaultArgs> = {
+    /**
+     * Select specific fields to fetch from the AgentRun
+     */
+    select?: AgentRunSelect<ExtArgs> | null
+    /**
+     * Omit specific fields from the AgentRun
+     */
+    omit?: AgentRunOmit<ExtArgs> | null
+  }
+
+
+  /**
    * Enums
    */
 
@@ -111224,6 +122212,10 @@ export namespace Prisma {
     requestId: 'requestId',
     strategy: 'strategy',
     config: 'config',
+    status: 'status',
+    startedAt: 'startedAt',
+    completedAt: 'completedAt',
+    cancelRequestedAt: 'cancelRequestedAt',
     rounds: 'rounds',
     stopReason: 'stopReason',
     convergenceScore: 'convergenceScore',
@@ -111241,6 +122233,31 @@ export namespace Prisma {
   export type CollectiveRunScalarFieldEnum = (typeof CollectiveRunScalarFieldEnum)[keyof typeof CollectiveRunScalarFieldEnum]
 
 
+  export const CollectiveRunTaskScalarFieldEnum: {
+    id: 'id',
+    runId: 'runId',
+    organizationId: 'organizationId',
+    branchKey: 'branchKey',
+    seq: 'seq',
+    type: 'type',
+    status: 'status',
+    attempt: 'attempt',
+    dependsOn: 'dependsOn',
+    modelId: 'modelId',
+    inputRef: 'inputRef',
+    outputRef: 'outputRef',
+    errorClass: 'errorClass',
+    costUsd: 'costUsd',
+    latencyMs: 'latencyMs',
+    totalTokens: 'totalTokens',
+    startedAt: 'startedAt',
+    completedAt: 'completedAt',
+    createdAt: 'createdAt'
+  };
+
+  export type CollectiveRunTaskScalarFieldEnum = (typeof CollectiveRunTaskScalarFieldEnum)[keyof typeof CollectiveRunTaskScalarFieldEnum]
+
+
   export const CollectiveSignalScalarFieldEnum: {
     id: 'id',
     runId: 'runId',
@@ -111249,6 +122266,8 @@ export namespace Prisma {
     modelId: 'modelId',
     providerId: 'providerId',
     role: 'role',
+    participantIndex: 'participantIndex',
+    parents: 'parents',
     decisionType: 'decisionType',
     decisionValue: 'decisionValue',
     decisionConfidence: 'decisionConfidence',
@@ -111281,6 +122300,20 @@ export namespace Prisma {
   };
 
   export type LearningDataScalarFieldEnum = (typeof LearningDataScalarFieldEnum)[keyof typeof LearningDataScalarFieldEnum]
+
+
+  export const TriageCalibrationSampleScalarFieldEnum: {
+    id: 'id',
+    confidence: 'confidence',
+    outcomeSuccess: 'outcomeSuccess',
+    outcomeQuality: 'outcomeQuality',
+    taskType: 'taskType',
+    complexity: 'complexity',
+    triageStrategy: 'triageStrategy',
+    capturedAt: 'capturedAt'
+  };
+
+  export type TriageCalibrationSampleScalarFieldEnum = (typeof TriageCalibrationSampleScalarFieldEnum)[keyof typeof TriageCalibrationSampleScalarFieldEnum]
 
 
   export const ShardConfigScalarFieldEnum: {
@@ -112289,6 +123322,17 @@ export namespace Prisma {
   export type ExecutionOutcomeScalarFieldEnum = (typeof ExecutionOutcomeScalarFieldEnum)[keyof typeof ExecutionOutcomeScalarFieldEnum]
 
 
+  export const CogsCalibrationScalarFieldEnum: {
+    strategy: 'strategy',
+    complexity: 'complexity',
+    p95CostUsd: 'p95CostUsd',
+    sampleCount: 'sampleCount',
+    calibratedAt: 'calibratedAt'
+  };
+
+  export type CogsCalibrationScalarFieldEnum = (typeof CogsCalibrationScalarFieldEnum)[keyof typeof CogsCalibrationScalarFieldEnum]
+
+
   export const ShadowEvaluationScalarFieldEnum: {
     id: 'id',
     decisionTraceId: 'decisionTraceId',
@@ -112510,10 +123554,55 @@ export namespace Prisma {
     balanceAfterUsd: 'balanceAfterUsd',
     requestId: 'requestId',
     description: 'description',
-    createdAt: 'createdAt'
+    createdAt: 'createdAt',
+    idempotencyKey: 'idempotencyKey'
   };
 
   export type CreditTransactionScalarFieldEnum = (typeof CreditTransactionScalarFieldEnum)[keyof typeof CreditTransactionScalarFieldEnum]
+
+
+  export const WalletHoldScalarFieldEnum: {
+    id: 'id',
+    organizationId: 'organizationId',
+    amountUsd: 'amountUsd',
+    status: 'status',
+    createdAt: 'createdAt',
+    expiresAt: 'expiresAt',
+    settledAt: 'settledAt'
+  };
+
+  export type WalletHoldScalarFieldEnum = (typeof WalletHoldScalarFieldEnum)[keyof typeof WalletHoldScalarFieldEnum]
+
+
+  export const WalletFailedDebitScalarFieldEnum: {
+    id: 'id',
+    organizationId: 'organizationId',
+    idempotencyKey: 'idempotencyKey',
+    amountUsd: 'amountUsd',
+    requestId: 'requestId',
+    error: 'error',
+    status: 'status',
+    attempts: 'attempts',
+    createdAt: 'createdAt',
+    updatedAt: 'updatedAt'
+  };
+
+  export type WalletFailedDebitScalarFieldEnum = (typeof WalletFailedDebitScalarFieldEnum)[keyof typeof WalletFailedDebitScalarFieldEnum]
+
+
+  export const WalletGrantScalarFieldEnum: {
+    id: 'id',
+    organizationId: 'organizationId',
+    source: 'source',
+    grantedUsd: 'grantedUsd',
+    remainingUsd: 'remainingUsd',
+    status: 'status',
+    expiresAt: 'expiresAt',
+    createdAt: 'createdAt',
+    updatedAt: 'updatedAt'
+  };
+
+  export type WalletGrantScalarFieldEnum = (typeof WalletGrantScalarFieldEnum)[keyof typeof WalletGrantScalarFieldEnum]
 
 
   export const AnonymousChatLogScalarFieldEnum: {
@@ -112554,6 +123643,70 @@ export namespace Prisma {
   };
 
   export type ProviderOperabilitySnapshotScalarFieldEnum = (typeof ProviderOperabilitySnapshotScalarFieldEnum)[keyof typeof ProviderOperabilitySnapshotScalarFieldEnum]
+
+
+  export const DecisionRecordScalarFieldEnum: {
+    id: 'id',
+    organizationId: 'organizationId',
+    userId: 'userId',
+    title: 'title',
+    body: 'body',
+    kind: 'kind',
+    status: 'status',
+    evidenceLevel: 'evidenceLevel',
+    rationale: 'rationale',
+    context: 'context',
+    metadata: 'metadata',
+    supersedesId: 'supersedesId',
+    decidedAt: 'decidedAt',
+    decidedBy: 'decidedBy',
+    createdAt: 'createdAt',
+    updatedAt: 'updatedAt'
+  };
+
+  export type DecisionRecordScalarFieldEnum = (typeof DecisionRecordScalarFieldEnum)[keyof typeof DecisionRecordScalarFieldEnum]
+
+
+  export const AgentScalarFieldEnum: {
+    id: 'id',
+    organizationId: 'organizationId',
+    userId: 'userId',
+    name: 'name',
+    description: 'description',
+    model: 'model',
+    instructions: 'instructions',
+    tools: 'tools',
+    strategy: 'strategy',
+    metadata: 'metadata',
+    createdAt: 'createdAt',
+    updatedAt: 'updatedAt'
+  };
+
+  export type AgentScalarFieldEnum = (typeof AgentScalarFieldEnum)[keyof typeof AgentScalarFieldEnum]
+
+
+  export const AgentRunScalarFieldEnum: {
+    id: 'id',
+    agentId: 'agentId',
+    organizationId: 'organizationId',
+    userId: 'userId',
+    status: 'status',
+    input: 'input',
+    output: 'output',
+    error: 'error',
+    usage: 'usage',
+    steps: 'steps',
+    requestId: 'requestId',
+    model: 'model',
+    startedAt: 'startedAt',
+    completedAt: 'completedAt',
+    failedAt: 'failedAt',
+    cancelledAt: 'cancelledAt',
+    createdAt: 'createdAt',
+    updatedAt: 'updatedAt'
+  };
+
+  export type AgentRunScalarFieldEnum = (typeof AgentRunScalarFieldEnum)[keyof typeof AgentRunScalarFieldEnum]
 
 
   export const SortOrder: {
@@ -114181,6 +125334,10 @@ export namespace Prisma {
     requestId?: StringNullableFilter<"CollectiveRun"> | string | null
     strategy?: StringFilter<"CollectiveRun"> | string
     config?: JsonFilter<"CollectiveRun">
+    status?: StringFilter<"CollectiveRun"> | string
+    startedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
+    cancelRequestedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
     rounds?: IntFilter<"CollectiveRun"> | number
     stopReason?: StringFilter<"CollectiveRun"> | string
     convergenceScore?: DecimalFilter<"CollectiveRun"> | Decimal | DecimalJsLike | number | string
@@ -114193,6 +125350,7 @@ export namespace Prisma {
     finalConfidence?: DecimalNullableFilter<"CollectiveRun"> | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonFilter<"CollectiveRun">
     createdAt?: DateTimeFilter<"CollectiveRun"> | Date | string
+    tasks?: CollectiveRunTaskListRelationFilter
     organization?: XOR<OrganizationScalarRelationFilter, OrganizationWhereInput>
     signals?: CollectiveSignalListRelationFilter
   }
@@ -114203,6 +125361,10 @@ export namespace Prisma {
     requestId?: SortOrderInput | SortOrder
     strategy?: SortOrder
     config?: SortOrder
+    status?: SortOrder
+    startedAt?: SortOrderInput | SortOrder
+    completedAt?: SortOrderInput | SortOrder
+    cancelRequestedAt?: SortOrderInput | SortOrder
     rounds?: SortOrder
     stopReason?: SortOrder
     convergenceScore?: SortOrder
@@ -114215,6 +125377,7 @@ export namespace Prisma {
     finalConfidence?: SortOrderInput | SortOrder
     metadata?: SortOrder
     createdAt?: SortOrder
+    tasks?: CollectiveRunTaskOrderByRelationAggregateInput
     organization?: OrganizationOrderByWithRelationInput
     signals?: CollectiveSignalOrderByRelationAggregateInput
   }
@@ -114228,6 +125391,10 @@ export namespace Prisma {
     requestId?: StringNullableFilter<"CollectiveRun"> | string | null
     strategy?: StringFilter<"CollectiveRun"> | string
     config?: JsonFilter<"CollectiveRun">
+    status?: StringFilter<"CollectiveRun"> | string
+    startedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
+    cancelRequestedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
     rounds?: IntFilter<"CollectiveRun"> | number
     stopReason?: StringFilter<"CollectiveRun"> | string
     convergenceScore?: DecimalFilter<"CollectiveRun"> | Decimal | DecimalJsLike | number | string
@@ -114240,6 +125407,7 @@ export namespace Prisma {
     finalConfidence?: DecimalNullableFilter<"CollectiveRun"> | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonFilter<"CollectiveRun">
     createdAt?: DateTimeFilter<"CollectiveRun"> | Date | string
+    tasks?: CollectiveRunTaskListRelationFilter
     organization?: XOR<OrganizationScalarRelationFilter, OrganizationWhereInput>
     signals?: CollectiveSignalListRelationFilter
   }, "id">
@@ -114250,6 +125418,10 @@ export namespace Prisma {
     requestId?: SortOrderInput | SortOrder
     strategy?: SortOrder
     config?: SortOrder
+    status?: SortOrder
+    startedAt?: SortOrderInput | SortOrder
+    completedAt?: SortOrderInput | SortOrder
+    cancelRequestedAt?: SortOrderInput | SortOrder
     rounds?: SortOrder
     stopReason?: SortOrder
     convergenceScore?: SortOrder
@@ -114278,6 +125450,10 @@ export namespace Prisma {
     requestId?: StringNullableWithAggregatesFilter<"CollectiveRun"> | string | null
     strategy?: StringWithAggregatesFilter<"CollectiveRun"> | string
     config?: JsonWithAggregatesFilter<"CollectiveRun">
+    status?: StringWithAggregatesFilter<"CollectiveRun"> | string
+    startedAt?: DateTimeNullableWithAggregatesFilter<"CollectiveRun"> | Date | string | null
+    completedAt?: DateTimeNullableWithAggregatesFilter<"CollectiveRun"> | Date | string | null
+    cancelRequestedAt?: DateTimeNullableWithAggregatesFilter<"CollectiveRun"> | Date | string | null
     rounds?: IntWithAggregatesFilter<"CollectiveRun"> | number
     stopReason?: StringWithAggregatesFilter<"CollectiveRun"> | string
     convergenceScore?: DecimalWithAggregatesFilter<"CollectiveRun"> | Decimal | DecimalJsLike | number | string
@@ -114292,6 +125468,134 @@ export namespace Prisma {
     createdAt?: DateTimeWithAggregatesFilter<"CollectiveRun"> | Date | string
   }
 
+  export type CollectiveRunTaskWhereInput = {
+    AND?: CollectiveRunTaskWhereInput | CollectiveRunTaskWhereInput[]
+    OR?: CollectiveRunTaskWhereInput[]
+    NOT?: CollectiveRunTaskWhereInput | CollectiveRunTaskWhereInput[]
+    id?: UuidFilter<"CollectiveRunTask"> | string
+    runId?: UuidFilter<"CollectiveRunTask"> | string
+    organizationId?: UuidFilter<"CollectiveRunTask"> | string
+    branchKey?: StringFilter<"CollectiveRunTask"> | string
+    seq?: IntFilter<"CollectiveRunTask"> | number
+    type?: StringFilter<"CollectiveRunTask"> | string
+    status?: StringFilter<"CollectiveRunTask"> | string
+    attempt?: IntFilter<"CollectiveRunTask"> | number
+    dependsOn?: JsonFilter<"CollectiveRunTask">
+    modelId?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    inputRef?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    outputRef?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    errorClass?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    costUsd?: DecimalFilter<"CollectiveRunTask"> | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFilter<"CollectiveRunTask"> | number
+    totalTokens?: IntFilter<"CollectiveRunTask"> | number
+    startedAt?: DateTimeNullableFilter<"CollectiveRunTask"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"CollectiveRunTask"> | Date | string | null
+    createdAt?: DateTimeFilter<"CollectiveRunTask"> | Date | string
+    run?: XOR<CollectiveRunScalarRelationFilter, CollectiveRunWhereInput>
+  }
+
+  export type CollectiveRunTaskOrderByWithRelationInput = {
+    id?: SortOrder
+    runId?: SortOrder
+    organizationId?: SortOrder
+    branchKey?: SortOrder
+    seq?: SortOrder
+    type?: SortOrder
+    status?: SortOrder
+    attempt?: SortOrder
+    dependsOn?: SortOrder
+    modelId?: SortOrderInput | SortOrder
+    inputRef?: SortOrderInput | SortOrder
+    outputRef?: SortOrderInput | SortOrder
+    errorClass?: SortOrderInput | SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+    startedAt?: SortOrderInput | SortOrder
+    completedAt?: SortOrderInput | SortOrder
+    createdAt?: SortOrder
+    run?: CollectiveRunOrderByWithRelationInput
+  }
+
+  export type CollectiveRunTaskWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    runId_branchKey_attempt?: CollectiveRunTaskRunIdBranchKeyAttemptCompoundUniqueInput
+    AND?: CollectiveRunTaskWhereInput | CollectiveRunTaskWhereInput[]
+    OR?: CollectiveRunTaskWhereInput[]
+    NOT?: CollectiveRunTaskWhereInput | CollectiveRunTaskWhereInput[]
+    runId?: UuidFilter<"CollectiveRunTask"> | string
+    organizationId?: UuidFilter<"CollectiveRunTask"> | string
+    branchKey?: StringFilter<"CollectiveRunTask"> | string
+    seq?: IntFilter<"CollectiveRunTask"> | number
+    type?: StringFilter<"CollectiveRunTask"> | string
+    status?: StringFilter<"CollectiveRunTask"> | string
+    attempt?: IntFilter<"CollectiveRunTask"> | number
+    dependsOn?: JsonFilter<"CollectiveRunTask">
+    modelId?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    inputRef?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    outputRef?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    errorClass?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    costUsd?: DecimalFilter<"CollectiveRunTask"> | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFilter<"CollectiveRunTask"> | number
+    totalTokens?: IntFilter<"CollectiveRunTask"> | number
+    startedAt?: DateTimeNullableFilter<"CollectiveRunTask"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"CollectiveRunTask"> | Date | string | null
+    createdAt?: DateTimeFilter<"CollectiveRunTask"> | Date | string
+    run?: XOR<CollectiveRunScalarRelationFilter, CollectiveRunWhereInput>
+  }, "id" | "runId_branchKey_attempt">
+
+  export type CollectiveRunTaskOrderByWithAggregationInput = {
+    id?: SortOrder
+    runId?: SortOrder
+    organizationId?: SortOrder
+    branchKey?: SortOrder
+    seq?: SortOrder
+    type?: SortOrder
+    status?: SortOrder
+    attempt?: SortOrder
+    dependsOn?: SortOrder
+    modelId?: SortOrderInput | SortOrder
+    inputRef?: SortOrderInput | SortOrder
+    outputRef?: SortOrderInput | SortOrder
+    errorClass?: SortOrderInput | SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+    startedAt?: SortOrderInput | SortOrder
+    completedAt?: SortOrderInput | SortOrder
+    createdAt?: SortOrder
+    _count?: CollectiveRunTaskCountOrderByAggregateInput
+    _avg?: CollectiveRunTaskAvgOrderByAggregateInput
+    _max?: CollectiveRunTaskMaxOrderByAggregateInput
+    _min?: CollectiveRunTaskMinOrderByAggregateInput
+    _sum?: CollectiveRunTaskSumOrderByAggregateInput
+  }
+
+  export type CollectiveRunTaskScalarWhereWithAggregatesInput = {
+    AND?: CollectiveRunTaskScalarWhereWithAggregatesInput | CollectiveRunTaskScalarWhereWithAggregatesInput[]
+    OR?: CollectiveRunTaskScalarWhereWithAggregatesInput[]
+    NOT?: CollectiveRunTaskScalarWhereWithAggregatesInput | CollectiveRunTaskScalarWhereWithAggregatesInput[]
+    id?: UuidWithAggregatesFilter<"CollectiveRunTask"> | string
+    runId?: UuidWithAggregatesFilter<"CollectiveRunTask"> | string
+    organizationId?: UuidWithAggregatesFilter<"CollectiveRunTask"> | string
+    branchKey?: StringWithAggregatesFilter<"CollectiveRunTask"> | string
+    seq?: IntWithAggregatesFilter<"CollectiveRunTask"> | number
+    type?: StringWithAggregatesFilter<"CollectiveRunTask"> | string
+    status?: StringWithAggregatesFilter<"CollectiveRunTask"> | string
+    attempt?: IntWithAggregatesFilter<"CollectiveRunTask"> | number
+    dependsOn?: JsonWithAggregatesFilter<"CollectiveRunTask">
+    modelId?: StringNullableWithAggregatesFilter<"CollectiveRunTask"> | string | null
+    inputRef?: StringNullableWithAggregatesFilter<"CollectiveRunTask"> | string | null
+    outputRef?: StringNullableWithAggregatesFilter<"CollectiveRunTask"> | string | null
+    errorClass?: StringNullableWithAggregatesFilter<"CollectiveRunTask"> | string | null
+    costUsd?: DecimalWithAggregatesFilter<"CollectiveRunTask"> | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntWithAggregatesFilter<"CollectiveRunTask"> | number
+    totalTokens?: IntWithAggregatesFilter<"CollectiveRunTask"> | number
+    startedAt?: DateTimeNullableWithAggregatesFilter<"CollectiveRunTask"> | Date | string | null
+    completedAt?: DateTimeNullableWithAggregatesFilter<"CollectiveRunTask"> | Date | string | null
+    createdAt?: DateTimeWithAggregatesFilter<"CollectiveRunTask"> | Date | string
+  }
+
   export type CollectiveSignalWhereInput = {
     AND?: CollectiveSignalWhereInput | CollectiveSignalWhereInput[]
     OR?: CollectiveSignalWhereInput[]
@@ -114303,6 +125607,8 @@ export namespace Prisma {
     modelId?: StringFilter<"CollectiveSignal"> | string
     providerId?: StringFilter<"CollectiveSignal"> | string
     role?: StringNullableFilter<"CollectiveSignal"> | string | null
+    participantIndex?: IntNullableFilter<"CollectiveSignal"> | number | null
+    parents?: JsonNullableFilter<"CollectiveSignal">
     decisionType?: StringFilter<"CollectiveSignal"> | string
     decisionValue?: JsonFilter<"CollectiveSignal">
     decisionConfidence?: DecimalFilter<"CollectiveSignal"> | Decimal | DecimalJsLike | number | string
@@ -114324,6 +125630,8 @@ export namespace Prisma {
     modelId?: SortOrder
     providerId?: SortOrder
     role?: SortOrderInput | SortOrder
+    participantIndex?: SortOrderInput | SortOrder
+    parents?: SortOrderInput | SortOrder
     decisionType?: SortOrder
     decisionValue?: SortOrder
     decisionConfidence?: SortOrder
@@ -114348,6 +125656,8 @@ export namespace Prisma {
     modelId?: StringFilter<"CollectiveSignal"> | string
     providerId?: StringFilter<"CollectiveSignal"> | string
     role?: StringNullableFilter<"CollectiveSignal"> | string | null
+    participantIndex?: IntNullableFilter<"CollectiveSignal"> | number | null
+    parents?: JsonNullableFilter<"CollectiveSignal">
     decisionType?: StringFilter<"CollectiveSignal"> | string
     decisionValue?: JsonFilter<"CollectiveSignal">
     decisionConfidence?: DecimalFilter<"CollectiveSignal"> | Decimal | DecimalJsLike | number | string
@@ -114369,6 +125679,8 @@ export namespace Prisma {
     modelId?: SortOrder
     providerId?: SortOrder
     role?: SortOrderInput | SortOrder
+    participantIndex?: SortOrderInput | SortOrder
+    parents?: SortOrderInput | SortOrder
     decisionType?: SortOrder
     decisionValue?: SortOrder
     decisionConfidence?: SortOrder
@@ -114397,6 +125709,8 @@ export namespace Prisma {
     modelId?: StringWithAggregatesFilter<"CollectiveSignal"> | string
     providerId?: StringWithAggregatesFilter<"CollectiveSignal"> | string
     role?: StringNullableWithAggregatesFilter<"CollectiveSignal"> | string | null
+    participantIndex?: IntNullableWithAggregatesFilter<"CollectiveSignal"> | number | null
+    parents?: JsonNullableWithAggregatesFilter<"CollectiveSignal">
     decisionType?: StringWithAggregatesFilter<"CollectiveSignal"> | string
     decisionValue?: JsonWithAggregatesFilter<"CollectiveSignal">
     decisionConfidence?: DecimalWithAggregatesFilter<"CollectiveSignal"> | Decimal | DecimalJsLike | number | string
@@ -114502,6 +125816,75 @@ export namespace Prisma {
     topPatterns?: JsonWithAggregatesFilter<"LearningData">
     createdAt?: DateTimeWithAggregatesFilter<"LearningData"> | Date | string
     updatedAt?: DateTimeWithAggregatesFilter<"LearningData"> | Date | string
+  }
+
+  export type TriageCalibrationSampleWhereInput = {
+    AND?: TriageCalibrationSampleWhereInput | TriageCalibrationSampleWhereInput[]
+    OR?: TriageCalibrationSampleWhereInput[]
+    NOT?: TriageCalibrationSampleWhereInput | TriageCalibrationSampleWhereInput[]
+    id?: UuidFilter<"TriageCalibrationSample"> | string
+    confidence?: FloatFilter<"TriageCalibrationSample"> | number
+    outcomeSuccess?: BoolFilter<"TriageCalibrationSample"> | boolean
+    outcomeQuality?: FloatFilter<"TriageCalibrationSample"> | number
+    taskType?: StringFilter<"TriageCalibrationSample"> | string
+    complexity?: StringFilter<"TriageCalibrationSample"> | string
+    triageStrategy?: StringFilter<"TriageCalibrationSample"> | string
+    capturedAt?: DateTimeFilter<"TriageCalibrationSample"> | Date | string
+  }
+
+  export type TriageCalibrationSampleOrderByWithRelationInput = {
+    id?: SortOrder
+    confidence?: SortOrder
+    outcomeSuccess?: SortOrder
+    outcomeQuality?: SortOrder
+    taskType?: SortOrder
+    complexity?: SortOrder
+    triageStrategy?: SortOrder
+    capturedAt?: SortOrder
+  }
+
+  export type TriageCalibrationSampleWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    AND?: TriageCalibrationSampleWhereInput | TriageCalibrationSampleWhereInput[]
+    OR?: TriageCalibrationSampleWhereInput[]
+    NOT?: TriageCalibrationSampleWhereInput | TriageCalibrationSampleWhereInput[]
+    confidence?: FloatFilter<"TriageCalibrationSample"> | number
+    outcomeSuccess?: BoolFilter<"TriageCalibrationSample"> | boolean
+    outcomeQuality?: FloatFilter<"TriageCalibrationSample"> | number
+    taskType?: StringFilter<"TriageCalibrationSample"> | string
+    complexity?: StringFilter<"TriageCalibrationSample"> | string
+    triageStrategy?: StringFilter<"TriageCalibrationSample"> | string
+    capturedAt?: DateTimeFilter<"TriageCalibrationSample"> | Date | string
+  }, "id">
+
+  export type TriageCalibrationSampleOrderByWithAggregationInput = {
+    id?: SortOrder
+    confidence?: SortOrder
+    outcomeSuccess?: SortOrder
+    outcomeQuality?: SortOrder
+    taskType?: SortOrder
+    complexity?: SortOrder
+    triageStrategy?: SortOrder
+    capturedAt?: SortOrder
+    _count?: TriageCalibrationSampleCountOrderByAggregateInput
+    _avg?: TriageCalibrationSampleAvgOrderByAggregateInput
+    _max?: TriageCalibrationSampleMaxOrderByAggregateInput
+    _min?: TriageCalibrationSampleMinOrderByAggregateInput
+    _sum?: TriageCalibrationSampleSumOrderByAggregateInput
+  }
+
+  export type TriageCalibrationSampleScalarWhereWithAggregatesInput = {
+    AND?: TriageCalibrationSampleScalarWhereWithAggregatesInput | TriageCalibrationSampleScalarWhereWithAggregatesInput[]
+    OR?: TriageCalibrationSampleScalarWhereWithAggregatesInput[]
+    NOT?: TriageCalibrationSampleScalarWhereWithAggregatesInput | TriageCalibrationSampleScalarWhereWithAggregatesInput[]
+    id?: UuidWithAggregatesFilter<"TriageCalibrationSample"> | string
+    confidence?: FloatWithAggregatesFilter<"TriageCalibrationSample"> | number
+    outcomeSuccess?: BoolWithAggregatesFilter<"TriageCalibrationSample"> | boolean
+    outcomeQuality?: FloatWithAggregatesFilter<"TriageCalibrationSample"> | number
+    taskType?: StringWithAggregatesFilter<"TriageCalibrationSample"> | string
+    complexity?: StringWithAggregatesFilter<"TriageCalibrationSample"> | string
+    triageStrategy?: StringWithAggregatesFilter<"TriageCalibrationSample"> | string
+    capturedAt?: DateTimeWithAggregatesFilter<"TriageCalibrationSample"> | Date | string
   }
 
   export type ShardConfigWhereInput = {
@@ -119690,6 +131073,61 @@ export namespace Prisma {
     createdAt?: DateTimeWithAggregatesFilter<"ExecutionOutcome"> | Date | string
   }
 
+  export type CogsCalibrationWhereInput = {
+    AND?: CogsCalibrationWhereInput | CogsCalibrationWhereInput[]
+    OR?: CogsCalibrationWhereInput[]
+    NOT?: CogsCalibrationWhereInput | CogsCalibrationWhereInput[]
+    strategy?: StringFilter<"CogsCalibration"> | string
+    complexity?: StringFilter<"CogsCalibration"> | string
+    p95CostUsd?: DecimalFilter<"CogsCalibration"> | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntFilter<"CogsCalibration"> | number
+    calibratedAt?: DateTimeFilter<"CogsCalibration"> | Date | string
+  }
+
+  export type CogsCalibrationOrderByWithRelationInput = {
+    strategy?: SortOrder
+    complexity?: SortOrder
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+    calibratedAt?: SortOrder
+  }
+
+  export type CogsCalibrationWhereUniqueInput = Prisma.AtLeast<{
+    strategy_complexity?: CogsCalibrationStrategyComplexityCompoundUniqueInput
+    AND?: CogsCalibrationWhereInput | CogsCalibrationWhereInput[]
+    OR?: CogsCalibrationWhereInput[]
+    NOT?: CogsCalibrationWhereInput | CogsCalibrationWhereInput[]
+    strategy?: StringFilter<"CogsCalibration"> | string
+    complexity?: StringFilter<"CogsCalibration"> | string
+    p95CostUsd?: DecimalFilter<"CogsCalibration"> | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntFilter<"CogsCalibration"> | number
+    calibratedAt?: DateTimeFilter<"CogsCalibration"> | Date | string
+  }, "strategy_complexity">
+
+  export type CogsCalibrationOrderByWithAggregationInput = {
+    strategy?: SortOrder
+    complexity?: SortOrder
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+    calibratedAt?: SortOrder
+    _count?: CogsCalibrationCountOrderByAggregateInput
+    _avg?: CogsCalibrationAvgOrderByAggregateInput
+    _max?: CogsCalibrationMaxOrderByAggregateInput
+    _min?: CogsCalibrationMinOrderByAggregateInput
+    _sum?: CogsCalibrationSumOrderByAggregateInput
+  }
+
+  export type CogsCalibrationScalarWhereWithAggregatesInput = {
+    AND?: CogsCalibrationScalarWhereWithAggregatesInput | CogsCalibrationScalarWhereWithAggregatesInput[]
+    OR?: CogsCalibrationScalarWhereWithAggregatesInput[]
+    NOT?: CogsCalibrationScalarWhereWithAggregatesInput | CogsCalibrationScalarWhereWithAggregatesInput[]
+    strategy?: StringWithAggregatesFilter<"CogsCalibration"> | string
+    complexity?: StringWithAggregatesFilter<"CogsCalibration"> | string
+    p95CostUsd?: DecimalWithAggregatesFilter<"CogsCalibration"> | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntWithAggregatesFilter<"CogsCalibration"> | number
+    calibratedAt?: DateTimeWithAggregatesFilter<"CogsCalibration"> | Date | string
+  }
+
   export type ShadowEvaluationWhereInput = {
     AND?: ShadowEvaluationWhereInput | ShadowEvaluationWhereInput[]
     OR?: ShadowEvaluationWhereInput[]
@@ -120758,6 +132196,7 @@ export namespace Prisma {
     requestId?: StringNullableFilter<"CreditTransaction"> | string | null
     description?: StringNullableFilter<"CreditTransaction"> | string | null
     createdAt?: DateTimeFilter<"CreditTransaction"> | Date | string
+    idempotencyKey?: StringNullableFilter<"CreditTransaction"> | string | null
   }
 
   export type CreditTransactionOrderByWithRelationInput = {
@@ -120769,6 +132208,7 @@ export namespace Prisma {
     requestId?: SortOrderInput | SortOrder
     description?: SortOrderInput | SortOrder
     createdAt?: SortOrder
+    idempotencyKey?: SortOrderInput | SortOrder
   }
 
   export type CreditTransactionWhereUniqueInput = Prisma.AtLeast<{
@@ -120783,6 +132223,7 @@ export namespace Prisma {
     requestId?: StringNullableFilter<"CreditTransaction"> | string | null
     description?: StringNullableFilter<"CreditTransaction"> | string | null
     createdAt?: DateTimeFilter<"CreditTransaction"> | Date | string
+    idempotencyKey?: StringNullableFilter<"CreditTransaction"> | string | null
   }, "id">
 
   export type CreditTransactionOrderByWithAggregationInput = {
@@ -120794,6 +132235,7 @@ export namespace Prisma {
     requestId?: SortOrderInput | SortOrder
     description?: SortOrderInput | SortOrder
     createdAt?: SortOrder
+    idempotencyKey?: SortOrderInput | SortOrder
     _count?: CreditTransactionCountOrderByAggregateInput
     _avg?: CreditTransactionAvgOrderByAggregateInput
     _max?: CreditTransactionMaxOrderByAggregateInput
@@ -120813,6 +132255,224 @@ export namespace Prisma {
     requestId?: StringNullableWithAggregatesFilter<"CreditTransaction"> | string | null
     description?: StringNullableWithAggregatesFilter<"CreditTransaction"> | string | null
     createdAt?: DateTimeWithAggregatesFilter<"CreditTransaction"> | Date | string
+    idempotencyKey?: StringNullableWithAggregatesFilter<"CreditTransaction"> | string | null
+  }
+
+  export type WalletHoldWhereInput = {
+    AND?: WalletHoldWhereInput | WalletHoldWhereInput[]
+    OR?: WalletHoldWhereInput[]
+    NOT?: WalletHoldWhereInput | WalletHoldWhereInput[]
+    id?: StringFilter<"WalletHold"> | string
+    organizationId?: StringFilter<"WalletHold"> | string
+    amountUsd?: DecimalFilter<"WalletHold"> | Decimal | DecimalJsLike | number | string
+    status?: StringFilter<"WalletHold"> | string
+    createdAt?: DateTimeFilter<"WalletHold"> | Date | string
+    expiresAt?: DateTimeFilter<"WalletHold"> | Date | string
+    settledAt?: DateTimeNullableFilter<"WalletHold"> | Date | string | null
+  }
+
+  export type WalletHoldOrderByWithRelationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    amountUsd?: SortOrder
+    status?: SortOrder
+    createdAt?: SortOrder
+    expiresAt?: SortOrder
+    settledAt?: SortOrderInput | SortOrder
+  }
+
+  export type WalletHoldWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    AND?: WalletHoldWhereInput | WalletHoldWhereInput[]
+    OR?: WalletHoldWhereInput[]
+    NOT?: WalletHoldWhereInput | WalletHoldWhereInput[]
+    organizationId?: StringFilter<"WalletHold"> | string
+    amountUsd?: DecimalFilter<"WalletHold"> | Decimal | DecimalJsLike | number | string
+    status?: StringFilter<"WalletHold"> | string
+    createdAt?: DateTimeFilter<"WalletHold"> | Date | string
+    expiresAt?: DateTimeFilter<"WalletHold"> | Date | string
+    settledAt?: DateTimeNullableFilter<"WalletHold"> | Date | string | null
+  }, "id">
+
+  export type WalletHoldOrderByWithAggregationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    amountUsd?: SortOrder
+    status?: SortOrder
+    createdAt?: SortOrder
+    expiresAt?: SortOrder
+    settledAt?: SortOrderInput | SortOrder
+    _count?: WalletHoldCountOrderByAggregateInput
+    _avg?: WalletHoldAvgOrderByAggregateInput
+    _max?: WalletHoldMaxOrderByAggregateInput
+    _min?: WalletHoldMinOrderByAggregateInput
+    _sum?: WalletHoldSumOrderByAggregateInput
+  }
+
+  export type WalletHoldScalarWhereWithAggregatesInput = {
+    AND?: WalletHoldScalarWhereWithAggregatesInput | WalletHoldScalarWhereWithAggregatesInput[]
+    OR?: WalletHoldScalarWhereWithAggregatesInput[]
+    NOT?: WalletHoldScalarWhereWithAggregatesInput | WalletHoldScalarWhereWithAggregatesInput[]
+    id?: StringWithAggregatesFilter<"WalletHold"> | string
+    organizationId?: StringWithAggregatesFilter<"WalletHold"> | string
+    amountUsd?: DecimalWithAggregatesFilter<"WalletHold"> | Decimal | DecimalJsLike | number | string
+    status?: StringWithAggregatesFilter<"WalletHold"> | string
+    createdAt?: DateTimeWithAggregatesFilter<"WalletHold"> | Date | string
+    expiresAt?: DateTimeWithAggregatesFilter<"WalletHold"> | Date | string
+    settledAt?: DateTimeNullableWithAggregatesFilter<"WalletHold"> | Date | string | null
+  }
+
+  export type WalletFailedDebitWhereInput = {
+    AND?: WalletFailedDebitWhereInput | WalletFailedDebitWhereInput[]
+    OR?: WalletFailedDebitWhereInput[]
+    NOT?: WalletFailedDebitWhereInput | WalletFailedDebitWhereInput[]
+    id?: BigIntFilter<"WalletFailedDebit"> | bigint | number
+    organizationId?: StringFilter<"WalletFailedDebit"> | string
+    idempotencyKey?: StringNullableFilter<"WalletFailedDebit"> | string | null
+    amountUsd?: DecimalFilter<"WalletFailedDebit"> | Decimal | DecimalJsLike | number | string
+    requestId?: StringNullableFilter<"WalletFailedDebit"> | string | null
+    error?: StringNullableFilter<"WalletFailedDebit"> | string | null
+    status?: StringFilter<"WalletFailedDebit"> | string
+    attempts?: IntFilter<"WalletFailedDebit"> | number
+    createdAt?: DateTimeFilter<"WalletFailedDebit"> | Date | string
+    updatedAt?: DateTimeFilter<"WalletFailedDebit"> | Date | string
+  }
+
+  export type WalletFailedDebitOrderByWithRelationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    idempotencyKey?: SortOrderInput | SortOrder
+    amountUsd?: SortOrder
+    requestId?: SortOrderInput | SortOrder
+    error?: SortOrderInput | SortOrder
+    status?: SortOrder
+    attempts?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletFailedDebitWhereUniqueInput = Prisma.AtLeast<{
+    id?: bigint | number
+    AND?: WalletFailedDebitWhereInput | WalletFailedDebitWhereInput[]
+    OR?: WalletFailedDebitWhereInput[]
+    NOT?: WalletFailedDebitWhereInput | WalletFailedDebitWhereInput[]
+    organizationId?: StringFilter<"WalletFailedDebit"> | string
+    idempotencyKey?: StringNullableFilter<"WalletFailedDebit"> | string | null
+    amountUsd?: DecimalFilter<"WalletFailedDebit"> | Decimal | DecimalJsLike | number | string
+    requestId?: StringNullableFilter<"WalletFailedDebit"> | string | null
+    error?: StringNullableFilter<"WalletFailedDebit"> | string | null
+    status?: StringFilter<"WalletFailedDebit"> | string
+    attempts?: IntFilter<"WalletFailedDebit"> | number
+    createdAt?: DateTimeFilter<"WalletFailedDebit"> | Date | string
+    updatedAt?: DateTimeFilter<"WalletFailedDebit"> | Date | string
+  }, "id">
+
+  export type WalletFailedDebitOrderByWithAggregationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    idempotencyKey?: SortOrderInput | SortOrder
+    amountUsd?: SortOrder
+    requestId?: SortOrderInput | SortOrder
+    error?: SortOrderInput | SortOrder
+    status?: SortOrder
+    attempts?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+    _count?: WalletFailedDebitCountOrderByAggregateInput
+    _avg?: WalletFailedDebitAvgOrderByAggregateInput
+    _max?: WalletFailedDebitMaxOrderByAggregateInput
+    _min?: WalletFailedDebitMinOrderByAggregateInput
+    _sum?: WalletFailedDebitSumOrderByAggregateInput
+  }
+
+  export type WalletFailedDebitScalarWhereWithAggregatesInput = {
+    AND?: WalletFailedDebitScalarWhereWithAggregatesInput | WalletFailedDebitScalarWhereWithAggregatesInput[]
+    OR?: WalletFailedDebitScalarWhereWithAggregatesInput[]
+    NOT?: WalletFailedDebitScalarWhereWithAggregatesInput | WalletFailedDebitScalarWhereWithAggregatesInput[]
+    id?: BigIntWithAggregatesFilter<"WalletFailedDebit"> | bigint | number
+    organizationId?: StringWithAggregatesFilter<"WalletFailedDebit"> | string
+    idempotencyKey?: StringNullableWithAggregatesFilter<"WalletFailedDebit"> | string | null
+    amountUsd?: DecimalWithAggregatesFilter<"WalletFailedDebit"> | Decimal | DecimalJsLike | number | string
+    requestId?: StringNullableWithAggregatesFilter<"WalletFailedDebit"> | string | null
+    error?: StringNullableWithAggregatesFilter<"WalletFailedDebit"> | string | null
+    status?: StringWithAggregatesFilter<"WalletFailedDebit"> | string
+    attempts?: IntWithAggregatesFilter<"WalletFailedDebit"> | number
+    createdAt?: DateTimeWithAggregatesFilter<"WalletFailedDebit"> | Date | string
+    updatedAt?: DateTimeWithAggregatesFilter<"WalletFailedDebit"> | Date | string
+  }
+
+  export type WalletGrantWhereInput = {
+    AND?: WalletGrantWhereInput | WalletGrantWhereInput[]
+    OR?: WalletGrantWhereInput[]
+    NOT?: WalletGrantWhereInput | WalletGrantWhereInput[]
+    id?: StringFilter<"WalletGrant"> | string
+    organizationId?: StringFilter<"WalletGrant"> | string
+    source?: StringFilter<"WalletGrant"> | string
+    grantedUsd?: DecimalFilter<"WalletGrant"> | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalFilter<"WalletGrant"> | Decimal | DecimalJsLike | number | string
+    status?: StringFilter<"WalletGrant"> | string
+    expiresAt?: DateTimeFilter<"WalletGrant"> | Date | string
+    createdAt?: DateTimeFilter<"WalletGrant"> | Date | string
+    updatedAt?: DateTimeFilter<"WalletGrant"> | Date | string
+  }
+
+  export type WalletGrantOrderByWithRelationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    source?: SortOrder
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
+    status?: SortOrder
+    expiresAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletGrantWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    AND?: WalletGrantWhereInput | WalletGrantWhereInput[]
+    OR?: WalletGrantWhereInput[]
+    NOT?: WalletGrantWhereInput | WalletGrantWhereInput[]
+    organizationId?: StringFilter<"WalletGrant"> | string
+    source?: StringFilter<"WalletGrant"> | string
+    grantedUsd?: DecimalFilter<"WalletGrant"> | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalFilter<"WalletGrant"> | Decimal | DecimalJsLike | number | string
+    status?: StringFilter<"WalletGrant"> | string
+    expiresAt?: DateTimeFilter<"WalletGrant"> | Date | string
+    createdAt?: DateTimeFilter<"WalletGrant"> | Date | string
+    updatedAt?: DateTimeFilter<"WalletGrant"> | Date | string
+  }, "id">
+
+  export type WalletGrantOrderByWithAggregationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    source?: SortOrder
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
+    status?: SortOrder
+    expiresAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+    _count?: WalletGrantCountOrderByAggregateInput
+    _avg?: WalletGrantAvgOrderByAggregateInput
+    _max?: WalletGrantMaxOrderByAggregateInput
+    _min?: WalletGrantMinOrderByAggregateInput
+    _sum?: WalletGrantSumOrderByAggregateInput
+  }
+
+  export type WalletGrantScalarWhereWithAggregatesInput = {
+    AND?: WalletGrantScalarWhereWithAggregatesInput | WalletGrantScalarWhereWithAggregatesInput[]
+    OR?: WalletGrantScalarWhereWithAggregatesInput[]
+    NOT?: WalletGrantScalarWhereWithAggregatesInput | WalletGrantScalarWhereWithAggregatesInput[]
+    id?: StringWithAggregatesFilter<"WalletGrant"> | string
+    organizationId?: StringWithAggregatesFilter<"WalletGrant"> | string
+    source?: StringWithAggregatesFilter<"WalletGrant"> | string
+    grantedUsd?: DecimalWithAggregatesFilter<"WalletGrant"> | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalWithAggregatesFilter<"WalletGrant"> | Decimal | DecimalJsLike | number | string
+    status?: StringWithAggregatesFilter<"WalletGrant"> | string
+    expiresAt?: DateTimeWithAggregatesFilter<"WalletGrant"> | Date | string
+    createdAt?: DateTimeWithAggregatesFilter<"WalletGrant"> | Date | string
+    updatedAt?: DateTimeWithAggregatesFilter<"WalletGrant"> | Date | string
   }
 
   export type AnonymousChatLogWhereInput = {
@@ -121009,6 +132669,317 @@ export namespace Prisma {
     observedAt?: DateTimeWithAggregatesFilter<"ProviderOperabilitySnapshot"> | Date | string
     expiresAt?: DateTimeWithAggregatesFilter<"ProviderOperabilitySnapshot"> | Date | string
     updatedAt?: DateTimeWithAggregatesFilter<"ProviderOperabilitySnapshot"> | Date | string
+  }
+
+  export type DecisionRecordWhereInput = {
+    AND?: DecisionRecordWhereInput | DecisionRecordWhereInput[]
+    OR?: DecisionRecordWhereInput[]
+    NOT?: DecisionRecordWhereInput | DecisionRecordWhereInput[]
+    id?: UuidFilter<"DecisionRecord"> | string
+    organizationId?: UuidFilter<"DecisionRecord"> | string
+    userId?: UuidNullableFilter<"DecisionRecord"> | string | null
+    title?: StringFilter<"DecisionRecord"> | string
+    body?: StringNullableFilter<"DecisionRecord"> | string | null
+    kind?: StringFilter<"DecisionRecord"> | string
+    status?: StringFilter<"DecisionRecord"> | string
+    evidenceLevel?: StringFilter<"DecisionRecord"> | string
+    rationale?: StringNullableFilter<"DecisionRecord"> | string | null
+    context?: JsonFilter<"DecisionRecord">
+    metadata?: JsonFilter<"DecisionRecord">
+    supersedesId?: StringNullableFilter<"DecisionRecord"> | string | null
+    decidedAt?: DateTimeNullableFilter<"DecisionRecord"> | Date | string | null
+    decidedBy?: UuidNullableFilter<"DecisionRecord"> | string | null
+    createdAt?: DateTimeFilter<"DecisionRecord"> | Date | string
+    updatedAt?: DateTimeFilter<"DecisionRecord"> | Date | string
+  }
+
+  export type DecisionRecordOrderByWithRelationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrderInput | SortOrder
+    title?: SortOrder
+    body?: SortOrderInput | SortOrder
+    kind?: SortOrder
+    status?: SortOrder
+    evidenceLevel?: SortOrder
+    rationale?: SortOrderInput | SortOrder
+    context?: SortOrder
+    metadata?: SortOrder
+    supersedesId?: SortOrderInput | SortOrder
+    decidedAt?: SortOrderInput | SortOrder
+    decidedBy?: SortOrderInput | SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type DecisionRecordWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    AND?: DecisionRecordWhereInput | DecisionRecordWhereInput[]
+    OR?: DecisionRecordWhereInput[]
+    NOT?: DecisionRecordWhereInput | DecisionRecordWhereInput[]
+    organizationId?: UuidFilter<"DecisionRecord"> | string
+    userId?: UuidNullableFilter<"DecisionRecord"> | string | null
+    title?: StringFilter<"DecisionRecord"> | string
+    body?: StringNullableFilter<"DecisionRecord"> | string | null
+    kind?: StringFilter<"DecisionRecord"> | string
+    status?: StringFilter<"DecisionRecord"> | string
+    evidenceLevel?: StringFilter<"DecisionRecord"> | string
+    rationale?: StringNullableFilter<"DecisionRecord"> | string | null
+    context?: JsonFilter<"DecisionRecord">
+    metadata?: JsonFilter<"DecisionRecord">
+    supersedesId?: StringNullableFilter<"DecisionRecord"> | string | null
+    decidedAt?: DateTimeNullableFilter<"DecisionRecord"> | Date | string | null
+    decidedBy?: UuidNullableFilter<"DecisionRecord"> | string | null
+    createdAt?: DateTimeFilter<"DecisionRecord"> | Date | string
+    updatedAt?: DateTimeFilter<"DecisionRecord"> | Date | string
+  }, "id">
+
+  export type DecisionRecordOrderByWithAggregationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrderInput | SortOrder
+    title?: SortOrder
+    body?: SortOrderInput | SortOrder
+    kind?: SortOrder
+    status?: SortOrder
+    evidenceLevel?: SortOrder
+    rationale?: SortOrderInput | SortOrder
+    context?: SortOrder
+    metadata?: SortOrder
+    supersedesId?: SortOrderInput | SortOrder
+    decidedAt?: SortOrderInput | SortOrder
+    decidedBy?: SortOrderInput | SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+    _count?: DecisionRecordCountOrderByAggregateInput
+    _max?: DecisionRecordMaxOrderByAggregateInput
+    _min?: DecisionRecordMinOrderByAggregateInput
+  }
+
+  export type DecisionRecordScalarWhereWithAggregatesInput = {
+    AND?: DecisionRecordScalarWhereWithAggregatesInput | DecisionRecordScalarWhereWithAggregatesInput[]
+    OR?: DecisionRecordScalarWhereWithAggregatesInput[]
+    NOT?: DecisionRecordScalarWhereWithAggregatesInput | DecisionRecordScalarWhereWithAggregatesInput[]
+    id?: UuidWithAggregatesFilter<"DecisionRecord"> | string
+    organizationId?: UuidWithAggregatesFilter<"DecisionRecord"> | string
+    userId?: UuidNullableWithAggregatesFilter<"DecisionRecord"> | string | null
+    title?: StringWithAggregatesFilter<"DecisionRecord"> | string
+    body?: StringNullableWithAggregatesFilter<"DecisionRecord"> | string | null
+    kind?: StringWithAggregatesFilter<"DecisionRecord"> | string
+    status?: StringWithAggregatesFilter<"DecisionRecord"> | string
+    evidenceLevel?: StringWithAggregatesFilter<"DecisionRecord"> | string
+    rationale?: StringNullableWithAggregatesFilter<"DecisionRecord"> | string | null
+    context?: JsonWithAggregatesFilter<"DecisionRecord">
+    metadata?: JsonWithAggregatesFilter<"DecisionRecord">
+    supersedesId?: StringNullableWithAggregatesFilter<"DecisionRecord"> | string | null
+    decidedAt?: DateTimeNullableWithAggregatesFilter<"DecisionRecord"> | Date | string | null
+    decidedBy?: UuidNullableWithAggregatesFilter<"DecisionRecord"> | string | null
+    createdAt?: DateTimeWithAggregatesFilter<"DecisionRecord"> | Date | string
+    updatedAt?: DateTimeWithAggregatesFilter<"DecisionRecord"> | Date | string
+  }
+
+  export type AgentWhereInput = {
+    AND?: AgentWhereInput | AgentWhereInput[]
+    OR?: AgentWhereInput[]
+    NOT?: AgentWhereInput | AgentWhereInput[]
+    id?: StringFilter<"Agent"> | string
+    organizationId?: UuidFilter<"Agent"> | string
+    userId?: UuidNullableFilter<"Agent"> | string | null
+    name?: StringFilter<"Agent"> | string
+    description?: StringNullableFilter<"Agent"> | string | null
+    model?: StringFilter<"Agent"> | string
+    instructions?: StringNullableFilter<"Agent"> | string | null
+    tools?: JsonFilter<"Agent">
+    strategy?: StringNullableFilter<"Agent"> | string | null
+    metadata?: JsonFilter<"Agent">
+    createdAt?: DateTimeFilter<"Agent"> | Date | string
+    updatedAt?: DateTimeFilter<"Agent"> | Date | string
+  }
+
+  export type AgentOrderByWithRelationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrderInput | SortOrder
+    name?: SortOrder
+    description?: SortOrderInput | SortOrder
+    model?: SortOrder
+    instructions?: SortOrderInput | SortOrder
+    tools?: SortOrder
+    strategy?: SortOrderInput | SortOrder
+    metadata?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    AND?: AgentWhereInput | AgentWhereInput[]
+    OR?: AgentWhereInput[]
+    NOT?: AgentWhereInput | AgentWhereInput[]
+    organizationId?: UuidFilter<"Agent"> | string
+    userId?: UuidNullableFilter<"Agent"> | string | null
+    name?: StringFilter<"Agent"> | string
+    description?: StringNullableFilter<"Agent"> | string | null
+    model?: StringFilter<"Agent"> | string
+    instructions?: StringNullableFilter<"Agent"> | string | null
+    tools?: JsonFilter<"Agent">
+    strategy?: StringNullableFilter<"Agent"> | string | null
+    metadata?: JsonFilter<"Agent">
+    createdAt?: DateTimeFilter<"Agent"> | Date | string
+    updatedAt?: DateTimeFilter<"Agent"> | Date | string
+  }, "id">
+
+  export type AgentOrderByWithAggregationInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrderInput | SortOrder
+    name?: SortOrder
+    description?: SortOrderInput | SortOrder
+    model?: SortOrder
+    instructions?: SortOrderInput | SortOrder
+    tools?: SortOrder
+    strategy?: SortOrderInput | SortOrder
+    metadata?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+    _count?: AgentCountOrderByAggregateInput
+    _max?: AgentMaxOrderByAggregateInput
+    _min?: AgentMinOrderByAggregateInput
+  }
+
+  export type AgentScalarWhereWithAggregatesInput = {
+    AND?: AgentScalarWhereWithAggregatesInput | AgentScalarWhereWithAggregatesInput[]
+    OR?: AgentScalarWhereWithAggregatesInput[]
+    NOT?: AgentScalarWhereWithAggregatesInput | AgentScalarWhereWithAggregatesInput[]
+    id?: StringWithAggregatesFilter<"Agent"> | string
+    organizationId?: UuidWithAggregatesFilter<"Agent"> | string
+    userId?: UuidNullableWithAggregatesFilter<"Agent"> | string | null
+    name?: StringWithAggregatesFilter<"Agent"> | string
+    description?: StringNullableWithAggregatesFilter<"Agent"> | string | null
+    model?: StringWithAggregatesFilter<"Agent"> | string
+    instructions?: StringNullableWithAggregatesFilter<"Agent"> | string | null
+    tools?: JsonWithAggregatesFilter<"Agent">
+    strategy?: StringNullableWithAggregatesFilter<"Agent"> | string | null
+    metadata?: JsonWithAggregatesFilter<"Agent">
+    createdAt?: DateTimeWithAggregatesFilter<"Agent"> | Date | string
+    updatedAt?: DateTimeWithAggregatesFilter<"Agent"> | Date | string
+  }
+
+  export type AgentRunWhereInput = {
+    AND?: AgentRunWhereInput | AgentRunWhereInput[]
+    OR?: AgentRunWhereInput[]
+    NOT?: AgentRunWhereInput | AgentRunWhereInput[]
+    id?: StringFilter<"AgentRun"> | string
+    agentId?: StringFilter<"AgentRun"> | string
+    organizationId?: UuidFilter<"AgentRun"> | string
+    userId?: UuidNullableFilter<"AgentRun"> | string | null
+    status?: StringFilter<"AgentRun"> | string
+    input?: JsonFilter<"AgentRun">
+    output?: JsonNullableFilter<"AgentRun">
+    error?: JsonNullableFilter<"AgentRun">
+    usage?: JsonNullableFilter<"AgentRun">
+    steps?: JsonNullableFilter<"AgentRun">
+    requestId?: StringNullableFilter<"AgentRun"> | string | null
+    model?: StringNullableFilter<"AgentRun"> | string | null
+    startedAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    failedAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    cancelledAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    createdAt?: DateTimeFilter<"AgentRun"> | Date | string
+    updatedAt?: DateTimeFilter<"AgentRun"> | Date | string
+  }
+
+  export type AgentRunOrderByWithRelationInput = {
+    id?: SortOrder
+    agentId?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrderInput | SortOrder
+    status?: SortOrder
+    input?: SortOrder
+    output?: SortOrderInput | SortOrder
+    error?: SortOrderInput | SortOrder
+    usage?: SortOrderInput | SortOrder
+    steps?: SortOrderInput | SortOrder
+    requestId?: SortOrderInput | SortOrder
+    model?: SortOrderInput | SortOrder
+    startedAt?: SortOrderInput | SortOrder
+    completedAt?: SortOrderInput | SortOrder
+    failedAt?: SortOrderInput | SortOrder
+    cancelledAt?: SortOrderInput | SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentRunWhereUniqueInput = Prisma.AtLeast<{
+    id?: string
+    AND?: AgentRunWhereInput | AgentRunWhereInput[]
+    OR?: AgentRunWhereInput[]
+    NOT?: AgentRunWhereInput | AgentRunWhereInput[]
+    agentId?: StringFilter<"AgentRun"> | string
+    organizationId?: UuidFilter<"AgentRun"> | string
+    userId?: UuidNullableFilter<"AgentRun"> | string | null
+    status?: StringFilter<"AgentRun"> | string
+    input?: JsonFilter<"AgentRun">
+    output?: JsonNullableFilter<"AgentRun">
+    error?: JsonNullableFilter<"AgentRun">
+    usage?: JsonNullableFilter<"AgentRun">
+    steps?: JsonNullableFilter<"AgentRun">
+    requestId?: StringNullableFilter<"AgentRun"> | string | null
+    model?: StringNullableFilter<"AgentRun"> | string | null
+    startedAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    failedAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    cancelledAt?: DateTimeNullableFilter<"AgentRun"> | Date | string | null
+    createdAt?: DateTimeFilter<"AgentRun"> | Date | string
+    updatedAt?: DateTimeFilter<"AgentRun"> | Date | string
+  }, "id">
+
+  export type AgentRunOrderByWithAggregationInput = {
+    id?: SortOrder
+    agentId?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrderInput | SortOrder
+    status?: SortOrder
+    input?: SortOrder
+    output?: SortOrderInput | SortOrder
+    error?: SortOrderInput | SortOrder
+    usage?: SortOrderInput | SortOrder
+    steps?: SortOrderInput | SortOrder
+    requestId?: SortOrderInput | SortOrder
+    model?: SortOrderInput | SortOrder
+    startedAt?: SortOrderInput | SortOrder
+    completedAt?: SortOrderInput | SortOrder
+    failedAt?: SortOrderInput | SortOrder
+    cancelledAt?: SortOrderInput | SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+    _count?: AgentRunCountOrderByAggregateInput
+    _max?: AgentRunMaxOrderByAggregateInput
+    _min?: AgentRunMinOrderByAggregateInput
+  }
+
+  export type AgentRunScalarWhereWithAggregatesInput = {
+    AND?: AgentRunScalarWhereWithAggregatesInput | AgentRunScalarWhereWithAggregatesInput[]
+    OR?: AgentRunScalarWhereWithAggregatesInput[]
+    NOT?: AgentRunScalarWhereWithAggregatesInput | AgentRunScalarWhereWithAggregatesInput[]
+    id?: StringWithAggregatesFilter<"AgentRun"> | string
+    agentId?: StringWithAggregatesFilter<"AgentRun"> | string
+    organizationId?: UuidWithAggregatesFilter<"AgentRun"> | string
+    userId?: UuidNullableWithAggregatesFilter<"AgentRun"> | string | null
+    status?: StringWithAggregatesFilter<"AgentRun"> | string
+    input?: JsonWithAggregatesFilter<"AgentRun">
+    output?: JsonNullableWithAggregatesFilter<"AgentRun">
+    error?: JsonNullableWithAggregatesFilter<"AgentRun">
+    usage?: JsonNullableWithAggregatesFilter<"AgentRun">
+    steps?: JsonNullableWithAggregatesFilter<"AgentRun">
+    requestId?: StringNullableWithAggregatesFilter<"AgentRun"> | string | null
+    model?: StringNullableWithAggregatesFilter<"AgentRun"> | string | null
+    startedAt?: DateTimeNullableWithAggregatesFilter<"AgentRun"> | Date | string | null
+    completedAt?: DateTimeNullableWithAggregatesFilter<"AgentRun"> | Date | string | null
+    failedAt?: DateTimeNullableWithAggregatesFilter<"AgentRun"> | Date | string | null
+    cancelledAt?: DateTimeNullableWithAggregatesFilter<"AgentRun"> | Date | string | null
+    createdAt?: DateTimeWithAggregatesFilter<"AgentRun"> | Date | string
+    updatedAt?: DateTimeWithAggregatesFilter<"AgentRun"> | Date | string
   }
 
   export type OrganizationCreateInput = {
@@ -122699,6 +134670,10 @@ export namespace Prisma {
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -122711,6 +134686,7 @@ export namespace Prisma {
     finalConfidence?: Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: Date | string
+    tasks?: CollectiveRunTaskCreateNestedManyWithoutRunInput
     organization: OrganizationCreateNestedOneWithoutCollectiveRunsInput
     signals?: CollectiveSignalCreateNestedManyWithoutRunInput
   }
@@ -122721,6 +134697,10 @@ export namespace Prisma {
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -122733,6 +134713,7 @@ export namespace Prisma {
     finalConfidence?: Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: Date | string
+    tasks?: CollectiveRunTaskUncheckedCreateNestedManyWithoutRunInput
     signals?: CollectiveSignalUncheckedCreateNestedManyWithoutRunInput
   }
 
@@ -122741,6 +134722,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122753,6 +134738,7 @@ export namespace Prisma {
     finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    tasks?: CollectiveRunTaskUpdateManyWithoutRunNestedInput
     organization?: OrganizationUpdateOneRequiredWithoutCollectiveRunsNestedInput
     signals?: CollectiveSignalUpdateManyWithoutRunNestedInput
   }
@@ -122763,6 +134749,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122775,6 +134765,7 @@ export namespace Prisma {
     finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    tasks?: CollectiveRunTaskUncheckedUpdateManyWithoutRunNestedInput
     signals?: CollectiveSignalUncheckedUpdateManyWithoutRunNestedInput
   }
 
@@ -122784,6 +134775,10 @@ export namespace Prisma {
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -122803,6 +134798,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122823,6 +134822,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122837,6 +134840,159 @@ export namespace Prisma {
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
   }
 
+  export type CollectiveRunTaskCreateInput = {
+    id?: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status?: string
+    attempt?: number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: string | null
+    inputRef?: string | null
+    outputRef?: string | null
+    errorClass?: string | null
+    costUsd?: Decimal | DecimalJsLike | number | string
+    latencyMs?: number
+    totalTokens?: number
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    createdAt?: Date | string
+    run: CollectiveRunCreateNestedOneWithoutTasksInput
+  }
+
+  export type CollectiveRunTaskUncheckedCreateInput = {
+    id?: string
+    runId: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status?: string
+    attempt?: number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: string | null
+    inputRef?: string | null
+    outputRef?: string | null
+    errorClass?: string | null
+    costUsd?: Decimal | DecimalJsLike | number | string
+    latencyMs?: number
+    totalTokens?: number
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    createdAt?: Date | string
+  }
+
+  export type CollectiveRunTaskUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    run?: CollectiveRunUpdateOneRequiredWithoutTasksNestedInput
+  }
+
+  export type CollectiveRunTaskUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    runId?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CollectiveRunTaskCreateManyInput = {
+    id?: string
+    runId: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status?: string
+    attempt?: number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: string | null
+    inputRef?: string | null
+    outputRef?: string | null
+    errorClass?: string | null
+    costUsd?: Decimal | DecimalJsLike | number | string
+    latencyMs?: number
+    totalTokens?: number
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    createdAt?: Date | string
+  }
+
+  export type CollectiveRunTaskUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CollectiveRunTaskUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    runId?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
   export type CollectiveSignalCreateInput = {
     id?: string
     round: number
@@ -122844,6 +135000,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role?: string | null
+    participantIndex?: number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType: string
     decisionValue: JsonNullValueInput | InputJsonValue
     decisionConfidence: Decimal | DecimalJsLike | number | string
@@ -122865,6 +135023,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role?: string | null
+    participantIndex?: number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType: string
     decisionValue: JsonNullValueInput | InputJsonValue
     decisionConfidence: Decimal | DecimalJsLike | number | string
@@ -122884,6 +135044,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122905,6 +135067,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122925,6 +135089,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role?: string | null
+    participantIndex?: number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType: string
     decisionValue: JsonNullValueInput | InputJsonValue
     decisionConfidence: Decimal | DecimalJsLike | number | string
@@ -122944,6 +135110,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -122964,6 +135132,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -123086,6 +135256,83 @@ export namespace Prisma {
     topPatterns?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type TriageCalibrationSampleCreateInput = {
+    id?: string
+    confidence: number
+    outcomeSuccess: boolean
+    outcomeQuality?: number
+    taskType: string
+    complexity: string
+    triageStrategy: string
+    capturedAt?: Date | string
+  }
+
+  export type TriageCalibrationSampleUncheckedCreateInput = {
+    id?: string
+    confidence: number
+    outcomeSuccess: boolean
+    outcomeQuality?: number
+    taskType: string
+    complexity: string
+    triageStrategy: string
+    capturedAt?: Date | string
+  }
+
+  export type TriageCalibrationSampleUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    confidence?: FloatFieldUpdateOperationsInput | number
+    outcomeSuccess?: BoolFieldUpdateOperationsInput | boolean
+    outcomeQuality?: FloatFieldUpdateOperationsInput | number
+    taskType?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    triageStrategy?: StringFieldUpdateOperationsInput | string
+    capturedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type TriageCalibrationSampleUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    confidence?: FloatFieldUpdateOperationsInput | number
+    outcomeSuccess?: BoolFieldUpdateOperationsInput | boolean
+    outcomeQuality?: FloatFieldUpdateOperationsInput | number
+    taskType?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    triageStrategy?: StringFieldUpdateOperationsInput | string
+    capturedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type TriageCalibrationSampleCreateManyInput = {
+    id?: string
+    confidence: number
+    outcomeSuccess: boolean
+    outcomeQuality?: number
+    taskType: string
+    complexity: string
+    triageStrategy: string
+    capturedAt?: Date | string
+  }
+
+  export type TriageCalibrationSampleUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    confidence?: FloatFieldUpdateOperationsInput | number
+    outcomeSuccess?: BoolFieldUpdateOperationsInput | boolean
+    outcomeQuality?: FloatFieldUpdateOperationsInput | number
+    taskType?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    triageStrategy?: StringFieldUpdateOperationsInput | string
+    capturedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type TriageCalibrationSampleUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    confidence?: FloatFieldUpdateOperationsInput | number
+    outcomeSuccess?: BoolFieldUpdateOperationsInput | boolean
+    outcomeQuality?: FloatFieldUpdateOperationsInput | number
+    taskType?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    triageStrategy?: StringFieldUpdateOperationsInput | string
+    capturedAt?: DateTimeFieldUpdateOperationsInput | Date | string
   }
 
   export type ShardConfigCreateInput = {
@@ -129075,6 +141322,62 @@ export namespace Prisma {
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
   }
 
+  export type CogsCalibrationCreateInput = {
+    strategy: string
+    complexity: string
+    p95CostUsd: Decimal | DecimalJsLike | number | string
+    sampleCount: number
+    calibratedAt?: Date | string
+  }
+
+  export type CogsCalibrationUncheckedCreateInput = {
+    strategy: string
+    complexity: string
+    p95CostUsd: Decimal | DecimalJsLike | number | string
+    sampleCount: number
+    calibratedAt?: Date | string
+  }
+
+  export type CogsCalibrationUpdateInput = {
+    strategy?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    p95CostUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntFieldUpdateOperationsInput | number
+    calibratedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CogsCalibrationUncheckedUpdateInput = {
+    strategy?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    p95CostUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntFieldUpdateOperationsInput | number
+    calibratedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CogsCalibrationCreateManyInput = {
+    strategy: string
+    complexity: string
+    p95CostUsd: Decimal | DecimalJsLike | number | string
+    sampleCount: number
+    calibratedAt?: Date | string
+  }
+
+  export type CogsCalibrationUpdateManyMutationInput = {
+    strategy?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    p95CostUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntFieldUpdateOperationsInput | number
+    calibratedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CogsCalibrationUncheckedUpdateManyInput = {
+    strategy?: StringFieldUpdateOperationsInput | string
+    complexity?: StringFieldUpdateOperationsInput | string
+    p95CostUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    sampleCount?: IntFieldUpdateOperationsInput | number
+    calibratedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
   export type ShadowEvaluationCreateInput = {
     id?: string
     decisionTraceId: string
@@ -130326,6 +142629,7 @@ export namespace Prisma {
     requestId?: string | null
     description?: string | null
     createdAt?: Date | string
+    idempotencyKey?: string | null
   }
 
   export type CreditTransactionUncheckedCreateInput = {
@@ -130337,6 +142641,7 @@ export namespace Prisma {
     requestId?: string | null
     description?: string | null
     createdAt?: Date | string
+    idempotencyKey?: string | null
   }
 
   export type CreditTransactionUpdateInput = {
@@ -130348,6 +142653,7 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     description?: NullableStringFieldUpdateOperationsInput | string | null
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
   }
 
   export type CreditTransactionUncheckedUpdateInput = {
@@ -130359,6 +142665,7 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     description?: NullableStringFieldUpdateOperationsInput | string | null
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
   }
 
   export type CreditTransactionCreateManyInput = {
@@ -130370,6 +142677,7 @@ export namespace Prisma {
     requestId?: string | null
     description?: string | null
     createdAt?: Date | string
+    idempotencyKey?: string | null
   }
 
   export type CreditTransactionUpdateManyMutationInput = {
@@ -130381,6 +142689,7 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     description?: NullableStringFieldUpdateOperationsInput | string | null
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
   }
 
   export type CreditTransactionUncheckedUpdateManyInput = {
@@ -130392,6 +142701,252 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     description?: NullableStringFieldUpdateOperationsInput | string | null
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
+  }
+
+  export type WalletHoldCreateInput = {
+    id: string
+    organizationId: string
+    amountUsd: Decimal | DecimalJsLike | number | string
+    status?: string
+    createdAt?: Date | string
+    expiresAt: Date | string
+    settledAt?: Date | string | null
+  }
+
+  export type WalletHoldUncheckedCreateInput = {
+    id: string
+    organizationId: string
+    amountUsd: Decimal | DecimalJsLike | number | string
+    status?: string
+    createdAt?: Date | string
+    expiresAt: Date | string
+    settledAt?: Date | string | null
+  }
+
+  export type WalletHoldUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    settledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  }
+
+  export type WalletHoldUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    settledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  }
+
+  export type WalletHoldCreateManyInput = {
+    id: string
+    organizationId: string
+    amountUsd: Decimal | DecimalJsLike | number | string
+    status?: string
+    createdAt?: Date | string
+    expiresAt: Date | string
+    settledAt?: Date | string | null
+  }
+
+  export type WalletHoldUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    settledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  }
+
+  export type WalletHoldUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    settledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+  }
+
+  export type WalletFailedDebitCreateInput = {
+    id?: bigint | number
+    organizationId: string
+    idempotencyKey?: string | null
+    amountUsd: Decimal | DecimalJsLike | number | string
+    requestId?: string | null
+    error?: string | null
+    status?: string
+    attempts?: number
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type WalletFailedDebitUncheckedCreateInput = {
+    id?: bigint | number
+    organizationId: string
+    idempotencyKey?: string | null
+    amountUsd: Decimal | DecimalJsLike | number | string
+    requestId?: string | null
+    error?: string | null
+    status?: string
+    attempts?: number
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type WalletFailedDebitUpdateInput = {
+    id?: BigIntFieldUpdateOperationsInput | bigint | number
+    organizationId?: StringFieldUpdateOperationsInput | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    error?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    attempts?: IntFieldUpdateOperationsInput | number
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletFailedDebitUncheckedUpdateInput = {
+    id?: BigIntFieldUpdateOperationsInput | bigint | number
+    organizationId?: StringFieldUpdateOperationsInput | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    error?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    attempts?: IntFieldUpdateOperationsInput | number
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletFailedDebitCreateManyInput = {
+    id?: bigint | number
+    organizationId: string
+    idempotencyKey?: string | null
+    amountUsd: Decimal | DecimalJsLike | number | string
+    requestId?: string | null
+    error?: string | null
+    status?: string
+    attempts?: number
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type WalletFailedDebitUpdateManyMutationInput = {
+    id?: BigIntFieldUpdateOperationsInput | bigint | number
+    organizationId?: StringFieldUpdateOperationsInput | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    error?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    attempts?: IntFieldUpdateOperationsInput | number
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletFailedDebitUncheckedUpdateManyInput = {
+    id?: BigIntFieldUpdateOperationsInput | bigint | number
+    organizationId?: StringFieldUpdateOperationsInput | string
+    idempotencyKey?: NullableStringFieldUpdateOperationsInput | string | null
+    amountUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    error?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    attempts?: IntFieldUpdateOperationsInput | number
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletGrantCreateInput = {
+    id: string
+    organizationId: string
+    source?: string
+    grantedUsd: Decimal | DecimalJsLike | number | string
+    remainingUsd: Decimal | DecimalJsLike | number | string
+    status?: string
+    expiresAt: Date | string
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type WalletGrantUncheckedCreateInput = {
+    id: string
+    organizationId: string
+    source?: string
+    grantedUsd: Decimal | DecimalJsLike | number | string
+    remainingUsd: Decimal | DecimalJsLike | number | string
+    status?: string
+    expiresAt: Date | string
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type WalletGrantUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    source?: StringFieldUpdateOperationsInput | string
+    grantedUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletGrantUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    source?: StringFieldUpdateOperationsInput | string
+    grantedUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletGrantCreateManyInput = {
+    id: string
+    organizationId: string
+    source?: string
+    grantedUsd: Decimal | DecimalJsLike | number | string
+    remainingUsd: Decimal | DecimalJsLike | number | string
+    status?: string
+    expiresAt: Date | string
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type WalletGrantUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    source?: StringFieldUpdateOperationsInput | string
+    grantedUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type WalletGrantUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    source?: StringFieldUpdateOperationsInput | string
+    grantedUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    remainingUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    status?: StringFieldUpdateOperationsInput | string
+    expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
   }
 
   export type AnonymousChatLogCreateInput = {
@@ -130629,6 +143184,391 @@ export namespace Prisma {
     isNative?: BoolFieldUpdateOperationsInput | boolean
     observedAt?: DateTimeFieldUpdateOperationsInput | Date | string
     expiresAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type DecisionRecordCreateInput = {
+    id?: string
+    organizationId: string
+    userId?: string | null
+    title: string
+    body?: string | null
+    kind: string
+    status?: string
+    evidenceLevel?: string
+    rationale?: string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: string | null
+    decidedAt?: Date | string | null
+    decidedBy?: string | null
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type DecisionRecordUncheckedCreateInput = {
+    id?: string
+    organizationId: string
+    userId?: string | null
+    title: string
+    body?: string | null
+    kind: string
+    status?: string
+    evidenceLevel?: string
+    rationale?: string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: string | null
+    decidedAt?: Date | string | null
+    decidedBy?: string | null
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type DecisionRecordUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    title?: StringFieldUpdateOperationsInput | string
+    body?: NullableStringFieldUpdateOperationsInput | string | null
+    kind?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    evidenceLevel?: StringFieldUpdateOperationsInput | string
+    rationale?: NullableStringFieldUpdateOperationsInput | string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: NullableStringFieldUpdateOperationsInput | string | null
+    decidedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    decidedBy?: NullableStringFieldUpdateOperationsInput | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type DecisionRecordUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    title?: StringFieldUpdateOperationsInput | string
+    body?: NullableStringFieldUpdateOperationsInput | string | null
+    kind?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    evidenceLevel?: StringFieldUpdateOperationsInput | string
+    rationale?: NullableStringFieldUpdateOperationsInput | string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: NullableStringFieldUpdateOperationsInput | string | null
+    decidedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    decidedBy?: NullableStringFieldUpdateOperationsInput | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type DecisionRecordCreateManyInput = {
+    id?: string
+    organizationId: string
+    userId?: string | null
+    title: string
+    body?: string | null
+    kind: string
+    status?: string
+    evidenceLevel?: string
+    rationale?: string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: string | null
+    decidedAt?: Date | string | null
+    decidedBy?: string | null
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type DecisionRecordUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    title?: StringFieldUpdateOperationsInput | string
+    body?: NullableStringFieldUpdateOperationsInput | string | null
+    kind?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    evidenceLevel?: StringFieldUpdateOperationsInput | string
+    rationale?: NullableStringFieldUpdateOperationsInput | string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: NullableStringFieldUpdateOperationsInput | string | null
+    decidedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    decidedBy?: NullableStringFieldUpdateOperationsInput | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type DecisionRecordUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    title?: StringFieldUpdateOperationsInput | string
+    body?: NullableStringFieldUpdateOperationsInput | string | null
+    kind?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    evidenceLevel?: StringFieldUpdateOperationsInput | string
+    rationale?: NullableStringFieldUpdateOperationsInput | string | null
+    context?: JsonNullValueInput | InputJsonValue
+    metadata?: JsonNullValueInput | InputJsonValue
+    supersedesId?: NullableStringFieldUpdateOperationsInput | string | null
+    decidedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    decidedBy?: NullableStringFieldUpdateOperationsInput | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentCreateInput = {
+    id: string
+    organizationId: string
+    userId?: string | null
+    name: string
+    description?: string | null
+    model: string
+    instructions?: string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type AgentUncheckedCreateInput = {
+    id: string
+    organizationId: string
+    userId?: string | null
+    name: string
+    description?: string | null
+    model: string
+    instructions?: string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type AgentUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    name?: StringFieldUpdateOperationsInput | string
+    description?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: StringFieldUpdateOperationsInput | string
+    instructions?: NullableStringFieldUpdateOperationsInput | string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: NullableStringFieldUpdateOperationsInput | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    name?: StringFieldUpdateOperationsInput | string
+    description?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: StringFieldUpdateOperationsInput | string
+    instructions?: NullableStringFieldUpdateOperationsInput | string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: NullableStringFieldUpdateOperationsInput | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentCreateManyInput = {
+    id: string
+    organizationId: string
+    userId?: string | null
+    name: string
+    description?: string | null
+    model: string
+    instructions?: string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type AgentUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    name?: StringFieldUpdateOperationsInput | string
+    description?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: StringFieldUpdateOperationsInput | string
+    instructions?: NullableStringFieldUpdateOperationsInput | string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: NullableStringFieldUpdateOperationsInput | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    name?: StringFieldUpdateOperationsInput | string
+    description?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: StringFieldUpdateOperationsInput | string
+    instructions?: NullableStringFieldUpdateOperationsInput | string | null
+    tools?: JsonNullValueInput | InputJsonValue
+    strategy?: NullableStringFieldUpdateOperationsInput | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentRunCreateInput = {
+    id: string
+    agentId: string
+    organizationId: string
+    userId?: string | null
+    status?: string
+    input: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: string | null
+    model?: string | null
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    failedAt?: Date | string | null
+    cancelledAt?: Date | string | null
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type AgentRunUncheckedCreateInput = {
+    id: string
+    agentId: string
+    organizationId: string
+    userId?: string | null
+    status?: string
+    input: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: string | null
+    model?: string | null
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    failedAt?: Date | string | null
+    cancelledAt?: Date | string | null
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type AgentRunUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    agentId?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    input?: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: NullableStringFieldUpdateOperationsInput | string | null
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    failedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentRunUncheckedUpdateInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    agentId?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    input?: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: NullableStringFieldUpdateOperationsInput | string | null
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    failedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentRunCreateManyInput = {
+    id: string
+    agentId: string
+    organizationId: string
+    userId?: string | null
+    status?: string
+    input: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: string | null
+    model?: string | null
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    failedAt?: Date | string | null
+    cancelledAt?: Date | string | null
+    createdAt?: Date | string
+    updatedAt?: Date | string
+  }
+
+  export type AgentRunUpdateManyMutationInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    agentId?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    input?: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: NullableStringFieldUpdateOperationsInput | string | null
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    failedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type AgentRunUncheckedUpdateManyInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    agentId?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    userId?: NullableStringFieldUpdateOperationsInput | string | null
+    status?: StringFieldUpdateOperationsInput | string
+    input?: JsonNullValueInput | InputJsonValue
+    output?: NullableJsonNullValueInput | InputJsonValue
+    error?: NullableJsonNullValueInput | InputJsonValue
+    usage?: NullableJsonNullValueInput | InputJsonValue
+    steps?: NullableJsonNullValueInput | InputJsonValue
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    model?: NullableStringFieldUpdateOperationsInput | string | null
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    failedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelledAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
   }
 
@@ -132071,10 +145011,20 @@ export namespace Prisma {
     _max?: NestedDecimalNullableFilter<$PrismaModel>
   }
 
+  export type CollectiveRunTaskListRelationFilter = {
+    every?: CollectiveRunTaskWhereInput
+    some?: CollectiveRunTaskWhereInput
+    none?: CollectiveRunTaskWhereInput
+  }
+
   export type CollectiveSignalListRelationFilter = {
     every?: CollectiveSignalWhereInput
     some?: CollectiveSignalWhereInput
     none?: CollectiveSignalWhereInput
+  }
+
+  export type CollectiveRunTaskOrderByRelationAggregateInput = {
+    _count?: SortOrder
   }
 
   export type CollectiveSignalOrderByRelationAggregateInput = {
@@ -132087,6 +145037,10 @@ export namespace Prisma {
     requestId?: SortOrder
     strategy?: SortOrder
     config?: SortOrder
+    status?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    cancelRequestedAt?: SortOrder
     rounds?: SortOrder
     stopReason?: SortOrder
     convergenceScore?: SortOrder
@@ -132117,6 +145071,10 @@ export namespace Prisma {
     organizationId?: SortOrder
     requestId?: SortOrder
     strategy?: SortOrder
+    status?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    cancelRequestedAt?: SortOrder
     rounds?: SortOrder
     stopReason?: SortOrder
     convergenceScore?: SortOrder
@@ -132135,6 +145093,10 @@ export namespace Prisma {
     organizationId?: SortOrder
     requestId?: SortOrder
     strategy?: SortOrder
+    status?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    cancelRequestedAt?: SortOrder
     rounds?: SortOrder
     stopReason?: SortOrder
     convergenceScore?: SortOrder
@@ -132164,6 +145126,92 @@ export namespace Prisma {
     isNot?: CollectiveRunWhereInput
   }
 
+  export type CollectiveRunTaskRunIdBranchKeyAttemptCompoundUniqueInput = {
+    runId: string
+    branchKey: string
+    attempt: number
+  }
+
+  export type CollectiveRunTaskCountOrderByAggregateInput = {
+    id?: SortOrder
+    runId?: SortOrder
+    organizationId?: SortOrder
+    branchKey?: SortOrder
+    seq?: SortOrder
+    type?: SortOrder
+    status?: SortOrder
+    attempt?: SortOrder
+    dependsOn?: SortOrder
+    modelId?: SortOrder
+    inputRef?: SortOrder
+    outputRef?: SortOrder
+    errorClass?: SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    createdAt?: SortOrder
+  }
+
+  export type CollectiveRunTaskAvgOrderByAggregateInput = {
+    seq?: SortOrder
+    attempt?: SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+  }
+
+  export type CollectiveRunTaskMaxOrderByAggregateInput = {
+    id?: SortOrder
+    runId?: SortOrder
+    organizationId?: SortOrder
+    branchKey?: SortOrder
+    seq?: SortOrder
+    type?: SortOrder
+    status?: SortOrder
+    attempt?: SortOrder
+    modelId?: SortOrder
+    inputRef?: SortOrder
+    outputRef?: SortOrder
+    errorClass?: SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    createdAt?: SortOrder
+  }
+
+  export type CollectiveRunTaskMinOrderByAggregateInput = {
+    id?: SortOrder
+    runId?: SortOrder
+    organizationId?: SortOrder
+    branchKey?: SortOrder
+    seq?: SortOrder
+    type?: SortOrder
+    status?: SortOrder
+    attempt?: SortOrder
+    modelId?: SortOrder
+    inputRef?: SortOrder
+    outputRef?: SortOrder
+    errorClass?: SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    createdAt?: SortOrder
+  }
+
+  export type CollectiveRunTaskSumOrderByAggregateInput = {
+    seq?: SortOrder
+    attempt?: SortOrder
+    costUsd?: SortOrder
+    latencyMs?: SortOrder
+    totalTokens?: SortOrder
+  }
+
   export type CollectiveSignalCountOrderByAggregateInput = {
     id?: SortOrder
     runId?: SortOrder
@@ -132172,6 +145220,8 @@ export namespace Prisma {
     modelId?: SortOrder
     providerId?: SortOrder
     role?: SortOrder
+    participantIndex?: SortOrder
+    parents?: SortOrder
     decisionType?: SortOrder
     decisionValue?: SortOrder
     decisionConfidence?: SortOrder
@@ -132186,6 +145236,7 @@ export namespace Prisma {
 
   export type CollectiveSignalAvgOrderByAggregateInput = {
     round?: SortOrder
+    participantIndex?: SortOrder
     decisionConfidence?: SortOrder
     latencyMs?: SortOrder
     inputTokens?: SortOrder
@@ -132201,6 +145252,7 @@ export namespace Prisma {
     modelId?: SortOrder
     providerId?: SortOrder
     role?: SortOrder
+    participantIndex?: SortOrder
     decisionType?: SortOrder
     decisionConfidence?: SortOrder
     decisionRationale?: SortOrder
@@ -132219,6 +145271,7 @@ export namespace Prisma {
     modelId?: SortOrder
     providerId?: SortOrder
     role?: SortOrder
+    participantIndex?: SortOrder
     decisionType?: SortOrder
     decisionConfidence?: SortOrder
     decisionRationale?: SortOrder
@@ -132231,6 +145284,7 @@ export namespace Prisma {
 
   export type CollectiveSignalSumOrderByAggregateInput = {
     round?: SortOrder
+    participantIndex?: SortOrder
     decisionConfidence?: SortOrder
     latencyMs?: SortOrder
     inputTokens?: SortOrder
@@ -132302,6 +145356,76 @@ export namespace Prisma {
     avgQuality?: SortOrder
     avgCost?: SortOrder
     avgLatency?: SortOrder
+  }
+
+  export type FloatFilter<$PrismaModel = never> = {
+    equals?: number | FloatFieldRefInput<$PrismaModel>
+    in?: number[] | ListFloatFieldRefInput<$PrismaModel>
+    notIn?: number[] | ListFloatFieldRefInput<$PrismaModel>
+    lt?: number | FloatFieldRefInput<$PrismaModel>
+    lte?: number | FloatFieldRefInput<$PrismaModel>
+    gt?: number | FloatFieldRefInput<$PrismaModel>
+    gte?: number | FloatFieldRefInput<$PrismaModel>
+    not?: NestedFloatFilter<$PrismaModel> | number
+  }
+
+  export type TriageCalibrationSampleCountOrderByAggregateInput = {
+    id?: SortOrder
+    confidence?: SortOrder
+    outcomeSuccess?: SortOrder
+    outcomeQuality?: SortOrder
+    taskType?: SortOrder
+    complexity?: SortOrder
+    triageStrategy?: SortOrder
+    capturedAt?: SortOrder
+  }
+
+  export type TriageCalibrationSampleAvgOrderByAggregateInput = {
+    confidence?: SortOrder
+    outcomeQuality?: SortOrder
+  }
+
+  export type TriageCalibrationSampleMaxOrderByAggregateInput = {
+    id?: SortOrder
+    confidence?: SortOrder
+    outcomeSuccess?: SortOrder
+    outcomeQuality?: SortOrder
+    taskType?: SortOrder
+    complexity?: SortOrder
+    triageStrategy?: SortOrder
+    capturedAt?: SortOrder
+  }
+
+  export type TriageCalibrationSampleMinOrderByAggregateInput = {
+    id?: SortOrder
+    confidence?: SortOrder
+    outcomeSuccess?: SortOrder
+    outcomeQuality?: SortOrder
+    taskType?: SortOrder
+    complexity?: SortOrder
+    triageStrategy?: SortOrder
+    capturedAt?: SortOrder
+  }
+
+  export type TriageCalibrationSampleSumOrderByAggregateInput = {
+    confidence?: SortOrder
+    outcomeQuality?: SortOrder
+  }
+
+  export type FloatWithAggregatesFilter<$PrismaModel = never> = {
+    equals?: number | FloatFieldRefInput<$PrismaModel>
+    in?: number[] | ListFloatFieldRefInput<$PrismaModel>
+    notIn?: number[] | ListFloatFieldRefInput<$PrismaModel>
+    lt?: number | FloatFieldRefInput<$PrismaModel>
+    lte?: number | FloatFieldRefInput<$PrismaModel>
+    gt?: number | FloatFieldRefInput<$PrismaModel>
+    gte?: number | FloatFieldRefInput<$PrismaModel>
+    not?: NestedFloatWithAggregatesFilter<$PrismaModel> | number
+    _count?: NestedIntFilter<$PrismaModel>
+    _avg?: NestedFloatFilter<$PrismaModel>
+    _sum?: NestedFloatFilter<$PrismaModel>
+    _min?: NestedFloatFilter<$PrismaModel>
+    _max?: NestedFloatFilter<$PrismaModel>
   }
 
   export type BigIntFilter<$PrismaModel = never> = {
@@ -133882,17 +147006,6 @@ export namespace Prisma {
     costEfficiency?: SortOrder
   }
 
-  export type FloatFilter<$PrismaModel = never> = {
-    equals?: number | FloatFieldRefInput<$PrismaModel>
-    in?: number[] | ListFloatFieldRefInput<$PrismaModel>
-    notIn?: number[] | ListFloatFieldRefInput<$PrismaModel>
-    lt?: number | FloatFieldRefInput<$PrismaModel>
-    lte?: number | FloatFieldRefInput<$PrismaModel>
-    gt?: number | FloatFieldRefInput<$PrismaModel>
-    gte?: number | FloatFieldRefInput<$PrismaModel>
-    not?: NestedFloatFilter<$PrismaModel> | number
-  }
-
   export type ModelPerformanceMetricCountOrderByAggregateInput = {
     id?: SortOrder
     organizationId?: SortOrder
@@ -133987,22 +147100,6 @@ export namespace Prisma {
     totalCost?: SortOrder
     contextSize?: SortOrder
     temperature?: SortOrder
-  }
-
-  export type FloatWithAggregatesFilter<$PrismaModel = never> = {
-    equals?: number | FloatFieldRefInput<$PrismaModel>
-    in?: number[] | ListFloatFieldRefInput<$PrismaModel>
-    notIn?: number[] | ListFloatFieldRefInput<$PrismaModel>
-    lt?: number | FloatFieldRefInput<$PrismaModel>
-    lte?: number | FloatFieldRefInput<$PrismaModel>
-    gt?: number | FloatFieldRefInput<$PrismaModel>
-    gte?: number | FloatFieldRefInput<$PrismaModel>
-    not?: NestedFloatWithAggregatesFilter<$PrismaModel> | number
-    _count?: NestedIntFilter<$PrismaModel>
-    _avg?: NestedFloatFilter<$PrismaModel>
-    _sum?: NestedFloatFilter<$PrismaModel>
-    _min?: NestedFloatFilter<$PrismaModel>
-    _max?: NestedFloatFilter<$PrismaModel>
   }
 
   export type ModelSelectionStrategyOrganizationIdNameCompoundUniqueInput = {
@@ -135591,6 +148688,45 @@ export namespace Prisma {
     feedbackIterations?: SortOrder
   }
 
+  export type CogsCalibrationStrategyComplexityCompoundUniqueInput = {
+    strategy: string
+    complexity: string
+  }
+
+  export type CogsCalibrationCountOrderByAggregateInput = {
+    strategy?: SortOrder
+    complexity?: SortOrder
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+    calibratedAt?: SortOrder
+  }
+
+  export type CogsCalibrationAvgOrderByAggregateInput = {
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+  }
+
+  export type CogsCalibrationMaxOrderByAggregateInput = {
+    strategy?: SortOrder
+    complexity?: SortOrder
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+    calibratedAt?: SortOrder
+  }
+
+  export type CogsCalibrationMinOrderByAggregateInput = {
+    strategy?: SortOrder
+    complexity?: SortOrder
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+    calibratedAt?: SortOrder
+  }
+
+  export type CogsCalibrationSumOrderByAggregateInput = {
+    p95CostUsd?: SortOrder
+    sampleCount?: SortOrder
+  }
+
   export type ShadowEvaluationCountOrderByAggregateInput = {
     id?: SortOrder
     decisionTraceId?: SortOrder
@@ -136258,6 +149394,7 @@ export namespace Prisma {
     requestId?: SortOrder
     description?: SortOrder
     createdAt?: SortOrder
+    idempotencyKey?: SortOrder
   }
 
   export type CreditTransactionAvgOrderByAggregateInput = {
@@ -136275,6 +149412,7 @@ export namespace Prisma {
     requestId?: SortOrder
     description?: SortOrder
     createdAt?: SortOrder
+    idempotencyKey?: SortOrder
   }
 
   export type CreditTransactionMinOrderByAggregateInput = {
@@ -136286,12 +149424,148 @@ export namespace Prisma {
     requestId?: SortOrder
     description?: SortOrder
     createdAt?: SortOrder
+    idempotencyKey?: SortOrder
   }
 
   export type CreditTransactionSumOrderByAggregateInput = {
     id?: SortOrder
     amountUsd?: SortOrder
     balanceAfterUsd?: SortOrder
+  }
+
+  export type WalletHoldCountOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    amountUsd?: SortOrder
+    status?: SortOrder
+    createdAt?: SortOrder
+    expiresAt?: SortOrder
+    settledAt?: SortOrder
+  }
+
+  export type WalletHoldAvgOrderByAggregateInput = {
+    amountUsd?: SortOrder
+  }
+
+  export type WalletHoldMaxOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    amountUsd?: SortOrder
+    status?: SortOrder
+    createdAt?: SortOrder
+    expiresAt?: SortOrder
+    settledAt?: SortOrder
+  }
+
+  export type WalletHoldMinOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    amountUsd?: SortOrder
+    status?: SortOrder
+    createdAt?: SortOrder
+    expiresAt?: SortOrder
+    settledAt?: SortOrder
+  }
+
+  export type WalletHoldSumOrderByAggregateInput = {
+    amountUsd?: SortOrder
+  }
+
+  export type WalletFailedDebitCountOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    idempotencyKey?: SortOrder
+    amountUsd?: SortOrder
+    requestId?: SortOrder
+    error?: SortOrder
+    status?: SortOrder
+    attempts?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletFailedDebitAvgOrderByAggregateInput = {
+    id?: SortOrder
+    amountUsd?: SortOrder
+    attempts?: SortOrder
+  }
+
+  export type WalletFailedDebitMaxOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    idempotencyKey?: SortOrder
+    amountUsd?: SortOrder
+    requestId?: SortOrder
+    error?: SortOrder
+    status?: SortOrder
+    attempts?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletFailedDebitMinOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    idempotencyKey?: SortOrder
+    amountUsd?: SortOrder
+    requestId?: SortOrder
+    error?: SortOrder
+    status?: SortOrder
+    attempts?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletFailedDebitSumOrderByAggregateInput = {
+    id?: SortOrder
+    amountUsd?: SortOrder
+    attempts?: SortOrder
+  }
+
+  export type WalletGrantCountOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    source?: SortOrder
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
+    status?: SortOrder
+    expiresAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletGrantAvgOrderByAggregateInput = {
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
+  }
+
+  export type WalletGrantMaxOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    source?: SortOrder
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
+    status?: SortOrder
+    expiresAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletGrantMinOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    source?: SortOrder
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
+    status?: SortOrder
+    expiresAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type WalletGrantSumOrderByAggregateInput = {
+    grantedUsd?: SortOrder
+    remainingUsd?: SortOrder
   }
 
   export type AnonymousChatLogCountOrderByAggregateInput = {
@@ -136397,6 +149671,153 @@ export namespace Prisma {
     isNative?: SortOrder
     observedAt?: SortOrder
     expiresAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type DecisionRecordCountOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    title?: SortOrder
+    body?: SortOrder
+    kind?: SortOrder
+    status?: SortOrder
+    evidenceLevel?: SortOrder
+    rationale?: SortOrder
+    context?: SortOrder
+    metadata?: SortOrder
+    supersedesId?: SortOrder
+    decidedAt?: SortOrder
+    decidedBy?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type DecisionRecordMaxOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    title?: SortOrder
+    body?: SortOrder
+    kind?: SortOrder
+    status?: SortOrder
+    evidenceLevel?: SortOrder
+    rationale?: SortOrder
+    supersedesId?: SortOrder
+    decidedAt?: SortOrder
+    decidedBy?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type DecisionRecordMinOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    title?: SortOrder
+    body?: SortOrder
+    kind?: SortOrder
+    status?: SortOrder
+    evidenceLevel?: SortOrder
+    rationale?: SortOrder
+    supersedesId?: SortOrder
+    decidedAt?: SortOrder
+    decidedBy?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentCountOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    name?: SortOrder
+    description?: SortOrder
+    model?: SortOrder
+    instructions?: SortOrder
+    tools?: SortOrder
+    strategy?: SortOrder
+    metadata?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentMaxOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    name?: SortOrder
+    description?: SortOrder
+    model?: SortOrder
+    instructions?: SortOrder
+    strategy?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentMinOrderByAggregateInput = {
+    id?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    name?: SortOrder
+    description?: SortOrder
+    model?: SortOrder
+    instructions?: SortOrder
+    strategy?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentRunCountOrderByAggregateInput = {
+    id?: SortOrder
+    agentId?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    status?: SortOrder
+    input?: SortOrder
+    output?: SortOrder
+    error?: SortOrder
+    usage?: SortOrder
+    steps?: SortOrder
+    requestId?: SortOrder
+    model?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    failedAt?: SortOrder
+    cancelledAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentRunMaxOrderByAggregateInput = {
+    id?: SortOrder
+    agentId?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    status?: SortOrder
+    requestId?: SortOrder
+    model?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    failedAt?: SortOrder
+    cancelledAt?: SortOrder
+    createdAt?: SortOrder
+    updatedAt?: SortOrder
+  }
+
+  export type AgentRunMinOrderByAggregateInput = {
+    id?: SortOrder
+    agentId?: SortOrder
+    organizationId?: SortOrder
+    userId?: SortOrder
+    status?: SortOrder
+    requestId?: SortOrder
+    model?: SortOrder
+    startedAt?: SortOrder
+    completedAt?: SortOrder
+    failedAt?: SortOrder
+    cancelledAt?: SortOrder
+    createdAt?: SortOrder
     updatedAt?: SortOrder
   }
 
@@ -137992,6 +151413,13 @@ export namespace Prisma {
     update?: XOR<XOR<OrganizationUpdateToOneWithWhereWithoutRequestLogsInput, OrganizationUpdateWithoutRequestLogsInput>, OrganizationUncheckedUpdateWithoutRequestLogsInput>
   }
 
+  export type CollectiveRunTaskCreateNestedManyWithoutRunInput = {
+    create?: XOR<CollectiveRunTaskCreateWithoutRunInput, CollectiveRunTaskUncheckedCreateWithoutRunInput> | CollectiveRunTaskCreateWithoutRunInput[] | CollectiveRunTaskUncheckedCreateWithoutRunInput[]
+    connectOrCreate?: CollectiveRunTaskCreateOrConnectWithoutRunInput | CollectiveRunTaskCreateOrConnectWithoutRunInput[]
+    createMany?: CollectiveRunTaskCreateManyRunInputEnvelope
+    connect?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+  }
+
   export type OrganizationCreateNestedOneWithoutCollectiveRunsInput = {
     create?: XOR<OrganizationCreateWithoutCollectiveRunsInput, OrganizationUncheckedCreateWithoutCollectiveRunsInput>
     connectOrCreate?: OrganizationCreateOrConnectWithoutCollectiveRunsInput
@@ -138005,11 +151433,32 @@ export namespace Prisma {
     connect?: CollectiveSignalWhereUniqueInput | CollectiveSignalWhereUniqueInput[]
   }
 
+  export type CollectiveRunTaskUncheckedCreateNestedManyWithoutRunInput = {
+    create?: XOR<CollectiveRunTaskCreateWithoutRunInput, CollectiveRunTaskUncheckedCreateWithoutRunInput> | CollectiveRunTaskCreateWithoutRunInput[] | CollectiveRunTaskUncheckedCreateWithoutRunInput[]
+    connectOrCreate?: CollectiveRunTaskCreateOrConnectWithoutRunInput | CollectiveRunTaskCreateOrConnectWithoutRunInput[]
+    createMany?: CollectiveRunTaskCreateManyRunInputEnvelope
+    connect?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+  }
+
   export type CollectiveSignalUncheckedCreateNestedManyWithoutRunInput = {
     create?: XOR<CollectiveSignalCreateWithoutRunInput, CollectiveSignalUncheckedCreateWithoutRunInput> | CollectiveSignalCreateWithoutRunInput[] | CollectiveSignalUncheckedCreateWithoutRunInput[]
     connectOrCreate?: CollectiveSignalCreateOrConnectWithoutRunInput | CollectiveSignalCreateOrConnectWithoutRunInput[]
     createMany?: CollectiveSignalCreateManyRunInputEnvelope
     connect?: CollectiveSignalWhereUniqueInput | CollectiveSignalWhereUniqueInput[]
+  }
+
+  export type CollectiveRunTaskUpdateManyWithoutRunNestedInput = {
+    create?: XOR<CollectiveRunTaskCreateWithoutRunInput, CollectiveRunTaskUncheckedCreateWithoutRunInput> | CollectiveRunTaskCreateWithoutRunInput[] | CollectiveRunTaskUncheckedCreateWithoutRunInput[]
+    connectOrCreate?: CollectiveRunTaskCreateOrConnectWithoutRunInput | CollectiveRunTaskCreateOrConnectWithoutRunInput[]
+    upsert?: CollectiveRunTaskUpsertWithWhereUniqueWithoutRunInput | CollectiveRunTaskUpsertWithWhereUniqueWithoutRunInput[]
+    createMany?: CollectiveRunTaskCreateManyRunInputEnvelope
+    set?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    disconnect?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    delete?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    connect?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    update?: CollectiveRunTaskUpdateWithWhereUniqueWithoutRunInput | CollectiveRunTaskUpdateWithWhereUniqueWithoutRunInput[]
+    updateMany?: CollectiveRunTaskUpdateManyWithWhereWithoutRunInput | CollectiveRunTaskUpdateManyWithWhereWithoutRunInput[]
+    deleteMany?: CollectiveRunTaskScalarWhereInput | CollectiveRunTaskScalarWhereInput[]
   }
 
   export type OrganizationUpdateOneRequiredWithoutCollectiveRunsNestedInput = {
@@ -138034,6 +151483,20 @@ export namespace Prisma {
     deleteMany?: CollectiveSignalScalarWhereInput | CollectiveSignalScalarWhereInput[]
   }
 
+  export type CollectiveRunTaskUncheckedUpdateManyWithoutRunNestedInput = {
+    create?: XOR<CollectiveRunTaskCreateWithoutRunInput, CollectiveRunTaskUncheckedCreateWithoutRunInput> | CollectiveRunTaskCreateWithoutRunInput[] | CollectiveRunTaskUncheckedCreateWithoutRunInput[]
+    connectOrCreate?: CollectiveRunTaskCreateOrConnectWithoutRunInput | CollectiveRunTaskCreateOrConnectWithoutRunInput[]
+    upsert?: CollectiveRunTaskUpsertWithWhereUniqueWithoutRunInput | CollectiveRunTaskUpsertWithWhereUniqueWithoutRunInput[]
+    createMany?: CollectiveRunTaskCreateManyRunInputEnvelope
+    set?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    disconnect?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    delete?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    connect?: CollectiveRunTaskWhereUniqueInput | CollectiveRunTaskWhereUniqueInput[]
+    update?: CollectiveRunTaskUpdateWithWhereUniqueWithoutRunInput | CollectiveRunTaskUpdateWithWhereUniqueWithoutRunInput[]
+    updateMany?: CollectiveRunTaskUpdateManyWithWhereWithoutRunInput | CollectiveRunTaskUpdateManyWithWhereWithoutRunInput[]
+    deleteMany?: CollectiveRunTaskScalarWhereInput | CollectiveRunTaskScalarWhereInput[]
+  }
+
   export type CollectiveSignalUncheckedUpdateManyWithoutRunNestedInput = {
     create?: XOR<CollectiveSignalCreateWithoutRunInput, CollectiveSignalUncheckedCreateWithoutRunInput> | CollectiveSignalCreateWithoutRunInput[] | CollectiveSignalUncheckedCreateWithoutRunInput[]
     connectOrCreate?: CollectiveSignalCreateOrConnectWithoutRunInput | CollectiveSignalCreateOrConnectWithoutRunInput[]
@@ -138048,6 +151511,20 @@ export namespace Prisma {
     deleteMany?: CollectiveSignalScalarWhereInput | CollectiveSignalScalarWhereInput[]
   }
 
+  export type CollectiveRunCreateNestedOneWithoutTasksInput = {
+    create?: XOR<CollectiveRunCreateWithoutTasksInput, CollectiveRunUncheckedCreateWithoutTasksInput>
+    connectOrCreate?: CollectiveRunCreateOrConnectWithoutTasksInput
+    connect?: CollectiveRunWhereUniqueInput
+  }
+
+  export type CollectiveRunUpdateOneRequiredWithoutTasksNestedInput = {
+    create?: XOR<CollectiveRunCreateWithoutTasksInput, CollectiveRunUncheckedCreateWithoutTasksInput>
+    connectOrCreate?: CollectiveRunCreateOrConnectWithoutTasksInput
+    upsert?: CollectiveRunUpsertWithoutTasksInput
+    connect?: CollectiveRunWhereUniqueInput
+    update?: XOR<XOR<CollectiveRunUpdateToOneWithWhereWithoutTasksInput, CollectiveRunUpdateWithoutTasksInput>, CollectiveRunUncheckedUpdateWithoutTasksInput>
+  }
+
   export type CollectiveRunCreateNestedOneWithoutSignalsInput = {
     create?: XOR<CollectiveRunCreateWithoutSignalsInput, CollectiveRunUncheckedCreateWithoutSignalsInput>
     connectOrCreate?: CollectiveRunCreateOrConnectWithoutSignalsInput
@@ -138060,6 +151537,14 @@ export namespace Prisma {
     upsert?: CollectiveRunUpsertWithoutSignalsInput
     connect?: CollectiveRunWhereUniqueInput
     update?: XOR<XOR<CollectiveRunUpdateToOneWithWhereWithoutSignalsInput, CollectiveRunUpdateWithoutSignalsInput>, CollectiveRunUncheckedUpdateWithoutSignalsInput>
+  }
+
+  export type FloatFieldUpdateOperationsInput = {
+    set?: number
+    increment?: number
+    decrement?: number
+    multiply?: number
+    divide?: number
   }
 
   export type BigIntFieldUpdateOperationsInput = {
@@ -139166,14 +152651,6 @@ export namespace Prisma {
     create?: XOR<OrganizationCreateWithoutPerformanceMetricsInput, OrganizationUncheckedCreateWithoutPerformanceMetricsInput>
     connectOrCreate?: OrganizationCreateOrConnectWithoutPerformanceMetricsInput
     connect?: OrganizationWhereUniqueInput
-  }
-
-  export type FloatFieldUpdateOperationsInput = {
-    set?: number
-    increment?: number
-    decrement?: number
-    multiply?: number
-    divide?: number
   }
 
   export type OrganizationUpdateOneRequiredWithoutPerformanceMetricsNestedInput = {
@@ -140550,6 +154027,22 @@ export namespace Prisma {
     _max?: NestedDecimalNullableFilter<$PrismaModel>
   }
 
+  export type NestedFloatWithAggregatesFilter<$PrismaModel = never> = {
+    equals?: number | FloatFieldRefInput<$PrismaModel>
+    in?: number[] | ListFloatFieldRefInput<$PrismaModel>
+    notIn?: number[] | ListFloatFieldRefInput<$PrismaModel>
+    lt?: number | FloatFieldRefInput<$PrismaModel>
+    lte?: number | FloatFieldRefInput<$PrismaModel>
+    gt?: number | FloatFieldRefInput<$PrismaModel>
+    gte?: number | FloatFieldRefInput<$PrismaModel>
+    not?: NestedFloatWithAggregatesFilter<$PrismaModel> | number
+    _count?: NestedIntFilter<$PrismaModel>
+    _avg?: NestedFloatFilter<$PrismaModel>
+    _sum?: NestedFloatFilter<$PrismaModel>
+    _min?: NestedFloatFilter<$PrismaModel>
+    _max?: NestedFloatFilter<$PrismaModel>
+  }
+
   export type NestedBigIntFilter<$PrismaModel = never> = {
     equals?: bigint | number | BigIntFieldRefInput<$PrismaModel>
     in?: bigint[] | number[] | ListBigIntFieldRefInput<$PrismaModel>
@@ -140602,22 +154095,6 @@ export namespace Prisma {
     _sum?: NestedBigIntNullableFilter<$PrismaModel>
     _min?: NestedBigIntNullableFilter<$PrismaModel>
     _max?: NestedBigIntNullableFilter<$PrismaModel>
-  }
-
-  export type NestedFloatWithAggregatesFilter<$PrismaModel = never> = {
-    equals?: number | FloatFieldRefInput<$PrismaModel>
-    in?: number[] | ListFloatFieldRefInput<$PrismaModel>
-    notIn?: number[] | ListFloatFieldRefInput<$PrismaModel>
-    lt?: number | FloatFieldRefInput<$PrismaModel>
-    lte?: number | FloatFieldRefInput<$PrismaModel>
-    gt?: number | FloatFieldRefInput<$PrismaModel>
-    gte?: number | FloatFieldRefInput<$PrismaModel>
-    not?: NestedFloatWithAggregatesFilter<$PrismaModel> | number
-    _count?: NestedIntFilter<$PrismaModel>
-    _avg?: NestedFloatFilter<$PrismaModel>
-    _sum?: NestedFloatFilter<$PrismaModel>
-    _min?: NestedFloatFilter<$PrismaModel>
-    _max?: NestedFloatFilter<$PrismaModel>
   }
 
   export type NestedBoolNullableFilter<$PrismaModel = never> = {
@@ -141452,6 +154929,10 @@ export namespace Prisma {
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -141464,6 +154945,7 @@ export namespace Prisma {
     finalConfidence?: Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: Date | string
+    tasks?: CollectiveRunTaskCreateNestedManyWithoutRunInput
     signals?: CollectiveSignalCreateNestedManyWithoutRunInput
   }
 
@@ -141472,6 +154954,10 @@ export namespace Prisma {
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -141484,6 +154970,7 @@ export namespace Prisma {
     finalConfidence?: Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: Date | string
+    tasks?: CollectiveRunTaskUncheckedCreateNestedManyWithoutRunInput
     signals?: CollectiveSignalUncheckedCreateNestedManyWithoutRunInput
   }
 
@@ -142257,6 +155744,10 @@ export namespace Prisma {
     requestId?: StringNullableFilter<"CollectiveRun"> | string | null
     strategy?: StringFilter<"CollectiveRun"> | string
     config?: JsonFilter<"CollectiveRun">
+    status?: StringFilter<"CollectiveRun"> | string
+    startedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
+    cancelRequestedAt?: DateTimeNullableFilter<"CollectiveRun"> | Date | string | null
     rounds?: IntFilter<"CollectiveRun"> | number
     stopReason?: StringFilter<"CollectiveRun"> | string
     convergenceScore?: DecimalFilter<"CollectiveRun"> | Decimal | DecimalJsLike | number | string
@@ -144994,6 +158485,58 @@ export namespace Prisma {
     moderationPolicies?: ModerationPolicyUncheckedUpdateManyWithoutOrganizationNestedInput
   }
 
+  export type CollectiveRunTaskCreateWithoutRunInput = {
+    id?: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status?: string
+    attempt?: number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: string | null
+    inputRef?: string | null
+    outputRef?: string | null
+    errorClass?: string | null
+    costUsd?: Decimal | DecimalJsLike | number | string
+    latencyMs?: number
+    totalTokens?: number
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    createdAt?: Date | string
+  }
+
+  export type CollectiveRunTaskUncheckedCreateWithoutRunInput = {
+    id?: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status?: string
+    attempt?: number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: string | null
+    inputRef?: string | null
+    outputRef?: string | null
+    errorClass?: string | null
+    costUsd?: Decimal | DecimalJsLike | number | string
+    latencyMs?: number
+    totalTokens?: number
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    createdAt?: Date | string
+  }
+
+  export type CollectiveRunTaskCreateOrConnectWithoutRunInput = {
+    where: CollectiveRunTaskWhereUniqueInput
+    create: XOR<CollectiveRunTaskCreateWithoutRunInput, CollectiveRunTaskUncheckedCreateWithoutRunInput>
+  }
+
+  export type CollectiveRunTaskCreateManyRunInputEnvelope = {
+    data: CollectiveRunTaskCreateManyRunInput | CollectiveRunTaskCreateManyRunInput[]
+    skipDuplicates?: boolean
+  }
+
   export type OrganizationCreateWithoutCollectiveRunsInput = {
     id?: string
     name: string
@@ -145072,6 +158615,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role?: string | null
+    participantIndex?: number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType: string
     decisionValue: JsonNullValueInput | InputJsonValue
     decisionConfidence: Decimal | DecimalJsLike | number | string
@@ -145091,6 +158636,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role?: string | null
+    participantIndex?: number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType: string
     decisionValue: JsonNullValueInput | InputJsonValue
     decisionConfidence: Decimal | DecimalJsLike | number | string
@@ -145111,6 +158658,47 @@ export namespace Prisma {
   export type CollectiveSignalCreateManyRunInputEnvelope = {
     data: CollectiveSignalCreateManyRunInput | CollectiveSignalCreateManyRunInput[]
     skipDuplicates?: boolean
+  }
+
+  export type CollectiveRunTaskUpsertWithWhereUniqueWithoutRunInput = {
+    where: CollectiveRunTaskWhereUniqueInput
+    update: XOR<CollectiveRunTaskUpdateWithoutRunInput, CollectiveRunTaskUncheckedUpdateWithoutRunInput>
+    create: XOR<CollectiveRunTaskCreateWithoutRunInput, CollectiveRunTaskUncheckedCreateWithoutRunInput>
+  }
+
+  export type CollectiveRunTaskUpdateWithWhereUniqueWithoutRunInput = {
+    where: CollectiveRunTaskWhereUniqueInput
+    data: XOR<CollectiveRunTaskUpdateWithoutRunInput, CollectiveRunTaskUncheckedUpdateWithoutRunInput>
+  }
+
+  export type CollectiveRunTaskUpdateManyWithWhereWithoutRunInput = {
+    where: CollectiveRunTaskScalarWhereInput
+    data: XOR<CollectiveRunTaskUpdateManyMutationInput, CollectiveRunTaskUncheckedUpdateManyWithoutRunInput>
+  }
+
+  export type CollectiveRunTaskScalarWhereInput = {
+    AND?: CollectiveRunTaskScalarWhereInput | CollectiveRunTaskScalarWhereInput[]
+    OR?: CollectiveRunTaskScalarWhereInput[]
+    NOT?: CollectiveRunTaskScalarWhereInput | CollectiveRunTaskScalarWhereInput[]
+    id?: UuidFilter<"CollectiveRunTask"> | string
+    runId?: UuidFilter<"CollectiveRunTask"> | string
+    organizationId?: UuidFilter<"CollectiveRunTask"> | string
+    branchKey?: StringFilter<"CollectiveRunTask"> | string
+    seq?: IntFilter<"CollectiveRunTask"> | number
+    type?: StringFilter<"CollectiveRunTask"> | string
+    status?: StringFilter<"CollectiveRunTask"> | string
+    attempt?: IntFilter<"CollectiveRunTask"> | number
+    dependsOn?: JsonFilter<"CollectiveRunTask">
+    modelId?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    inputRef?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    outputRef?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    errorClass?: StringNullableFilter<"CollectiveRunTask"> | string | null
+    costUsd?: DecimalFilter<"CollectiveRunTask"> | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFilter<"CollectiveRunTask"> | number
+    totalTokens?: IntFilter<"CollectiveRunTask"> | number
+    startedAt?: DateTimeNullableFilter<"CollectiveRunTask"> | Date | string | null
+    completedAt?: DateTimeNullableFilter<"CollectiveRunTask"> | Date | string | null
+    createdAt?: DateTimeFilter<"CollectiveRunTask"> | Date | string
   }
 
   export type OrganizationUpsertWithoutCollectiveRunsInput = {
@@ -145217,6 +158805,8 @@ export namespace Prisma {
     modelId?: StringFilter<"CollectiveSignal"> | string
     providerId?: StringFilter<"CollectiveSignal"> | string
     role?: StringNullableFilter<"CollectiveSignal"> | string | null
+    participantIndex?: IntNullableFilter<"CollectiveSignal"> | number | null
+    parents?: JsonNullableFilter<"CollectiveSignal">
     decisionType?: StringFilter<"CollectiveSignal"> | string
     decisionValue?: JsonFilter<"CollectiveSignal">
     decisionConfidence?: DecimalFilter<"CollectiveSignal"> | Decimal | DecimalJsLike | number | string
@@ -145229,11 +158819,15 @@ export namespace Prisma {
     createdAt?: DateTimeFilter<"CollectiveSignal"> | Date | string
   }
 
-  export type CollectiveRunCreateWithoutSignalsInput = {
+  export type CollectiveRunCreateWithoutTasksInput = {
     id?: string
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -145247,14 +158841,19 @@ export namespace Prisma {
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: Date | string
     organization: OrganizationCreateNestedOneWithoutCollectiveRunsInput
+    signals?: CollectiveSignalCreateNestedManyWithoutRunInput
   }
 
-  export type CollectiveRunUncheckedCreateWithoutSignalsInput = {
+  export type CollectiveRunUncheckedCreateWithoutTasksInput = {
     id?: string
     organizationId: string
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -145267,6 +158866,123 @@ export namespace Prisma {
     finalConfidence?: Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: Date | string
+    signals?: CollectiveSignalUncheckedCreateNestedManyWithoutRunInput
+  }
+
+  export type CollectiveRunCreateOrConnectWithoutTasksInput = {
+    where: CollectiveRunWhereUniqueInput
+    create: XOR<CollectiveRunCreateWithoutTasksInput, CollectiveRunUncheckedCreateWithoutTasksInput>
+  }
+
+  export type CollectiveRunUpsertWithoutTasksInput = {
+    update: XOR<CollectiveRunUpdateWithoutTasksInput, CollectiveRunUncheckedUpdateWithoutTasksInput>
+    create: XOR<CollectiveRunCreateWithoutTasksInput, CollectiveRunUncheckedCreateWithoutTasksInput>
+    where?: CollectiveRunWhereInput
+  }
+
+  export type CollectiveRunUpdateToOneWithWhereWithoutTasksInput = {
+    where?: CollectiveRunWhereInput
+    data: XOR<CollectiveRunUpdateWithoutTasksInput, CollectiveRunUncheckedUpdateWithoutTasksInput>
+  }
+
+  export type CollectiveRunUpdateWithoutTasksInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    strategy?: StringFieldUpdateOperationsInput | string
+    config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    rounds?: IntFieldUpdateOperationsInput | number
+    stopReason?: StringFieldUpdateOperationsInput | string
+    convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    decisionFlipRate?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    dissent?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    totalCostUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    totalLatencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    finalDecisionType?: NullableStringFieldUpdateOperationsInput | string | null
+    finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    organization?: OrganizationUpdateOneRequiredWithoutCollectiveRunsNestedInput
+    signals?: CollectiveSignalUpdateManyWithoutRunNestedInput
+  }
+
+  export type CollectiveRunUncheckedUpdateWithoutTasksInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    requestId?: NullableStringFieldUpdateOperationsInput | string | null
+    strategy?: StringFieldUpdateOperationsInput | string
+    config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    rounds?: IntFieldUpdateOperationsInput | number
+    stopReason?: StringFieldUpdateOperationsInput | string
+    convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    decisionFlipRate?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    dissent?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    totalCostUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    totalLatencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    finalDecisionType?: NullableStringFieldUpdateOperationsInput | string | null
+    finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    signals?: CollectiveSignalUncheckedUpdateManyWithoutRunNestedInput
+  }
+
+  export type CollectiveRunCreateWithoutSignalsInput = {
+    id?: string
+    requestId?: string | null
+    strategy: string
+    config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
+    rounds: number
+    stopReason: string
+    convergenceScore?: Decimal | DecimalJsLike | number | string
+    decisionFlipRate?: Decimal | DecimalJsLike | number | string
+    dissent?: Decimal | DecimalJsLike | number | string
+    totalCostUsd?: Decimal | DecimalJsLike | number | string
+    totalLatencyMs?: number
+    totalTokens?: number
+    finalDecisionType?: string | null
+    finalConfidence?: Decimal | DecimalJsLike | number | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: Date | string
+    tasks?: CollectiveRunTaskCreateNestedManyWithoutRunInput
+    organization: OrganizationCreateNestedOneWithoutCollectiveRunsInput
+  }
+
+  export type CollectiveRunUncheckedCreateWithoutSignalsInput = {
+    id?: string
+    organizationId: string
+    requestId?: string | null
+    strategy: string
+    config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
+    rounds: number
+    stopReason: string
+    convergenceScore?: Decimal | DecimalJsLike | number | string
+    decisionFlipRate?: Decimal | DecimalJsLike | number | string
+    dissent?: Decimal | DecimalJsLike | number | string
+    totalCostUsd?: Decimal | DecimalJsLike | number | string
+    totalLatencyMs?: number
+    totalTokens?: number
+    finalDecisionType?: string | null
+    finalConfidence?: Decimal | DecimalJsLike | number | string | null
+    metadata?: JsonNullValueInput | InputJsonValue
+    createdAt?: Date | string
+    tasks?: CollectiveRunTaskUncheckedCreateNestedManyWithoutRunInput
   }
 
   export type CollectiveRunCreateOrConnectWithoutSignalsInput = {
@@ -145290,6 +159006,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -145302,6 +159022,7 @@ export namespace Prisma {
     finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    tasks?: CollectiveRunTaskUpdateManyWithoutRunNestedInput
     organization?: OrganizationUpdateOneRequiredWithoutCollectiveRunsNestedInput
   }
 
@@ -145311,6 +159032,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -145323,6 +159048,7 @@ export namespace Prisma {
     finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    tasks?: CollectiveRunTaskUncheckedUpdateManyWithoutRunNestedInput
   }
 
   export type OrganizationCreateWithoutUsageQuotasInput = {
@@ -152501,6 +166227,10 @@ export namespace Prisma {
     requestId?: string | null
     strategy: string
     config?: JsonNullValueInput | InputJsonValue
+    status?: string
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    cancelRequestedAt?: Date | string | null
     rounds: number
     stopReason: string
     convergenceScore?: Decimal | DecimalJsLike | number | string
@@ -153418,6 +167148,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -153430,6 +167164,7 @@ export namespace Prisma {
     finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    tasks?: CollectiveRunTaskUpdateManyWithoutRunNestedInput
     signals?: CollectiveSignalUpdateManyWithoutRunNestedInput
   }
 
@@ -153438,6 +167173,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -153450,6 +167189,7 @@ export namespace Prisma {
     finalConfidence?: NullableDecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string | null
     metadata?: JsonNullValueInput | InputJsonValue
     createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+    tasks?: CollectiveRunTaskUncheckedUpdateManyWithoutRunNestedInput
     signals?: CollectiveSignalUncheckedUpdateManyWithoutRunNestedInput
   }
 
@@ -153458,6 +167198,10 @@ export namespace Prisma {
     requestId?: NullableStringFieldUpdateOperationsInput | string | null
     strategy?: StringFieldUpdateOperationsInput | string
     config?: JsonNullValueInput | InputJsonValue
+    status?: StringFieldUpdateOperationsInput | string
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    cancelRequestedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
     rounds?: IntFieldUpdateOperationsInput | number
     stopReason?: StringFieldUpdateOperationsInput | string
     convergenceScore?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -154102,6 +167846,27 @@ export namespace Prisma {
     updatedAt?: DateTimeFieldUpdateOperationsInput | Date | string
   }
 
+  export type CollectiveRunTaskCreateManyRunInput = {
+    id?: string
+    organizationId: string
+    branchKey: string
+    seq: number
+    type: string
+    status?: string
+    attempt?: number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: string | null
+    inputRef?: string | null
+    outputRef?: string | null
+    errorClass?: string | null
+    costUsd?: Decimal | DecimalJsLike | number | string
+    latencyMs?: number
+    totalTokens?: number
+    startedAt?: Date | string | null
+    completedAt?: Date | string | null
+    createdAt?: Date | string
+  }
+
   export type CollectiveSignalCreateManyRunInput = {
     id?: string
     round: number
@@ -154109,6 +167874,8 @@ export namespace Prisma {
     modelId: string
     providerId: string
     role?: string | null
+    participantIndex?: number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType: string
     decisionValue: JsonNullValueInput | InputJsonValue
     decisionConfidence: Decimal | DecimalJsLike | number | string
@@ -154121,6 +167888,69 @@ export namespace Prisma {
     createdAt?: Date | string
   }
 
+  export type CollectiveRunTaskUpdateWithoutRunInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CollectiveRunTaskUncheckedUpdateWithoutRunInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
+  export type CollectiveRunTaskUncheckedUpdateManyWithoutRunInput = {
+    id?: StringFieldUpdateOperationsInput | string
+    organizationId?: StringFieldUpdateOperationsInput | string
+    branchKey?: StringFieldUpdateOperationsInput | string
+    seq?: IntFieldUpdateOperationsInput | number
+    type?: StringFieldUpdateOperationsInput | string
+    status?: StringFieldUpdateOperationsInput | string
+    attempt?: IntFieldUpdateOperationsInput | number
+    dependsOn?: JsonNullValueInput | InputJsonValue
+    modelId?: NullableStringFieldUpdateOperationsInput | string | null
+    inputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    outputRef?: NullableStringFieldUpdateOperationsInput | string | null
+    errorClass?: NullableStringFieldUpdateOperationsInput | string | null
+    costUsd?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
+    latencyMs?: IntFieldUpdateOperationsInput | number
+    totalTokens?: IntFieldUpdateOperationsInput | number
+    startedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    completedAt?: NullableDateTimeFieldUpdateOperationsInput | Date | string | null
+    createdAt?: DateTimeFieldUpdateOperationsInput | Date | string
+  }
+
   export type CollectiveSignalUpdateWithoutRunInput = {
     id?: StringFieldUpdateOperationsInput | string
     round?: IntFieldUpdateOperationsInput | number
@@ -154128,6 +167958,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -154147,6 +167979,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string
@@ -154166,6 +168000,8 @@ export namespace Prisma {
     modelId?: StringFieldUpdateOperationsInput | string
     providerId?: StringFieldUpdateOperationsInput | string
     role?: NullableStringFieldUpdateOperationsInput | string | null
+    participantIndex?: NullableIntFieldUpdateOperationsInput | number | null
+    parents?: NullableJsonNullValueInput | InputJsonValue
     decisionType?: StringFieldUpdateOperationsInput | string
     decisionValue?: JsonNullValueInput | InputJsonValue
     decisionConfidence?: DecimalFieldUpdateOperationsInput | Decimal | DecimalJsLike | number | string

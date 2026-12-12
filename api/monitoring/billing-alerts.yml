@@ -1,0 +1,113 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Prometheus alert rules for billing integrity (R1-09, R1-12).
+#
+# Not loaded by default: add /etc/prometheus/rules/billing-alerts.yml to rule_files in
+# prometheus.production.yml and mount this file next to infra-alerts.yml to turn them on.
+# The reconciliation and canary alerts stay silent until their jobs are enabled
+# (BILLING_MARGIN_RECONCILIATION_ENABLED, BILLING_CANARY_ENABLED): their series do not exist.
+#
+# Unit tests: billing-alerts.test.yml  (promtool test rules).
+groups:
+  - name: billing-integrity
+    rules:
+      # The daily reconciliation found organizations whose provider cost exceeded their
+      # revenue (unbilled work, a charge capped below cost, a plan priced below its usage).
+      - alert: BillingMarginNegative
+        expr: max(ailin_dev_billing_margin_negative_orgs) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} organizations had cost above revenue yesterday"
+          description: "The billing margin reconciliation found organizations with provider cost above revenue on the last UTC day. The worst are in the billing_margin.negative log event."
+
+      # The reconciliation stopped running (it is daily; 26h allows one late run).
+      - alert: BillingReconciliationStale
+        expr: time() - max(ailin_dev_billing_reconciliation_last_success_timestamp_seconds) > 93600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Billing margin reconciliation has not succeeded for over 26 hours"
+          description: "No successful billing-margin-reconciliation run in 26 hours; negative margins would go unnoticed."
+
+      # The synthetic hold, debit and balance cycle failed: the wallet is not charging
+      # what it should, or holds are left open.
+      - alert: BillingCanaryFailed
+        expr: min(ailin_dev_billing_canary_success) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Billing canary failed"
+          description: "The billing canary cycle (credit, hold, settle, balance) failed on the canary organization. See the billing_canary.failed log event for the failing step."
+
+      # The canary stopped reporting (hourly; 2h allows one missed tick).
+      - alert: BillingCanaryStale
+        expr: time() - max(ailin_dev_billing_canary_last_run_timestamp_seconds) > 7200
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Billing canary has not run for over 2 hours"
+          description: "No billing canary run in 2 hours; a broken debit path would go unnoticed."
+
+      # No active priced catalog model has been confirmed by discovery for 48 hours:
+      # prices used for holds and charges may be out of date.
+      - alert: PriceCatalogStale
+        expr: min(ailin_dev_price_catalog_age_seconds) > 172800
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Price catalog not confirmed for over 48 hours"
+          description: "Discovery has not reconfirmed any active priced model for {{ $value | humanizeDuration }}."
+
+      # A billing or quota integration let paid work through without its check.
+      - alert: BillingFailOpen
+        expr: sum by (gate) (increase(ailin_dev_fail_open_events_total[10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Billing gate {{ $labels.gate }} failed open"
+          description: "{{ $labels.gate }} allowed requests without its billing or quota check in the last 10 minutes."
+
+      # The wallet reserve breaker is open: the wallet store keeps failing and paid
+      # requests are decided without it (503, or bounded fail-open).
+      - alert: WalletReserveBreakerOpen
+        expr: max(ailin_dev_wallet_reserve_breaker_open) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Wallet reserve circuit breaker is open"
+          description: "The wallet store has failed repeatedly; paid requests are being refused or run without a hold."
+
+      # A quota counter lost Redis and is counting in process (bounded per replica).
+      - alert: QuotaLocalFallback
+        expr: sum by (gate) (increase(ailin_dev_quota_local_fallback_total[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Quota {{ $labels.gate }} is counting in process"
+          description: "{{ $labels.gate }} could not reach Redis and is enforcing per replica; the effective limit is up to the number of replicas times the configured one."
+
+      # Monthly budget reservations lost Redis and use the in-process ledger (per replica).
+      - alert: MonthlyBudgetReservationDegraded
+        expr: sum(increase(ailin_dev_monthly_budget_reservation_total{outcome="local_fallback"}[10m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Monthly budget reservations are using the in-process ledger"
+          description: "Budget reservations could not reach Redis; each replica enforces the cap on its own, so a burst can overshoot by up to one reservation per replica."

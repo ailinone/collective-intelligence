@@ -165,6 +165,21 @@ export async function runSmartCanary(req: SmartCanaryRequest): Promise<SmartCana
     successful.map((r) => r.providerId).filter((p): p is string => p !== null)
   ).size;
 
+  // Provider-diversity floor, clamped to the structurally achievable maximum
+  // (2026-10-25 A07 calibration incident 6f1e7e30): each canary probe
+  // contributes at most ONE distinct provider, so demanding more distinct
+  // healthy providers than probes fired is impossible by construction — a
+  // 1-arm experiment (a07-calibration = the A0 single gate) could never start
+  // under the fixed floor of 3, even with its only provider proven healthy
+  // (measured: canary 1/1 succeeded on openai, gate aborted "only 1 distinct
+  // healthy providers, need ≥3"). The clamp only LOWERS the floor for small
+  // probe sets; any matrix with ≥ minProvidersHealthy stratified buckets
+  // keeps the full diversity requirement.
+  const effectiveMinProvidersHealthy = Math.min(
+    opts.minProvidersHealthy,
+    Math.max(1, reps.length)
+  );
+
   const distinctPolicyKindsCovered = [
     ...new Set(successful.map((r) => r.policyKind)),
   ] as ArmEvaluationPolicy['kind'][];
@@ -177,10 +192,10 @@ export async function runSmartCanary(req: SmartCanaryRequest): Promise<SmartCana
     diagnostics.push(`auth failed on ${authFailures.length} canaries — check bearer token`);
   }
 
-  const minProvidersHealthyMet = distinctHealthyProviders >= opts.minProvidersHealthy;
+  const minProvidersHealthyMet = distinctHealthyProviders >= effectiveMinProvidersHealthy;
   if (!minProvidersHealthyMet) {
     diagnostics.push(
-      `only ${distinctHealthyProviders} distinct healthy providers, need ≥${opts.minProvidersHealthy}`
+      `only ${distinctHealthyProviders} distinct healthy providers, need ≥${effectiveMinProvidersHealthy}`
     );
   }
 
@@ -284,6 +299,27 @@ function extractResolvedProvider(responseText: string): string | null {
     const md = (j.ailin_metadata ?? j.metadata ?? {}) as Record<string, unknown>;
     const direct = md.executionProvider ?? md.provider ?? md.resolved_provider ?? md.providerId;
     if (typeof direct === 'string' && direct.trim()) return direct.trim().toLowerCase();
+    // 2026-10-29 (minirun canary abort fec43bea): the umbrella inference route
+    // reports route-level metadata — resolved_model collapses to the org
+    // umbrella id whenever the router substitutes or cascades, so every arm
+    // attributed to the same pseudo-provider and the diversity gate aborted a
+    // healthy grid ("only 1 distinct healthy providers"). The serving cell IS
+    // in the response: subcalls[].provider. Prefer the first successful subcall
+    // provider before the resolved-model heuristic.
+    const subcalls = Array.isArray(md.subcalls) ? md.subcalls : [];
+    let failedSubcallProvider: string | null = null;
+    for (const subcall of subcalls) {
+      if (!subcall || typeof subcall !== 'object') continue;
+      const rec = subcall as Record<string, unknown>;
+      const subProvider = rec.provider;
+      if (typeof subProvider !== 'string' || !subProvider.trim()) continue;
+      if (rec.success !== false) return subProvider.trim().toLowerCase();
+      if (failedSubcallProvider === null) {
+        failedSubcallProvider = subProvider.trim().toLowerCase();
+      }
+    }
+    if (failedSubcallProvider !== null) return failedSubcallProvider;
+
     const resolvedModel = (md.resolved_model ?? j.model) as unknown;
     if (typeof resolvedModel === 'string' && resolvedModel.trim()) {
       const rm = resolvedModel.trim();

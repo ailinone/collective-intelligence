@@ -26,7 +26,7 @@
  *    switch path (native adapters), not the catalog+factory path. Counted
  *    against the anti-hardcode-guard baseline (21 → 22) deliberately.
  *
- * Prompt caching (LOTE AZ, 2026-09): see ADR-025. Claude models hosted on
+ * Prompt caching (2026-09): see ADR-025. Claude models hosted on
  * Bedrock support the same underlying prompt-cache mechanism as calling
  * Anthropic directly, exposed here as a `cachePoint` content block in the
  * Converse API rather than Anthropic's own `cache_control` field. Gated by
@@ -597,7 +597,7 @@ export function convertTools(
   }));
 }
 
-// ═══ Prompt caching (LOTE AZ, 2026-09) — see ADR-025 ══════════════════
+// ═══ Prompt caching (2026-09) — see ADR-025 ═══════════════════════════
 //
 // AWS Bedrock's Converse API caches via a `cachePoint` content block placed
 // IN-LINE at the end of a stable section (`tools`, `system`, or `messages`)

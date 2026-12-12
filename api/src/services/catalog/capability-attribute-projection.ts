@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * `Model.metadata.capabilityAttributes` projection — LOTE AZ (2026-09-23).
+ * `Model.metadata.capabilityAttributes` projection (2026-09-23).
  *
  * `media-planner-gate.ts#findNativeCollapseModel` reads
  * `model.metadata['capabilityAttributes']` (a runtime, per-model field) —

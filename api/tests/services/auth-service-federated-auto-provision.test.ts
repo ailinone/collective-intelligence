@@ -41,6 +41,7 @@ import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 
 const ORIGINAL_SHARED_SECRET = process.env.AILIN_SHARED_JWT_SECRET;
+const ORIGINAL_LEGACY_PROVISIONING = process.env.AUTH_FEDERATION_HS256_LEGACY_PROVISIONING;
 const TEST_SHARED_SECRET = 'test-federation-shared-secret-do-not-use-in-prod';
 
 describe('AuthService federated auto-provisioning (REAL DB, no mocks)', () => {
@@ -50,6 +51,10 @@ describe('AuthService federated auto-provisioning (REAL DB, no mocks)', () => {
   beforeEach(() => {
     vi.resetModules();
     process.env.AILIN_SHARED_JWT_SECRET = TEST_SHARED_SECRET;
+    // Tokens validated with the shared secret no longer provision users or organizations by
+    // default (see auth-service-federation-shared-secret.test.ts). This file pins what the JIT
+    // organization looks like WHEN provisioning happens (legacy rollback flag), so it opts in.
+    process.env.AUTH_FEDERATION_HS256_LEGACY_PROVISIONING = 'true';
   });
 
   afterEach(async () => {
@@ -58,6 +63,12 @@ describe('AuthService federated auto-provisioning (REAL DB, no mocks)', () => {
       delete process.env.AILIN_SHARED_JWT_SECRET;
     } else {
       process.env.AILIN_SHARED_JWT_SECRET = ORIGINAL_SHARED_SECRET;
+    }
+
+    if (ORIGINAL_LEGACY_PROVISIONING === undefined) {
+      delete process.env.AUTH_FEDERATION_HS256_LEGACY_PROVISIONING;
+    } else {
+      process.env.AUTH_FEDERATION_HS256_LEGACY_PROVISIONING = ORIGINAL_LEGACY_PROVISIONING;
     }
 
     const { prisma } = await import('@/database/client');

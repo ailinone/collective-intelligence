@@ -1,0 +1,4 @@
+# Hub model ids allowed to load with trust_remote_code=True (one per line).
+# Empty on purpose: remote code runs on the training and serving hosts, so a
+# model is added here only after its modelling code was reviewed at the
+# revision pinned in hub_revisions.yaml.

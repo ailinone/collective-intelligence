@@ -37,6 +37,23 @@ import fs from 'node:fs';
 const SPEC_PATH = process.env.SPEC_PATH || './openapi-spec.json';
 const ROUTE_SCHEMAS_PATH = './scripts/route-schemas.json';
 const BASE = process.env.AILIN_BASE || 'https://api.ailin.one';
+
+// SO110-F01: this script creates, renames, resets and deletes things (settings, quotas, models, files, threads,
+// vector stores, fine-tuning jobs) and sends paid requests. By default it sends only reads. Writes need
+// --allow-write, and are refused for a production host: point AILIN_BASE at a sandbox organisation's API.
+const PRODUCTION_HOST = /(^|\.)ailin\.(one|chat)$/i;
+const WRITES_ALLOWED = process.argv.includes('--allow-write');
+const TARGET_HOST = (() => {
+  try {
+    return new URL(BASE).hostname;
+  } catch {
+    return '';
+  }
+})();
+if (WRITES_ALLOWED && PRODUCTION_HOST.test(TARGET_HOST)) {
+  console.error(`REFUSED: --allow-write against the production host ${TARGET_HOST}. Set AILIN_BASE to a sandbox API.`);
+  process.exit(3);
+}
 const JWT = process.env.AILIN_JWT || null;
 const API_KEY = process.env.AILIN_API_KEY || null;
 const CONCURRENCY = Number(process.env.CONCURRENCY || 1);
@@ -436,6 +453,9 @@ async function probe(opEntry) {
   if (skip) {
     return { method, path: p, status: -1, ms: 0, skipped: true, reason: 'skip-list' };
   }
+  if (!['GET', 'HEAD'].includes(method) && !WRITES_ALLOWED) {
+    return { method, path: p, status: -1, ms: 0, skipped: true, reason: 'write-not-allowed (pass --allow-write with a sandbox AILIN_BASE)' };
+  }
   const baseHeaders = {};
   if (JWT) baseHeaders['Authorization'] = `Bearer ${JWT}`;
   if (API_KEY) baseHeaders['x-api-key'] = API_KEY;
@@ -537,6 +557,10 @@ function buildOperations() {
 
 // Pass 0 — harvest IDs by creating real entities
 async function harvestPass() {
+  if (!WRITES_ALLOWED) {
+    console.warn('harvestPass skipped: it creates resources; pass --allow-write with a sandbox AILIN_BASE.');
+    return;
+  }
   console.log('=== Pass 0: harvesting IDs ===');
   const creates = [
     { key: 'POST /v1/threads', save: (j) => harvested.thread_id = j?.id },

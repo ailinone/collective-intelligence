@@ -14,6 +14,33 @@ import { prisma } from '@/database/client';
 import { narrowAs } from '@/utils/type-guards';
 import { createUsageInvoiceFromUsage } from '@/services/billing-service';
 import { InvoicePeriodOverlapError } from '@/utils/custom-errors';
+import {
+  ALLOW_STRIPE_USAGE_INVOICING_WITH_PREPAID_WALLET_ENV,
+  isUsageInvoicingBlockedByPrepaidWallet,
+} from '@/config/stripe-usage-invoicing-interlock';
+import { recordUsageInvoicingSkipped } from '@/utils/metrics';
+
+const WALLET_INTERLOCK_REASON = 'prepaid_wallet_gate_enabled';
+
+/**
+ * Double-billing interlock (defence in depth behind validateConfig): the wallet
+ * debits each request at request time, and this job invoices every org's
+ * `chat.completion` UsageEvent again — events carry no wallet-debited marker, so
+ * with the wallet gate on the same usage would be paid twice. Skip loudly (error
+ * log + ailin_dev_usage_invoicing_skipped_total) unless the operator set the
+ * explicit override. Env is read at call time.
+ */
+function refuseInvoicingWhileWalletGateIsOn(context: string): boolean {
+  if (!isUsageInvoicingBlockedByPrepaidWallet()) {
+    return false;
+  }
+  logger.error(
+    { reason: WALLET_INTERLOCK_REASON, context },
+    `Usage invoicing REFUSED: PREPAID_WALLET_GATE_ENABLED is on, so invoicing chat.completion usage would bill the same usage a second time (UsageEvent has no wallet-debited marker). Set ${ALLOW_STRIPE_USAGE_INVOICING_WITH_PREPAID_WALLET_ENV}=true only if invoiced usage and wallet-debited usage are disjoint.`
+  );
+  recordUsageInvoicingSkipped(WALLET_INTERLOCK_REASON);
+  return true;
+}
 
 let reconciliationTask: ScheduledTask | null = null;
 
@@ -24,6 +51,10 @@ export function startBillingUsageReconciliationJob(): void {
   }
 
   if (reconciliationTask) {
+    return;
+  }
+
+  if (refuseInvoicingWhileWalletGateIsOn('schedule')) {
     return;
   }
 
@@ -57,6 +88,12 @@ export async function runUsageReconciliationCycle(referenceDate = new Date()): P
       { err },
       'Stale invoice reconciliation failed — continuing with usage reconciliation'
     );
+  }
+
+  // Only the usage-INVOICING half is gated: the stale-invoice recovery above
+  // re-syncs invoices that already exist and creates no new charge.
+  if (refuseInvoicingWhileWalletGateIsOn('cycle')) {
+    return;
   }
 
   const { start, end } = previousDayWindow(referenceDate);

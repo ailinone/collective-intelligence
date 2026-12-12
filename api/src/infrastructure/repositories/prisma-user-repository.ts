@@ -35,8 +35,9 @@ import {
   mapUserToPrismaCreate,
   mapUserToPrismaUpdate,
   mapApiKeyToPrismaCreate,
-  mapApiKeyToPrismaUpdate,
+  mapApiKeyLifecycleUpdate,
 } from '@/infrastructure/mappers/user-persistence-mapper';
+import { ConcurrentAggregateModificationError } from '@/domain/errors/concurrent-aggregate-modification-error';
 
 const VALID_USER_ROLES = new Set(Object.values(UserRole));
 const VALID_USER_STATUSES = new Set(Object.values(UserStatus));
@@ -208,9 +209,18 @@ export class PrismaUserRepository implements IUserRepository {
   }
 
   /**
-   * Save user aggregate (user + API keys)
-   * Type-safe with explicit mappers - NO as any casts
-   * Enterprise-grade: Atomic transaction, proper error handling
+   * Save user aggregate (user + API keys).
+   *
+   * Persists only what changed in this unit of work (`UserAggregate.getChanges()`), never a
+   * snapshot of the whole aggregate. Rewriting every key from the state read at load time used to
+   * undo concurrent writes: a key revoked between the load and the save came back `active`, and a
+   * concurrent suspension of the user was reverted. Now:
+   *  - a new aggregate is inserted (user + its keys);
+   *  - a key created in this unit of work is inserted (and only those keys are hashed);
+   *  - a key changed in this unit of work is updated with only its lifecycle fields, and only if
+   *    its status is still the one that was loaded; otherwise the whole save fails with
+   *    `ConcurrentAggregateModificationError` and nothing is written;
+   *  - the user row is written only when the aggregate changed it, and then only its status.
    *
    * C1 fix: accepts optional external transactionClient so that the caller can
    * include outbox writes in the same atomic commit.
@@ -218,47 +228,86 @@ export class PrismaUserRepository implements IUserRepository {
   async saveAggregate(aggregate: UserAggregate, transactionClient?: unknown): Promise<void> {
     try {
       const { user, apiKeys } = aggregate.toPersistence();
+      const changes = aggregate.getChanges();
+      const keysById = new Map(apiKeys.map((key) => [key.id, key]));
+      const createdKeys = changes.isNew
+        ? apiKeys
+        : changes.createdApiKeyIds
+            .map((id) => keysById.get(id))
+            .filter((key): key is (typeof apiKeys)[number] => key !== undefined);
 
-      // Type-narrow `tx` to the subset we actually use (user + apiKey upserts).
-      // This works for both full PrismaClient and the interactive transaction
-      // client (which omits $transaction etc.) without the `any` escape hatch.
-      type UpsertTx = {
-        user: { upsert: (args: Parameters<typeof prisma.user.upsert>[0]) => Promise<unknown> };
-        apiKey: { upsert: (args: Parameters<typeof prisma.apiKey.upsert>[0]) => Promise<unknown> };
+      // Hash outside the transaction: bcrypt is slow and must not widen the write window.
+      const createdKeyRows = await Promise.all(
+        createdKeys.map(async (apiKey) => ({
+          apiKey,
+          keyHash: await bcrypt.hash(apiKey.keyValue, 10),
+          quickHash: await this.createQuickHash(apiKey.keyValue),
+        }))
+      );
+
+      type SaveTx = {
+        user: {
+          upsert: (args: Parameters<typeof prisma.user.upsert>[0]) => Promise<unknown>;
+          updateMany: (
+            args: Parameters<typeof prisma.user.updateMany>[0]
+          ) => Promise<{ count: number }>;
+        };
+        apiKey: {
+          create: (args: Parameters<typeof prisma.apiKey.create>[0]) => Promise<unknown>;
+          updateMany: (
+            args: Parameters<typeof prisma.apiKey.updateMany>[0]
+          ) => Promise<{ count: number }>;
+        };
       };
-      const doSave = async (tx: UpsertTx) => {
-        // Save user with type-safe mappers
-        await tx.user.upsert({
-          where: { id: user.id },
-          create: mapUserToPrismaCreate(user),
-          update: mapUserToPrismaUpdate(user),
-        });
-
-        // Save API keys with type-safe mappers
-        for (const apiKey of apiKeys) {
-          // Compute hashes (security: bcrypt for storage, SHA-256 for quick lookup)
-          const keyHash = await bcrypt.hash(apiKey.keyValue, 10);
-          const quickHash = await this.createQuickHash(apiKey.keyValue);
-
-          await tx.apiKey.upsert({
-            where: { id: apiKey.id },
-            create: mapApiKeyToPrismaCreate(apiKey, keyHash, quickHash),
-            update: mapApiKeyToPrismaUpdate(apiKey),
+      const doSave = async (tx: SaveTx) => {
+        if (changes.isNew) {
+          await tx.user.upsert({
+            where: { id: user.id },
+            create: mapUserToPrismaCreate(user),
+            update: mapUserToPrismaUpdate(user),
           });
+        } else if (changes.userChanged) {
+          await tx.user.updateMany({
+            where: { id: user.id },
+            data: { status: user.status, statusReason: user.statusReason ?? null },
+          });
+        }
+
+        for (const { apiKey, keyHash, quickHash } of createdKeyRows) {
+          await tx.apiKey.create({ data: mapApiKeyToPrismaCreate(apiKey, keyHash, quickHash) });
+        }
+
+        if (!changes.isNew) {
+          for (const { id, expectedStatus } of changes.updatedApiKeys) {
+            const apiKey = keysById.get(id);
+            if (!apiKey) continue;
+            const result = await tx.apiKey.updateMany({
+              where: { id, userId: user.id, status: expectedStatus },
+              data: mapApiKeyLifecycleUpdate(apiKey),
+            });
+            if (result.count !== 1) {
+              throw new ConcurrentAggregateModificationError('ApiKey', id);
+            }
+          }
         }
       };
 
       // C1: If an external transaction was provided, use it (no nested $transaction).
       // This allows the caller to atomically persist business data AND outbox events.
       if (transactionClient) {
-        await doSave(transactionClient as typeof prisma);
+        await doSave(transactionClient as unknown as SaveTx);
       } else {
-        await prisma.$transaction(doSave);
+        await prisma.$transaction(async (tx) => doSave(tx as unknown as SaveTx));
       }
+      aggregate.markPersisted();
 
       this.log.info(
-        { userId: user.id, apiKeyCount: apiKeys.length },
-        'User aggregate saved successfully (type-safe, atomic transaction)'
+        {
+          userId: user.id,
+          createdApiKeys: createdKeyRows.length,
+          updatedApiKeys: changes.updatedApiKeys.length,
+        },
+        'User aggregate changes saved'
       );
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);

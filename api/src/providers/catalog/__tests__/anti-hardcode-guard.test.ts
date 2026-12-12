@@ -52,8 +52,9 @@ const REGISTRY_PATH = join(__dirname, '..', '..', 'provider-registry.ts');
 //   2026-04-21 (initial)   — 41: measured after removing
 //                                 `model-client-factory.ts`, before any
 //                                 switch-case migration.
-//   2026-04-21 (LOTE E)    — 21: ASPIRATIONAL: assumed LOTE E migrated 20
-//                                 OAI-compat providers fully. In reality,
+//   2026-04-21 (planned)   — 21: ASPIRATIONAL: assumed 20 OAI-compat
+//                                 providers had been fully migrated. In
+//                                 reality,
 //                                 the catalog rows were added but the
 //                                 switch cases were NEVER removed, so the
 //                                 true runtime count stayed at ~43 and
@@ -72,7 +73,8 @@ const REGISTRY_PATH = join(__dirname, '..', '..', 'provider-registry.ts');
 //                                 exists; SigV4 auth via AWS SDK. Catalog
 //                                 can't express the per-endpoint schema
 //                                 dispatch; switch case is correct.
-//   2026-04-22 (Lot B)     — 26: LOTE E honestly completed. Lot B removed
+//   2026-04-22 (cleanup)   — 26: the OAI-compat migration honestly
+//                                 completed. This pass removed
 //                                 17 switch cases that duplicated catalog
 //                                 entries (16 OAI-compat hubs — nvidia,
 //                                 moonshot, minimax, friendli, aihubmix,

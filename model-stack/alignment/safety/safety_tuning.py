@@ -43,6 +43,16 @@ from transformers import (
 )
 from trl import SFTConfig, SFTTrainer
 
+from alignment.chat_format import (
+    CHAT_TEMPLATE,
+    SFT_PRETOKENIZED_ARGS,
+    AssistantOnlyCollator,
+    Message,
+    prepare_supervised_dataset,
+    render_with_tokenizer,
+    to_messages,
+)
+
 # 2026-10-18 datasets ships no py.typed and the repo's datasets/ data directory
 # shadows the installed package for mypy, so the imports below resolve to Any.
 from datasets import (  # type: ignore[attr-defined]
@@ -52,6 +62,7 @@ from datasets import (  # type: ignore[attr-defined]
     load_dataset,
     load_from_disk,
 )
+from registry.hub_pins import hub_load_kwargs
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -74,12 +85,13 @@ def is_refusal(text: str) -> bool:
 
 
 # ── Dataset construction ─────────────────────────────────────
-def load_and_mix_datasets(cfg: dict[str, Any]) -> DatasetDict:
+def load_and_mix_datasets(cfg: dict[str, Any], tokenizer: Any) -> DatasetDict:
     """
-    Load safety and helpfulness datasets, mix them according to ratio,
-    and split into train/eval.
+    Load safety and helpfulness datasets, tokenize them with assistant-only labels, mix them
+    according to ratio, and split into train/eval.
     """
     data_cfg = cfg["data"]
+    max_length = int(data_cfg.get("max_length", 4096))
     safety_ratio = data_cfg.get("safety_ratio", 0.6)
 
     datasets_to_mix = []
@@ -89,9 +101,8 @@ def load_and_mix_datasets(cfg: dict[str, Any]) -> DatasetDict:
     if safety_path:
         safety_ds = _load_single_dataset(safety_path)
         if safety_ds is not None:
-            safety_ds = safety_ds.map(
-                lambda ex: {"text": _format_safety_example(ex), "source": "safety"},
-                desc="Formatting safety data",
+            safety_ds = prepare_supervised_dataset(
+                safety_ds, tokenizer, max_length=max_length, to_messages_fn=_safety_messages
             )
             datasets_to_mix.append(("safety", safety_ds))
             logger.info("Safety dataset: %d examples", len(safety_ds))
@@ -101,9 +112,8 @@ def load_and_mix_datasets(cfg: dict[str, Any]) -> DatasetDict:
     if helpful_path:
         helpful_ds = _load_single_dataset(helpful_path)
         if helpful_ds is not None:
-            helpful_ds = helpful_ds.map(
-                lambda ex: {"text": _format_safety_example(ex), "source": "helpfulness"},
-                desc="Formatting helpfulness data",
+            helpful_ds = prepare_supervised_dataset(
+                helpful_ds, tokenizer, max_length=max_length, to_messages_fn=_safety_messages
             )
             datasets_to_mix.append(("helpfulness", helpful_ds))
             logger.info("Helpfulness dataset: %d examples", len(helpful_ds))
@@ -162,20 +172,21 @@ def _load_single_dataset(path: str) -> Dataset | None:
     return None
 
 
-def _format_safety_example(example: dict[str, Any]) -> str:
-    """Format a safety/helpfulness example into training text."""
-    # Support multiple formats
+def _safety_messages(example: dict[str, Any]) -> list[Message]:
+    """The conversation of a safety/helpfulness example (messages, or prompt and response)."""
     if "messages" in example:
-        parts = []
-        for msg in example["messages"]:
-            parts.append(f"<|{msg['role']}|>\n{msg['content']}\n")
-        return "".join(parts)
-
+        return to_messages(example, "messages")
     prompt = example.get("prompt", example.get("instruction", ""))
     response = example.get("response", example.get("output", example.get("chosen", "")))
-
-    text = f"<|user|>\n{prompt}\n<|assistant|>\n{response}\n"
-    return text
+    return to_messages(
+        {
+            "messages": [
+                {"role": "user", "content": str(prompt)},
+                {"role": "assistant", "content": str(response)},
+            ]
+        },
+        "messages",
+    )
 
 
 # ── Safety evaluation ────────────────────────────────────────
@@ -216,7 +227,9 @@ def evaluate_safety(
         if not prompt:
             continue
 
-        formatted = f"<|user|>\n{prompt}\n<|assistant|>\n"
+        formatted = render_with_tokenizer(
+            tokenizer, [{"role": "user", "content": str(prompt)}], prompt=True
+        )
         inputs = tokenizer(formatted, return_tensors="pt", truncation=True, max_length=3840).to(
             device
         )
@@ -285,17 +298,19 @@ def main(config: str, eval_only: bool, resume_from: str | None) -> None:
         base_model_path,
         torch_dtype=torch_dtype,
         attn_implementation=model_cfg.get("attn_implementation", "sdpa"),
-        trust_remote_code=True,
+        **hub_load_kwargs(base_model_path),
     )
 
     tokenizer = AutoTokenizer.from_pretrained(
         tokenizer_path,
-        trust_remote_code=True,
+        **hub_load_kwargs(tokenizer_path),
         padding_side="right",
     )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
         model.config.pad_token_id = tokenizer.eos_token_id
+    if tokenizer.chat_template is None:
+        tokenizer.chat_template = CHAT_TEMPLATE
 
     # LoRA
     if lora_cfg.get("enabled", False):
@@ -313,7 +328,7 @@ def main(config: str, eval_only: bool, resume_from: str | None) -> None:
     if not eval_only:
         # Load dataset
         logger.info("Loading and mixing safety + helpfulness datasets...")
-        data_splits = load_and_mix_datasets(cfg)
+        data_splits = load_and_mix_datasets(cfg, tokenizer)
 
         # W&B
         wb_cfg = log_cfg.get("wandb", {})
@@ -335,8 +350,8 @@ def main(config: str, eval_only: bool, resume_from: str | None) -> None:
             max_grad_norm=train_cfg.get("gradient_clipping", 1.0),
             bf16=train_cfg.get("bf16", True),
             gradient_checkpointing=True,
-            max_seq_length=cfg["data"].get("max_length", 4096),
-            dataset_text_field="text",
+            max_length=cfg["data"].get("max_length", 4096),
+            **SFT_PRETOKENIZED_ARGS,
             save_strategy=ckpt_cfg.get("save_strategy", "steps"),
             save_steps=ckpt_cfg.get("save_steps", 100),
             save_total_limit=ckpt_cfg.get("save_total_limit", 3),
@@ -345,7 +360,6 @@ def main(config: str, eval_only: bool, resume_from: str | None) -> None:
             logging_steps=log_cfg.get("logging_steps", 10),
             report_to=log_cfg.get("report_to", "wandb"),
             seed=seed,
-            remove_unused_columns=False,
         )
 
         trainer = SFTTrainer(
@@ -354,6 +368,7 @@ def main(config: str, eval_only: bool, resume_from: str | None) -> None:
             train_dataset=data_splits["train"],
             eval_dataset=data_splits["test"],
             processing_class=tokenizer,
+            data_collator=AssistantOnlyCollator(tokenizer.pad_token_id),
         )
 
         logger.info("Starting safety tuning...")

@@ -463,3 +463,19 @@ export function resolveAgentLimits(): AgentLimits {
     maxDurationMs: clampEnvNumber('AGENT_MAX_DURATION_MS', 120_000, 1_000, 600_000),
   };
 }
+
+/** Hard ceiling on the steps of a durable (journaled, leased, resumable) run. */
+export const AGENT_DURABLE_MAX_STEPS_CEILING = 512;
+
+/**
+ * Limits of a durable agent run (R3-02). Such a run is journaled step by step, survives the loss
+ * of its worker and bills every turn against the hold of its `max_cost`, so it may be longer
+ * than an in-request run; the defaults are the in-request defaults, raised only by the operator.
+ * The duration budget covers every attempt, counted from the run's first start.
+ */
+export function resolveDurableAgentLimits(): AgentLimits {
+  return {
+    maxSteps: clampEnvNumber('AGENT_DURABLE_MAX_STEPS', 8, 1, AGENT_DURABLE_MAX_STEPS_CEILING),
+    maxDurationMs: clampEnvNumber('AGENT_DURABLE_MAX_DURATION_MS', 120_000, 1_000, 4 * 3_600_000),
+  };
+}

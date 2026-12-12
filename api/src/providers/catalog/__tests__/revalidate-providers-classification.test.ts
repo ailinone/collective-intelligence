@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * `providers:revalidate` — dimension-classification contract (LOTE AK, 2026-09-04).
+ * `providers:revalidate` — dimension-classification contract (2026-09-04).
  *
  * The revalidation driver used to reduce every provider to one traffic light
  * derived from a single question: "did /models return ≥1 model?". That

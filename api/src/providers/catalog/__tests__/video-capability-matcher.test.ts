@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * video-capability-matcher — LOTE AS (2026-09-06).
+ * video-capability-matcher (2026-09-06).
  *
  * Covers the fail-open/fail-closed contract: a candidate whose DECLARED
  * attributes conflict with the request is excluded; a candidate with no

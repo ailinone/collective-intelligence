@@ -45,6 +45,8 @@ const CHAT_REQUEST: ChatRequest = {
 
 const CHAT_RESPONSE = { id: 'resp_1', choices: [] } as unknown as ChatResponse;
 
+const SIMILARITY_ON = { exactMatchOnly: false } as const;
+
 describe('SemanticCache (pgvector)', () => {
   let pool: ReturnType<typeof makeMockPool>;
   let embedder: ReturnType<typeof makeMockEmbedder>;
@@ -53,7 +55,9 @@ describe('SemanticCache (pgvector)', () => {
   beforeEach(() => {
     pool = makeMockPool();
     embedder = makeMockEmbedder();
-    cache = new SemanticCache({}, pool as never, embedder as never);
+    // S0-09: the similarity path is off by default (SEMANTIC_CACHE_SIMILARITY_ENABLED);
+    // these SQL-shape tests exercise it explicitly.
+    cache = new SemanticCache(SIMILARITY_ON, pool as never, embedder as never);
   });
 
   describe('lookup — exact match', () => {
@@ -89,6 +93,7 @@ describe('SemanticCache (pgvector)', () => {
       expect(sql).toMatch(/request_hash = \$2/);
       expect(sql).toMatch(/organization_id = \$1/);
       expect(params[0]).toBe('org-1');
+      expect(params[1]).toMatch(/^[0-9a-f]{64}$/); // S0-09: SHA-256, not a 32-bit hash
       // Embedder must NOT be called when the exact-match path already hits.
       expect(embedder.embed).not.toHaveBeenCalled();
     });
@@ -130,11 +135,16 @@ describe('SemanticCache (pgvector)', () => {
       expect(sql).toMatch(/ORDER BY embedding <=> \$1::vector/);
       expect(sql).toMatch(/strategy_key = \$3/);
       expect(params[1]).toBe('org-1');
-      expect(params[2]).toBe('dynamic|policy:ailin-identity-v1');
+      // S0-09: partition = strategy + policy + digest of scope and context.
+      expect(params[2]).toMatch(/^dynamic\|policy:ailin-identity-v1\|ctx:[0-9a-f]{64}$/);
     });
 
     it('returns null when the best match is below the similarity threshold', async () => {
-      cache = new SemanticCache({ similarityThreshold: 0.95 }, pool as never, embedder as never);
+      cache = new SemanticCache(
+        { ...SIMILARITY_ON, similarityThreshold: 0.95 },
+        pool as never,
+        embedder as never
+      );
       pool.query.mockResolvedValueOnce({ rows: [] }); // exact miss
       pool.query.mockResolvedValueOnce({
         rows: [
@@ -185,7 +195,7 @@ describe('SemanticCache (pgvector)', () => {
     it('stores NULL for the embedding when only the fallback (non-provider) vector was available', async () => {
       // Force fallback by making the embedder always reject.
       embedder.embed.mockRejectedValue(new Error('embedder down'));
-      cache = new SemanticCache({}, pool as never, embedder as never);
+      cache = new SemanticCache(SIMILARITY_ON, pool as never, embedder as never);
       pool.query.mockResolvedValueOnce({ rows: [], rowCount: 1 });
 
       await cache.store({
@@ -289,7 +299,7 @@ describe('SemanticCache (pgvector)', () => {
   describe('embedder circuit breaker', () => {
     it('opens the circuit after 3 consecutive embedder failures and skips the embedder thereafter', async () => {
       embedder.embed.mockRejectedValue(new Error('embedder down'));
-      cache = new SemanticCache({}, pool as never, embedder as never);
+      cache = new SemanticCache(SIMILARITY_ON, pool as never, embedder as never);
 
       // 3 store() calls, all failing to embed — each triggers the fallback path.
       for (let i = 0; i < 3; i++) {

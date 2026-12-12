@@ -24,6 +24,7 @@ import type {
   ChatMessage,
   Tool,
   ToolCall,
+  MessageContent,
   EmbeddingRequest,
   EmbeddingResponse,
   Model,
@@ -38,9 +39,27 @@ import type {
   ImageVariationResponse,
 } from '@/types/model-client';
 import { logger } from '@/utils/logger';
+import { narrowAs } from '@/utils/type-guards';
 import { getModelsByProvider } from '@/services/model-catalog-service';
 import { resolveReasoningEffort } from '@/utils/reasoning-effort';
 import { estimateContextSize } from '@/core/orchestration/context-size-estimator';
+import { shouldWrapStringContent } from './message-content-shape';
+import { parseToolArguments, repairToolTranscript } from '../base/tool-transcript';
+import {
+  mergeAnthropicUsage,
+  parseAnthropicUsage,
+  parseAnthropicUsagePartial,
+  promptTokensOf,
+  toUsage,
+  type AnthropicUsageCounts,
+} from './anthropic-usage';
+
+/** Shown to the model when a tool result is empty, so the block is never an empty string. */
+const MISSING_TOOL_RESULT_TEXT = '(the tool returned no output)';
+
+/** Budgets at or below these map to `low` / `medium` effort when only a budget was given. */
+const EFFORT_BUDGET_LOW_CEILING = 2048;
+const EFFORT_BUDGET_MEDIUM_CEILING = 8192;
 
 /**
  * Anthropic model definitions with accurate pricing (as of Nov 2024)
@@ -62,7 +81,7 @@ const GATED_SAMPLING_PARAMS = ['temperature', 'top_p'] as const;
 type GatedSamplingParam = (typeof GATED_SAMPLING_PARAMS)[number];
 
 /**
- * Extended thinking (LOTE AZ follow-up, 2026-09): Anthropic's Messages API
+ * Extended thinking (2026-09): Anthropic's Messages API
  * hard-rejects a `budget_tokens` below this floor with a 400
  * (`invalid_request_error`), regardless of how the caller arrived at a
  * lower number (e.g. an explicit `thinking_budget` below 1,024, which
@@ -83,7 +102,7 @@ const ANTHROPIC_THINKING_ANSWER_HEADROOM_TOKENS = 1024;
 
 /**
  * Anthropic's own documented minimum cacheable prompt length, in tokens, per
- * model family+version (LOTE AX, 2026-09).
+ * model family+version (2026-09).
  *
  * A `cache_control` block below the model's minimum is silently IGNORED by
  * the vendor — no error, the prompt is just processed uncached (verified
@@ -215,6 +234,16 @@ export class AnthropicAdapter extends ProviderAdapter {
    */
   private static readonly unsupportedSamplingParams = new Map<string, Set<GatedSamplingParam>>();
 
+  /**
+   * Models that answered 400 to `thinking: {type: 'enabled', budget_tokens}`.
+   * They get `thinking: {type: 'adaptive'}` plus `output_config.effort` from
+   * then on. Learned from the vendor's own refusal rather than from a model
+   * list, which would go stale with every release; `ANTHROPIC_ADAPTIVE_THINKING_MODELS`
+   * (comma-separated id prefixes) pre-seeds it for families an operator already
+   * knows.
+   */
+  private static readonly adaptiveThinkingModels = new Set<string>();
+
   private client: Anthropic;
   // Scale-to-100k Phase 2 (issue #152): one SDK client per pooled account
   // (ANTHROPIC_API_KEY_POOL), or just [this.client] with none configured.
@@ -248,7 +277,7 @@ export class AnthropicAdapter extends ProviderAdapter {
 
   /**
    * Estimate the size (in tokens) of the system+tools prefix that would be
-   * marked `cache_control:ephemeral` (LOTE AX, 2026-09). Reuses the repo's
+   * marked `cache_control:ephemeral` (2026-09). Reuses the repo's
    * shared `estimateContextSize` — restricted to just the system messages
    * and `tools`, since those are the only blocks this adapter marks
    * cacheable (see `convertMessages()`/`convertTools()`).
@@ -276,7 +305,7 @@ export class AnthropicAdapter extends ProviderAdapter {
 
   /**
    * Single source of truth for this request's `cache_control` marker —
-   * combines the LOTE AX minimum-cacheable-size gate with the 1-hour-tier
+   * combines the minimum-cacheable-size gate with the 1-hour-tier
    * gate above. Shared by `chatCompletion()` and `chatCompletionStream()`
    * so the two paths can never drift from each other.
    */
@@ -484,6 +513,11 @@ export class AnthropicAdapter extends ProviderAdapter {
     try {
       return (await client.messages.create(buildParams(known), requestOptions)) as T;
     } catch (error: unknown) {
+      // The model refuses `budget_tokens`: retry once, now as adaptive thinking.
+      // `buildParams` reads the learned state, so the same closure builds the new payload.
+      if (this.learnAdaptiveThinkingRequirement(modelId, error)) {
+        return (await client.messages.create(buildParams(known), requestOptions)) as T;
+      }
       const offender = this.learnUnsupportedSamplingParam(modelId, error);
       if (!offender) throw error;
       const retryOmit = new Set(known);
@@ -543,8 +577,8 @@ export class AnthropicAdapter extends ProviderAdapter {
 
   /**
    * Resolve the effective `max_tokens` and extended-thinking config for a
-   * request, per the canonical `resolveReasoningEffort()` (LOTE AZ,
-   * `@/utils/reasoning-effort`) reconciling `reasoning_effort` /
+   * request, per the canonical `resolveReasoningEffort()`
+   * (`@/utils/reasoning-effort`) reconciling `reasoning_effort` /
    * `thinking_budget` / `ailin_constraints.enable_reasoning` into one
    * budget — applying Anthropic's real Messages API constraints on top:
    *
@@ -561,15 +595,74 @@ export class AnthropicAdapter extends ProviderAdapter {
    *     the budget, leaving real headroom for the visible answer rather
    *     than clipping it to the bare minimum that satisfies the API.
    */
+  private usesAdaptiveThinking(modelId: string): boolean {
+    if (AnthropicAdapter.adaptiveThinkingModels.has(modelId)) return true;
+    const seeded = (process.env.ANTHROPIC_ADAPTIVE_THINKING_MODELS ?? '')
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter(Boolean);
+    const id = modelId.toLowerCase();
+    return seeded.some((prefix) => id.startsWith(prefix));
+  }
+
+  /**
+   * A 400 that says `budget_tokens` (or manual thinking) is not accepted for the
+   * model. Remembers the model and returns true so the caller retries once with
+   * adaptive thinking; anything else (auth, rate limit, other 400s) is false.
+   */
+  private learnAdaptiveThinkingRequirement(modelId: string, error: unknown): boolean {
+    if ((error as { status?: number } | null)?.status !== 400) return false;
+    const message = this.extractErrorMessage(error).toLowerCase();
+    const namesBudget = message.includes('budget_tokens');
+    const namesThinkingType =
+      message.includes('thinking') && (message.includes('adaptive') || message.includes('"enabled"'));
+    if (!namesBudget && !namesThinkingType) return false;
+    if (AnthropicAdapter.adaptiveThinkingModels.has(modelId)) return false;
+    AnthropicAdapter.adaptiveThinkingModels.add(modelId);
+    this.providerLog.warn(
+      { model: modelId },
+      'Anthropic rejected thinking.budget_tokens for this model; using adaptive thinking with output_config.effort from now on'
+    );
+    return true;
+  }
+
   private resolveThinkingConfig(
     request: ChatRequest,
     normalizedModel: string
-  ): { thinking?: Anthropic.ThinkingConfigParam; maxTokens: number } {
+  ): {
+    thinking?: Anthropic.ThinkingConfigParam;
+    outputConfig?: Anthropic.OutputConfig;
+    maxTokens: number;
+  } {
     const requestedMaxTokens = request.max_tokens || 4096;
-    const { thinkingBudget } = resolveReasoningEffort(request);
+    const { effort, thinkingBudget } = resolveReasoningEffort(request);
 
     if (thinkingBudget === undefined || !this.supportsExtendedThinking(normalizedModel)) {
       return { maxTokens: requestedMaxTokens };
+    }
+
+    // Thinking blocks are signed and must come back unmodified in the turn that
+    // called a tool. A transcript replayed through this adapter does not carry
+    // them, so thinking on top of a tool-use history would be refused: answer
+    // without it instead of failing the request.
+    if (request.messages.some((m) => m.role === 'assistant' && (m.tool_calls?.length ?? 0) > 0)) {
+      return { maxTokens: requestedMaxTokens };
+    }
+
+    if (this.usesAdaptiveThinking(normalizedModel)) {
+      // No token budget on these models: the effort level steers it.
+      const level =
+        effort ??
+        (thinkingBudget <= EFFORT_BUDGET_LOW_CEILING
+          ? 'low'
+          : thinkingBudget <= EFFORT_BUDGET_MEDIUM_CEILING
+            ? 'medium'
+            : 'high');
+      return {
+        thinking: { type: 'adaptive' },
+        outputConfig: { effort: level },
+        maxTokens: requestedMaxTokens,
+      };
     }
 
     const budgetTokens = Math.max(thinkingBudget, ANTHROPIC_MIN_THINKING_BUDGET_TOKENS);
@@ -601,7 +694,7 @@ export class AnthropicAdapter extends ProviderAdapter {
         throw new Error('Model is required for chat completion');
       }
       const normalizedModel = await this.normalizeModelName(modelToUse);
-      // LOTE AX, 2026-09: gate cache_control on this model's real documented
+      // 2026-09: gate cache_control on this model's real documented
       // minimum cacheable prefix length (see MIN_CACHEABLE_TOKENS_BY_MODEL);
       // mismatch fix, 2026-09: also picks the 1-hour vs 5-minute TTL (see
       // `buildCacheControl()`/`isExtendedCacheTtlEnabled()`).
@@ -611,9 +704,13 @@ export class AnthropicAdapter extends ProviderAdapter {
         normalizedModel,
         cacheControl
       );
-      const { thinking, maxTokens } = this.resolveThinkingConfig(request, normalizedModel);
-
       const buildParams = (omit: ReadonlySet<GatedSamplingParam>): Anthropic.MessageCreateParams => {
+        // Read on every build: a retry after the model is learned to need
+        // adaptive thinking must send the adaptive payload.
+        const { thinking, outputConfig, maxTokens } = this.resolveThinkingConfig(
+          request,
+          normalizedModel
+        );
         const params: Anthropic.MessageCreateParams = {
           model: normalizedModel,
           max_tokens: maxTokens,
@@ -622,10 +719,11 @@ export class AnthropicAdapter extends ProviderAdapter {
           stream: false,
         };
         if (thinking) {
-          // Extended thinking (LOTE AZ follow-up): Anthropic rejects
+          // Extended thinking: Anthropic rejects
           // `temperature`/`top_p` outright once `thinking` is set — omit
           // both rather than let the vendor 400 (see resolveThinkingConfig).
           params.thinking = thinking;
+          if (outputConfig) params.output_config = outputConfig;
         } else {
           // Omit rather than send `undefined`: models that deprecate a sampling
           // parameter reject its mere presence.
@@ -641,7 +739,10 @@ export class AnthropicAdapter extends ProviderAdapter {
           params.tools = this.convertTools(request.tools, cacheControl);
           const toolChoice = this.convertToolChoice(request.tool_choice);
           if (toolChoice) {
-            params.tool_choice = toolChoice;
+            // A forced tool (`any` or a named tool) cannot be combined with
+            // thinking: the API refuses it. The model is left to decide.
+            const forced = toolChoice.type === 'any' || toolChoice.type === 'tool';
+            params.tool_choice = thinking && forced ? { type: 'auto' } : toolChoice;
           }
         }
         return params;
@@ -660,13 +761,19 @@ export class AnthropicAdapter extends ProviderAdapter {
       // inside `createMessageWithParamFallback` is unaffected — it is a
       // single, targeted retry for a known-recoverable 400, not a blind
       // retry-on-any-failure, and stays invisible to the breaker on success.
+      const tpmEstimate = this.estimateTokenCost(request);
       const response = await this.executeThroughBulkhead(
         async () =>
           this.createMessageWithParamFallback<Anthropic.Message>(normalizedModel, buildParams, {
             signal: options?.signal,
           }),
         'chat completion',
-        this.estimateTokenCost(request)
+        tpmEstimate
+      );
+
+      await this.refundTpmSurplus(
+        tpmEstimate,
+        (this.convertUsage(response.usage)?.total_tokens ?? 0)
       );
 
       const duration = Date.now() - startTime;
@@ -713,7 +820,7 @@ export class AnthropicAdapter extends ProviderAdapter {
         throw new Error('Model is required for chat completion');
       }
       const normalizedModel = await this.normalizeModelName(modelToUse);
-      // LOTE AX, 2026-09: gate cache_control on this model's real documented
+      // 2026-09: gate cache_control on this model's real documented
       // minimum cacheable prefix length (see MIN_CACHEABLE_TOKENS_BY_MODEL);
       // mismatch fix, 2026-09: also picks the 1-hour vs 5-minute TTL (see
       // `buildCacheControl()`/`isExtendedCacheTtlEnabled()`).
@@ -723,9 +830,13 @@ export class AnthropicAdapter extends ProviderAdapter {
         normalizedModel,
         cacheControl
       );
-      const { thinking, maxTokens } = this.resolveThinkingConfig(request, normalizedModel);
-
       const buildParams = (omit: ReadonlySet<GatedSamplingParam>): Anthropic.MessageCreateParams => {
+        // Read on every build: a retry after the model is learned to need
+        // adaptive thinking must send the adaptive payload.
+        const { thinking, outputConfig, maxTokens } = this.resolveThinkingConfig(
+          request,
+          normalizedModel
+        );
         const params: Anthropic.MessageCreateParams = {
           model: normalizedModel,
           max_tokens: maxTokens,
@@ -734,10 +845,11 @@ export class AnthropicAdapter extends ProviderAdapter {
           stream: true,
         };
         if (thinking) {
-          // Extended thinking (LOTE AZ follow-up): Anthropic rejects
+          // Extended thinking: Anthropic rejects
           // `temperature`/`top_p` outright once `thinking` is set — omit
           // both rather than let the vendor 400 (see resolveThinkingConfig).
           params.thinking = thinking;
+          if (outputConfig) params.output_config = outputConfig;
         } else {
           // Omit rather than send `undefined`: models that deprecate a sampling
           // parameter reject its mere presence.
@@ -753,7 +865,10 @@ export class AnthropicAdapter extends ProviderAdapter {
           params.tools = this.convertTools(request.tools, cacheControl);
           const toolChoice = this.convertToolChoice(request.tool_choice);
           if (toolChoice) {
-            params.tool_choice = toolChoice;
+            // A forced tool (`any` or a named tool) cannot be combined with
+            // thinking: the API refuses it. The model is left to decide.
+            const forced = toolChoice.type === 'any' || toolChoice.type === 'tool';
+            params.tool_choice = thinking && forced ? { type: 'auto' } : toolChoice;
           }
         }
         return params;
@@ -766,13 +881,14 @@ export class AnthropicAdapter extends ProviderAdapter {
       // and deepseek-adapter.ts's chatCompletionStream. See the non-streaming
       // chatCompletion() above for why this is a direct executeThroughBulkhead
       // call rather than withRetry.
+      const tpmEstimate = this.estimateTokenCost(request);
       const stream = await this.executeThroughBulkhead(
         async () =>
           this.createMessageWithParamFallback<
             AsyncIterable<Anthropic.RawMessageStreamEvent>
           >(normalizedModel, buildParams),
         'streaming chat completion',
-        this.estimateTokenCost(request)
+        tpmEstimate
       );
 
       let firstChunk = true;
@@ -791,6 +907,13 @@ export class AnthropicAdapter extends ProviderAdapter {
       // contract that every client already parses.
       const toolCallByBlockIndex = new Map<number, { toolCallIndex: number; id: string; name: string }>();
       let nextToolCallIndex = 0;
+      // Usage accounting (2026-11): Anthropic reports input tokens once on
+      // message_start and output tokens cumulatively on message_delta. Both
+      // are folded into the terminal chunk; streamed requests used to carry
+      // no usage at all and were recorded/debited at zero tokens.
+      let inputTokens = 0;
+      let outputTokens = 0;
+      const streamUsage: AnthropicUsageCounts = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
 
       // Extended thinking (ci#750, owner decision 2026-10-04): a `thinking`
       // content block's `thinking_delta` fragments are surfaced on the
@@ -806,6 +929,13 @@ export class AnthropicAdapter extends ProviderAdapter {
           const duration = Date.now() - startTime;
           this.providerLog.debug({ duration }, 'First chunk received');
           firstChunk = false;
+        }
+
+        if (event.type === 'message_start') {
+          mergeAnthropicUsage(streamUsage, this.readStreamUsage(event));
+          inputTokens = promptTokensOf(streamUsage);
+          outputTokens = streamUsage.output;
+          continue;
         }
 
         if (event.type === 'content_block_start') {
@@ -873,13 +1003,31 @@ export class AnthropicAdapter extends ProviderAdapter {
           continue;
         }
 
-        if (event.type === 'message_delta' && event.delta.stop_reason) {
-          yield this.buildStreamChunk(modelToUse, {}, this.mapStopReason(event.delta.stop_reason));
+        if (event.type === 'message_delta') {
+          mergeAnthropicUsage(streamUsage, this.readStreamUsage(event));
+          inputTokens = promptTokensOf(streamUsage);
+          outputTokens = streamUsage.output;
+          if (event.delta.stop_reason) {
+            yield this.buildStreamChunk(
+              modelToUse,
+              {},
+              this.mapStopReason(event.delta.stop_reason),
+              inputTokens > 0 || outputTokens > 0 ? toUsage(streamUsage) : undefined
+            );
+          }
         }
       }
 
+      // Reconcile the TPM reservation with the real count (#1050 did this
+      // for the non-streaming path only); unknown usage keeps the full
+      // reservation, conservative by design.
+      await this.refundTpmSurplus(tpmEstimate, inputTokens + outputTokens);
+
       const totalDuration = Date.now() - startTime;
-      this.providerLog.debug({ duration: totalDuration }, 'Streaming completed');
+      this.providerLog.debug(
+        { duration: totalDuration, inputTokens, outputTokens },
+        'Streaming completed'
+      );
     } catch (error: unknown) {
       const duration = Date.now() - startTime;
       this.providerLog.error(
@@ -1013,7 +1161,7 @@ export class AnthropicAdapter extends ProviderAdapter {
 
   /**
    * Parse a base64 data URL (`data:image/<type>;base64,<data>`) into an
-   * Anthropic image content block. Shared by the `image_url` and (LOTE AT)
+   * Anthropic image content block. Shared by the `image_url` and
    * `video_frame` content-part branches of `convertMessages` — both carry
    * the same `{ url, detail? }` shape.
    */
@@ -1061,9 +1209,9 @@ export class AnthropicAdapter extends ProviderAdapter {
     // block, which can itself be an ARRAY of content blocks). Multiple
     // system messages are concatenated IN ORDER with a blank-line separator
     // — mirroring `normalizeSystemMessages` — so none is silently dropped
-    // (audit finding F-02).
+    // (review finding F-02).
     //
-    // LOTE AZ, 2026-09 (cache-invalidation fix): the stable, originally-
+    // 2026-09 (cache-invalidation fix): the stable, originally-
     // authored system messages are split into their OWN content block from
     // any synthetic compaction-summary message(s) `context-compaction-
     // service.ts` appends once a long conversation crosses the compaction
@@ -1093,7 +1241,7 @@ export class AnthropicAdapter extends ProviderAdapter {
       .filter((m) => m.isCompactionSummary)
       .map((m) => this.normalizeSystemContent(m.content))
       .filter((text): text is string => Boolean(text));
-    // Prompt caching (LOTE AW, 2026-09): `system` must be a content-BLOCK
+    // Prompt caching (2026-09): `system` must be a content-BLOCK
     // array, not a bare string, to carry `cache_control` — a plain string
     // structurally cannot. This only pays off once session affinity (see
     // orchestration-engine.ts's buildContext()) keeps a conversation pinned
@@ -1103,14 +1251,14 @@ export class AnthropicAdapter extends ProviderAdapter {
     // cache regardless). No `anthropic-beta` header is required for
     // `cache_control` itself.
     //
-    // LOTE AX, 2026-09: the stable block's marker is only added when
+    // 2026-09: the stable block's marker is only added when
     // `cacheControl` is truthy — the caller has already checked the
     // system+tools prefix against this model's real documented minimum
     // cacheable length (`getMinimumCacheableTokens`/
     // `estimateCacheablePrefixTokens`). Below that minimum Anthropic ignores
     // the marker anyway, so omitting it here avoids sending a pointless
     // block. The summary block never gets a marker regardless of
-    // `cacheControl` — see the LOTE AZ comment above. `cacheControl` may
+    // `cacheControl` — see the cache-invalidation comment above. `cacheControl` may
     // additionally carry `ttl: '1h'` — see `buildCacheControl()` and
     // `isExtendedCacheTtlEnabled()`'s doc comment for when/why.
     const systemBlocks: Array<{
@@ -1134,49 +1282,102 @@ export class AnthropicAdapter extends ProviderAdapter {
     }
     const system: Anthropic.MessageCreateParams['system'] =
       systemBlocks.length > 0 ? systemBlocks : undefined;
-    const conversationMessages = messages.filter((m) => m.role !== 'system');
-    const requiresStructuredContent = this.requiresStructuredContent(model);
+    // Calls and results must pair up exactly, in the order of the calls, or the
+    // Messages API answers 400. Gaps in the transcript are repaired without
+    // inventing a tool result (see providers/base/tool-transcript.ts).
+    const repaired = repairToolTranscript(messages.filter((m) => m.role !== 'system'));
+    if (repaired.synthesizedResults > 0 || repaired.orphanedResults > 0) {
+      this.providerLog.warn(
+        {
+          model,
+          synthesizedResults: repaired.synthesizedResults,
+          orphanedResults: repaired.orphanedResults,
+        },
+        'Tool transcript was repaired before sending to Anthropic'
+      );
+    }
+    const conversationMessages = repaired.messages;
+    const wrapStringContent = shouldWrapStringContent(model, conversationMessages);
 
-    const anthropicMessages: Anthropic.MessageParam[] = conversationMessages.map((msg) => {
-      // Handle array content (multimodal)
-      if (Array.isArray(msg.content)) {
-        return {
-          role: msg.role === 'assistant' ? 'assistant' : 'user',
-          content: msg.content.map((item) => {
-            if (item.type === 'text') {
-              return { type: 'text', text: item.text };
-            } else if (item.type === 'image_url') {
-              return this.dataUrlToAnthropicImageBlock(item.image_url.url);
-            } else if (item.type === 'video_frame') {
-              // LOTE AT — additive content part (sampled video frame). Same
-              // base64-data-URL shape as `image_url`; Anthropic has no
-              // frame/timestamp concept, so it goes in as a plain image.
-              return this.dataUrlToAnthropicImageBlock(item.image_url.url);
-            } else if (item.type === 'audio_transcript') {
-              // LOTE AT — additive content part. No audio-native block in
-              // the Anthropic Messages API; the transcript IS text.
-              return { type: 'text', text: item.text };
-            }
-            return item;
-          }),
+    const convertContentItem = (item: MessageContent): Anthropic.ContentBlockParam => {
+      if (item.type === 'text') {
+        return { type: 'text', text: item.text };
+      } else if (item.type === 'image_url') {
+        return this.dataUrlToAnthropicImageBlock(item.image_url.url);
+      } else if (item.type === 'video_frame') {
+        // Additive content part (sampled video frame). Same
+        // base64-data-URL shape as `image_url`; Anthropic has no
+        // frame/timestamp concept, so it goes in as a plain image.
+        return this.dataUrlToAnthropicImageBlock(item.image_url.url);
+      } else if (item.type === 'audio_transcript') {
+        // Additive content part. No audio-native block in
+        // the Anthropic Messages API; the transcript IS text.
+        return { type: 'text', text: item.text };
+      }
+      return narrowAs<Anthropic.ContentBlockParam>(item);
+    };
+
+    const anthropicMessages: Anthropic.MessageParam[] = [];
+    // Consecutive `tool` messages answer one assistant turn: they travel as the
+    // tool_result blocks of ONE user message, which must open that message.
+    let toolResultBlocks: Anthropic.ContentBlockParam[] | null = null;
+
+    for (const msg of conversationMessages) {
+      if (msg.role === 'tool') {
+        const resultText = this.normalizeSystemContent(msg.content) ?? '';
+        const block: Anthropic.ToolResultBlockParam = {
+          type: 'tool_result',
+          tool_use_id: msg.tool_call_id ?? '',
+          content: resultText.length > 0 ? resultText : MISSING_TOOL_RESULT_TEXT,
         };
+        if (toolResultBlocks) {
+          toolResultBlocks.push(block);
+        } else {
+          toolResultBlocks = [block];
+          anthropicMessages.push({ role: 'user', content: toolResultBlocks });
+        }
+        continue;
+      }
+      const afterToolResults = toolResultBlocks;
+      toolResultBlocks = null;
+
+      // Assistant turn that called tools: text (if any) then one tool_use block per call.
+      if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        const blocks: Anthropic.ContentBlockParam[] = [];
+        const text = this.normalizeSystemContent(msg.content);
+        if (text && text.trim().length > 0) blocks.push({ type: 'text', text });
+        for (const call of msg.tool_calls) {
+          if (!call?.id) continue;
+          blocks.push({
+            type: 'tool_use',
+            id: call.id,
+            name: call.function.name,
+            input: parseToolArguments(call.function.arguments).args,
+          });
+        }
+        anthropicMessages.push({ role: 'assistant', content: blocks });
+        continue;
       }
 
-      // Handle string content
-      const textContent = typeof msg.content === 'string' ? msg.content : String(msg.content ?? '');
+      const role: 'assistant' | 'user' = msg.role === 'assistant' ? 'assistant' : 'user';
+      let content: string | Anthropic.ContentBlockParam[];
+      if (Array.isArray(msg.content)) {
+        content = msg.content.map(convertContentItem);
+      } else {
+        const textContent = typeof msg.content === 'string' ? msg.content : String(msg.content ?? '');
+        content = wrapStringContent ? [{ type: 'text', text: textContent }] : textContent;
+      }
 
-      return {
-        role: msg.role === 'assistant' ? 'assistant' : 'user',
-        content: requiresStructuredContent
-          ? [
-              {
-                type: 'text',
-                text: textContent,
-              },
-            ]
-          : textContent,
-      };
-    });
+      // A user turn that follows tool results joins their message, after the
+      // results (tool_result blocks must come first in a user message).
+      if (afterToolResults && role === 'user') {
+        afterToolResults.push(
+          ...(Array.isArray(content) ? content : [{ type: 'text' as const, text: content }])
+        );
+        continue;
+      }
+      anthropicMessages.push({ role, content });
+    }
 
     return {
       system,
@@ -1208,30 +1409,17 @@ export class AnthropicAdapter extends ProviderAdapter {
     return undefined;
   }
 
-  private requiresStructuredContent(model: string): boolean {
-    const normalized = model.toLowerCase();
-    const structuredModels = [
-      'claude-3-5',
-      'claude-3.5',
-      'claude-3-sonnet',
-      'claude-3-opus',
-      'claude-3-haiku',
-    ];
-
-    return structuredModels.some((name) => normalized.includes(name));
-  }
-
   /**
    * Convert tools to Anthropic format.
    *
-   * Prompt caching (LOTE AW, 2026-09): Anthropic's cache-breakpoint
+   * Prompt caching (2026-09): Anthropic's cache-breakpoint
    * semantics cache everything UP TO a marked block, in the fixed
    * tools -> system -> messages order — so only the LAST tool definition
    * needs `cache_control`; marking every tool would be redundant, not more
    * effective. See `convertMessages()`'s doc comment for why this only pays
    * off once session affinity keeps a conversation pinned to one model.
    *
-   * LOTE AX, 2026-09: `cacheControl` gates the marker the same way
+   * 2026-09: `cacheControl` gates the marker the same way
    * `convertMessages()` gates the system block — the caller has already
    * checked the system+tools prefix against this model's real documented
    * minimum cacheable length, and may additionally set `ttl: '1h'` (see
@@ -1333,7 +1521,7 @@ export class AnthropicAdapter extends ProviderAdapter {
       );
     }
 
-    // Type guard for extended-thinking blocks (LOTE AZ follow-up).
+    // Type guard for extended-thinking blocks.
     function isThinkingBlock(block: unknown): block is Anthropic.ThinkingBlock {
       return (
         typeof block === 'object' &&
@@ -1345,8 +1533,9 @@ export class AnthropicAdapter extends ProviderAdapter {
       );
     }
 
-    // Extract text content
-    const textContent = response.content.find(isTextBlock);
+    // Extract text content: every text block, in order (a turn that calls a tool
+    // can carry text before and after the tool_use block).
+    const textBlocks = response.content.filter(isTextBlock);
     // Extended thinking (ci#750, owner decision 2026-10-04): surface Claude's
     // own thinking block on the DEDICATED `message.reasoning_content` channel
     // (the DeepSeek-style convention every ci adapter speaks) — NEVER inline
@@ -1357,7 +1546,7 @@ export class AnthropicAdapter extends ProviderAdapter {
     // normalizer. A `redacted_thinking` block (opaque encrypted content) is
     // deliberately NOT matched here — there is no real text to surface for it.
     const thinkingBlock = response.content.find(isThinkingBlock);
-    const answerText = textContent?.text || '';
+    const answerText = textBlocks.map((block) => block.text).join('');
 
     // Extract tool uses with type guard
     const toolUses: Array<{
@@ -1411,12 +1600,20 @@ export class AnthropicAdapter extends ProviderAdapter {
           logprobs: null,
         },
       ],
-      usage: {
-        prompt_tokens: response.usage.input_tokens,
-        completion_tokens: response.usage.output_tokens,
-        total_tokens: response.usage.input_tokens + response.usage.output_tokens,
-      },
+      usage: this.convertUsage(response.usage),
     };
+  }
+
+  /**
+   * Prompt tokens served from or written to the prompt cache are reported in
+   * their own fields, apart from `input_tokens`. They are prompt tokens the
+   * request consumed, so they count in `prompt_tokens`, and the details say
+   * how many of them were cache reads and cache writes (by lifetime), which
+   * the provider bills at their own rates (token-class-cost.ts).
+   */
+  private convertUsage(usage: unknown): ChatResponse['usage'] {
+    const parsed = parseAnthropicUsage(usage);
+    return parsed ? toUsage(parsed) : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
   }
 
   /**
@@ -1438,7 +1635,8 @@ export class AnthropicAdapter extends ProviderAdapter {
   private buildStreamChunk(
     requestedModel: string,
     delta: Partial<ChatMessage>,
-    finishReason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | null = null
+    finishReason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | null = null,
+    usage?: ChatResponse['usage']
   ): ChatResponse {
     return {
       id: `chatcmpl-${Date.now()}`,
@@ -1453,7 +1651,19 @@ export class AnthropicAdapter extends ProviderAdapter {
           logprobs: null,
         },
       ],
+      ...(usage ? { usage } : {}),
     };
+  }
+
+  /**
+   * Token counts an Anthropic stream event may carry, SDK-version tolerant:
+   * `message_start.message.usage` has `input_tokens`/`output_tokens` and the
+   * cache counts, `message_delta.usage` has the cumulative `output_tokens`
+   * and, on newer APIs, the input and cache counts too.
+   */
+  private readStreamUsage(event: unknown): Partial<AnthropicUsageCounts> {
+    const e = event as { message?: { usage?: unknown }; usage?: unknown };
+    return parseAnthropicUsagePartial(e.message?.usage ?? e.usage);
   }
 
   /**
@@ -1465,11 +1675,17 @@ export class AnthropicAdapter extends ProviderAdapter {
     if (!stopReason) {
       return null;
     }
-    const mapping: Record<string, 'stop' | 'length' | 'tool_calls'> = {
+    const mapping: Record<string, 'stop' | 'length' | 'tool_calls' | 'content_filter'> = {
       end_turn: 'stop',
       max_tokens: 'length',
       stop_sequence: 'stop',
       tool_use: 'tool_calls',
+      // The model declined: reporting that as a normal `stop` hands the client
+      // an empty or partial answer as if it were complete.
+      refusal: 'content_filter',
+      // Both end the turn before the answer is complete.
+      model_context_window_exceeded: 'length',
+      pause_turn: 'length',
     };
     return mapping[stopReason] || 'stop';
   }

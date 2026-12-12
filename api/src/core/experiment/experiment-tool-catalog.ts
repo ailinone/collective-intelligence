@@ -132,7 +132,12 @@ const multiplyHandler: ToolHandler = async (args, toolCallId): Promise<ToolResul
 
 // ─── Registry wiring ─────────────────────────────────────────────────────────
 
-/** ToolRegistration entries for the three benchmark tools. */
+/**
+ * ToolRegistration entries for the three benchmark tools. Pure functions over
+ * in-memory fixtures, so they opt in to the tenant tool allowlist
+ * (`tenantAutoExecute`): the experiment runner declares them as client tools
+ * and relies on the strategy loop executing them.
+ */
 export const EXPERIMENT_BENCHMARK_TOOL_REGISTRATIONS: readonly ToolRegistration[] = [
   {
     name: 'getExchangeRate',
@@ -140,6 +145,8 @@ export const EXPERIMENT_BENCHMARK_TOOL_REGISTRATIONS: readonly ToolRegistration[
       'Return the exchange rate (units of `to` per 1 unit of `from`) between two currencies.',
     category: 'general',
     safeForStrategies: true,
+    tenantAutoExecute: true,
+    riskClasses: ['read_only'],
     handler: getExchangeRateHandler,
     parameters: {
       type: 'object',
@@ -155,6 +162,8 @@ export const EXPERIMENT_BENCHMARK_TOOL_REGISTRATIONS: readonly ToolRegistration[
     description: 'Return the number of units currently in stock for a product SKU.',
     category: 'general',
     safeForStrategies: true,
+    tenantAutoExecute: true,
+    riskClasses: ['read_only'],
     handler: lookupInventoryHandler,
     parameters: {
       type: 'object',
@@ -167,6 +176,8 @@ export const EXPERIMENT_BENCHMARK_TOOL_REGISTRATIONS: readonly ToolRegistration[
     description: 'Return the product a × b of two numbers.',
     category: 'general',
     safeForStrategies: true,
+    tenantAutoExecute: true,
+    riskClasses: ['read_only'],
     handler: multiplyHandler,
     parameters: {
       type: 'object',

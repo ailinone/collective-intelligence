@@ -27,6 +27,17 @@ process.env.MEDIA_PLANNER_JUDGE_ENABLED = 'true';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// R0-22: these suites exercise routing and billing, not moderation. With no
+// tenant policy and the platform floor classifying nothing, the gate allows.
+vi.mock('@/services/inline-moderation-service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/inline-moderation-service')>()),
+  inlineModerationService: {
+    resolvePolicy: async () => null,
+    evaluate: async () => ({ allowed: true, flaggedCategories: [] }),
+    screen: async () => ({ allowed: true, flaggedCategories: [] }),
+  },
+}));
+
 vi.mock('@/middleware/auth-middleware', () => ({
   authenticate: vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
     request.user = {
@@ -176,7 +187,10 @@ describe('POST /v1/capabilities/media-plan/execute — critics wiring (MEDIA_PLA
     await server.inject({
       method: 'POST',
       url: '/v1/capabilities/media-plan/execute',
-      payload: { messages: [{ role: 'user', content: 'make a video and a picture of a cat' }] },
+      payload: {
+        messages: [{ role: 'user', content: 'make a video and a picture of a cat' }],
+        max_cost: 1,
+      },
     });
 
     expect(buildMediaCriticsMock).toHaveBeenCalledTimes(1);
@@ -196,7 +210,10 @@ describe('POST /v1/capabilities/media-plan/execute — critics wiring (MEDIA_PLA
     await server.inject({
       method: 'POST',
       url: '/v1/capabilities/media-plan/execute',
-      payload: { messages: [{ role: 'user', content: 'make a video and a picture of a cat' }] },
+      payload: {
+        messages: [{ role: 'user', content: 'make a video and a picture of a cat' }],
+        max_cost: 1,
+      },
     });
 
     expect(buildMediaCriticsMock).toHaveBeenCalledTimes(1);
@@ -223,7 +240,10 @@ describe('POST /v1/capabilities/media-plan/execute — critics wiring (MEDIA_PLA
     await server.inject({
       method: 'POST',
       url: '/v1/capabilities/media-plan/execute',
-      payload: { messages: [{ role: 'user', content: 'make a video and a picture of a cat' }] },
+      payload: {
+        messages: [{ role: 'user', content: 'make a video and a picture of a cat' }],
+        max_cost: 1,
+      },
     });
 
     expect(buildDocumentCriticsMock).toHaveBeenCalledTimes(1);

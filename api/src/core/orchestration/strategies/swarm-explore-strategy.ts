@@ -21,8 +21,10 @@
  */
 
 import { BaseStrategy, mergeArtifacts, type StrategyMetadata } from '../base-strategy';
+import { renderPeerOutputs } from '../peer-output-blocks';
 import { narrowAs } from '@/utils/type-guards';
 import { resolvePreferredExecutor, assembleExecutors } from './preferred-model-helper';
+import { executeWithDeadline } from './deadline-signal';
 import { PROMPTS } from '../prompts/sota-system-prompts';
 import type {
   ChatRequest,
@@ -33,6 +35,7 @@ import type {
   Model,
 } from '@/types';
 import { logger } from '@/utils/logger';
+import { buildFinalWriterMessages, collectiveTaskText, taskContextTrace } from '../task-context';
 
 const log = logger.child({ component: 'swarm-explore' });
 const TIMEOUT_MS = Number(process.env.SWARM_EXPLORE_TIMEOUT_MS ?? 300_000);
@@ -64,15 +67,9 @@ export class SwarmExploreStrategy extends BaseStrategy {
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
     const startTime = Date.now();
-    return Promise.race([
-      this.executeCore(request, context, startTime),
-      new Promise<never>((_, reject) =>
-        setTimeout(
-          () => reject(new Error(`Swarm explore timeout after ${TIMEOUT_MS}ms`)),
-          TIMEOUT_MS
-        )
-      ),
-    ]);
+    return executeWithDeadline('Swarm explore', TIMEOUT_MS, context, (deadlineContext) =>
+      this.executeCore(request, deadlineContext, startTime)
+    );
   }
 
   private async executeCore(
@@ -108,10 +105,7 @@ export class SwarmExploreStrategy extends BaseStrategy {
     const explorers = sorted.slice(1, 1 + numExplorers);
 
     const executions: ModelExecution[] = [];
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
 
     log.info(
       { aggregator: aggregator.id, explorers: explorers.map((m) => m.id), angles: numExplorers },
@@ -178,21 +172,33 @@ export class SwarmExploreStrategy extends BaseStrategy {
     });
 
     // Phase 2: Aggregator synthesizes all explorations
-    const explorationsText = explorations
-      .map((e, i) => `### Exploration ${i + 1} (${e.model})\nAngle: ${e.angle}\n\n${e.content}`)
-      .join('\n\n---\n\n');
+    const explorationsText = renderPeerOutputs(
+      explorations.map((e) => ({
+        label: e.model,
+        content: `Angle: ${e.angle}\n\n${e.content}`,
+      })),
+      () =>
+        explorations
+          .map((e, i) => `### Exploration ${i + 1} (${e.model})\nAngle: ${e.angle}\n\n${e.content}`)
+          .join('\n\n---\n\n')
+    );
 
     const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
-    const aggReq: ChatRequest = {
-      ...request,
-      messages: [
+    const writer = buildFinalWriterMessages(
+      {
+        request,
+        roleSystemPrompt: PROMPTS.swarmAggregator(explorations.length),
+        instruction: `EXPLORATIONS:\n${explorationsText}${reasoningTraces}`,
+      },
+      () => [
         { role: 'system', content: PROMPTS.swarmAggregator(explorations.length) },
         {
           role: 'user',
           content: `ORIGINAL QUESTION:\n${originalQ}\n\nEXPLORATIONS:\n${explorationsText}${reasoningTraces}`,
         },
-      ],
-    };
+      ]
+    );
+    const aggReq: ChatRequest = { ...request, messages: writer.messages };
 
     const _aggStart = Date.now();
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
@@ -214,6 +220,7 @@ export class SwarmExploreStrategy extends BaseStrategy {
         successfulExplorations: explorations.length,
         angles: explorations.map((e) => e.angle.substring(0, 30)),
         aggregator: aggregator.id,
+        task_context: taskContextTrace(writer.report),
         ...(reasoningEnabled
           ? {
               reasoning_traces: executions
@@ -251,17 +258,17 @@ export class SwarmExploreStrategy extends BaseStrategy {
     const aggregator = sorted[0];
     const explorers = sorted.slice(1, 1 + numExplorers);
     const reasoningEnabled = this.isReasoningEnabled(request);
-    const originalQ = request.messages
-      .filter((m) => m.role === 'user')
-      .map((m) => (typeof m.content === 'string' ? m.content : ''))
-      .join('\n');
+    const originalQ = collectiveTaskText(request);
 
     this.emitObserverEvent(context, {
       type: 'phase_start',
       models: explorers.map((m) => m.name || m.id),
       summary: `Swarm: ${explorers.length} explorers from different angles.`,
     });
-    yield this.progressChunk(`${explorers.length} explorers investigating...`, 0, 2);
+    yield this.progressChunk(`${explorers.length} explorers investigating...`, 0, 2, {
+      key: '{{count}} explorers investigating...',
+      params: { count: explorers.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const executions: ModelExecution[] = [];
@@ -312,23 +319,41 @@ export class SwarmExploreStrategy extends BaseStrategy {
       modelName: aggregator.name || aggregator.id,
       summary: 'Aggregator synthesizing.',
     });
-    yield this.progressChunk(`Aggregating ${explorations.length} explorations...`, 1, 2);
+    yield this.progressChunk(`Aggregating ${explorations.length} explorations...`, 1, 2, {
+      key: 'Aggregating {{count}} explorations...',
+      params: { count: explorations.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
-    const explorationsText = explorations
+    // Plain text of the explorations. The degraded-synthesis fallback below
+    // returns it to the caller verbatim, so it must never carry the
+    // <voter_output> framing that exists only for the aggregator prompt.
+    const legacyExplorationsText = explorations
       .map((e, i) => `### Exploration ${i + 1} (${e.model})\nAngle: ${e.angle}\n\n${e.content}`)
       .join('\n\n---\n\n');
+    const explorationsText = renderPeerOutputs(
+      explorations.map((e) => ({
+        label: e.model,
+        content: `Angle: ${e.angle}\n\n${e.content}`,
+      })),
+      () => legacyExplorationsText
+    );
     const reasoningTraces = reasoningEnabled ? this.formatReasoningForSynthesizer(executions) : '';
-    const aggReq: ChatRequest = {
-      ...request,
-      messages: [
+    const writer = buildFinalWriterMessages(
+      {
+        request,
+        roleSystemPrompt: PROMPTS.swarmAggregator(explorations.length),
+        instruction: `EXPLORATIONS:\n${explorationsText}${reasoningTraces}`,
+      },
+      () => [
         { role: 'system', content: PROMPTS.swarmAggregator(explorations.length) },
         {
           role: 'user',
           content: `ORIGINAL QUESTION:\n${originalQ}\n\nEXPLORATIONS:\n${explorationsText}${reasoningTraces}`,
         },
-      ],
-    };
+      ]
+    );
+    const aggReq: ChatRequest = { ...request, messages: writer.messages };
 
     if (!this.getAdapterForModel) throw new Error('getAdapterForModel not injected');
     const aggAdapter = await this.getAdapterForModel(aggregator, context);
@@ -339,7 +364,7 @@ export class SwarmExploreStrategy extends BaseStrategy {
     yield* this.streamSynthesisWithFallback(
       aggReq,
       [{ adapter: aggAdapter, model: aggregator }],
-      () => explorationsText.slice(0, 4000)
+      () => legacyExplorationsText.slice(0, 4000)
     );
 
     this.emitObserverEvent(context, {

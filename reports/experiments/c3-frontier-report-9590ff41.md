@@ -11,6 +11,13 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # C3 Frontier Supplement — Final Report (run 9590ff41)
 
+> **STATUS (2026-11-28): CORRECTED. The single-arm tables of this report are NOT valid measurements of the named models, and nothing here is evidence that the collective beats the frontier.**
+>
+> The "faithful rows" filter used below (the arm name appearing in `models_used`, and `tokens > 0`) does not establish which model answered. Re-derived from the committed CSVs with `scripts/evidence/rederive_frontier_2026_07.py` (output `reports/evidence/artifacts/frontier-2026-07-rederivation.md`): in 0 of 137 scored rows of claude-fable-5, claude-opus-4-8, gemini-3.1-pro and gpt-5.5-pro (all aliases) did the named family answer (the attempt chain ended on another model); only grok-4.3 answered for itself (35 of 37 scored rows). The consensus arm held the task's answer key (`answer_check`). 48 of the 405 rows of this run (106 of 1,278 over the three runs) were recorded `success = true` with 0 tokens, so "405/405 successful, 0 errors" does not mean 405 provider answers. Cost is not measurable (487 of 887 collective sub-calls carry cost 0). Summary: top of `AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`.
+>
+> Wherever the text below says "faithful", "validated" or "0 errors", read: not established. The body is kept as originally published.
+
+
 **Run:** `9590ff41-afbc-40d0-8c3b-3a503fc9e7df` (`c3-frontier-comparison`)
 **Window:** 2026-07-05 05:43Z → 07:57Z (state `completed`)
 **Executions:** 405/405 successful — **0 errors** (392 frozen + 10 sanity + 3 warmup)

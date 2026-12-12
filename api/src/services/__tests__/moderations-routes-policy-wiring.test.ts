@@ -250,7 +250,7 @@ describe('Moderation policy routes', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/moderations',
-      payload: { input: 'hello' },
+      payload: { input: 'hello', max_cost: 0.1 },
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
@@ -271,7 +271,7 @@ describe('Moderation policy routes', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/moderations',
-      payload: { input: 'borderline content', policy_id: 'pol-1' },
+      payload: { input: 'borderline content', policy_id: 'pol-1', max_cost: 0.1 },
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
@@ -292,7 +292,7 @@ describe('Moderation policy routes', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/moderations',
-      payload: { input: 'bad content', policy_id: 'pol-1' },
+      payload: { input: 'bad content', policy_id: 'pol-1', max_cost: 0.1 },
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.body);
@@ -306,7 +306,7 @@ describe('Moderation policy routes', () => {
     const res = await server.inject({
       method: 'POST',
       url: '/v1/moderations',
-      payload: { input: 'x', policy_id: 'unknown' },
+      payload: { input: 'x', policy_id: 'unknown', max_cost: 0.1 },
     });
     expect(res.statusCode).toBe(404);
     expect(JSON.parse(res.body).error.code).toBe('policy_not_found');

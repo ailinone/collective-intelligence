@@ -94,10 +94,59 @@ SPECS_146_155 = {
     155: ('numeric_equals', 204, 0),
 }
 
+# ─── A07 coordination-dividend set (200-239, 2026-10-23) ───────────────────
+# Transcribed VERBATIM from api/src/core/experiment/a07-task-set.ts (the
+# A07 configs' explicit `tasks` universe). 40 NEW instances from the same
+# parametric classes as the tiers above, never run through any arm before
+# A07. Same 3-tuple shape. Multilingual prompts (pt/es/fr) stress locale
+# number formatting (comma decimals) — the F08 checker handles them.
+SPECS_A07 = {
+    200: ('numeric_equals', 3456, 0),
+    201: ('numeric_equals', 38.1, 0.1),
+    202: ('numeric_equals', 99.25, 0.02),
+    203: ('numeric_equals', 4, 0),
+    204: ('numeric_equals', 250, 0),
+    205: ('numeric_equals', 4.5, 0.01),
+    206: ('numeric_equals', 8.2, 0.01),
+    207: ('numeric_equals', 35, 0),
+    208: ('numeric_equals', -10, 0),
+    209: ('numeric_equals', 144, 0),
+    210: ('numeric_equals', 395.6, 0.01),
+    211: ('numeric_equals', 153.94, 0.05),
+    212: ('numeric_equals', 275, 0),
+    213: ('numeric_equals', 140, 0),
+    214: ('numeric_equals', 20, 0),
+    215: ('numeric_equals', 14.2, 0.1),
+    216: ('numeric_equals', 12.6, 0.01),
+    217: ('numeric_equals', 22, 0),
+    218: ('numeric_equals', 150, 0),
+    219: ('numeric_equals', 63, 0),
+    220: ('numeric_equals', 550, 0),
+    221: ('numeric_equals', 20, 0),
+    222: ('numeric_equals', 162, 0),
+    223: ('numeric_equals', 60, 0),
+    224: ('string_equals', 'Ottawa', None),
+    225: ('string_equals', 'K', None),
+    226: ('string_equals', 'JPY', None),
+    227: ('string_equals', 'France', None),
+    228: ('string_equals', 'Volga', None),
+    229: ('string_equals', 'Seoul', None),
+    230: ('string_equals', 'W', None),
+    231: ('string_equals', 'Jupiter', None),
+    232: ('regex', r'O\(\s*log\s*n\s*\)', 'i'),
+    233: ('regex', r'O\(\s*n\s*log\s*n\s*\)', 'i'),
+    234: ('regex', r'O\(\s*1\s*\)', 'i'),
+    235: ('regex', r'O\(\s*n\s*(?:\^2|²|\*\*2)\s*\)', 'i'),
+    236: ('regex', r'O\(\s*n\s*\)', 'i'),
+    237: ('numeric_equals', 418, 0),
+    238: ('numeric_equals', 1331, 0),
+    239: ('numeric_equals', 2.5, 0.01),
+}
+
 # Merged view for a checker that wants every text-extractable spec at once.
 # Deliberately excludes 136-145 (structural full-text check, different
 # extraction unit) and 156-160 (sandbox execution, not text-checkable).
-SPECS_ALL = {**SPECS_116_125, **SPECS_126_135, **SPECS_146_155}
+SPECS_ALL = {**SPECS_116_125, **SPECS_126_135, **SPECS_146_155, **SPECS_A07}
 
 # The canvas-physics structural check (136-145), included for reference —
 # NOT part of SPECS_ALL because it needs the full response text (or at
@@ -114,7 +163,10 @@ if __name__ == '__main__':
     print(f'SPECS_116_125: {len(SPECS_116_125)} tasks')
     print(f'SPECS_126_135: {len(SPECS_126_135)} tasks')
     print(f'SPECS_146_155: {len(SPECS_146_155)} tasks')
+    print(f'SPECS_A07: {len(SPECS_A07)} tasks')
     print(f'SPECS_ALL: {len(SPECS_ALL)} tasks — {sorted(SPECS_ALL)}')
-    assert len(SPECS_ALL) == 30, 'expected 30 text-checkable verifiable tasks'
-    assert sorted(SPECS_ALL) == sorted(list(range(116, 126)) + list(range(126, 136)) + list(range(146, 156)))
+    assert len(SPECS_ALL) == 70, 'expected 70 text-checkable verifiable tasks'
+    assert sorted(SPECS_ALL) == sorted(
+        list(range(116, 126)) + list(range(126, 136)) + list(range(146, 156)) + list(range(200, 240))
+    )
     print('OK — no duplicate/overlapping task indices across tiers')

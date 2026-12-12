@@ -22,7 +22,7 @@
  * This class does NOT extend `BaseStrategy` and is NOT registered with the
  * orchestration engine's strategy dispatch — per the phased build plan, it
  * is a callable invoked BY `MediaPlannerStrategy`'s generate-type actions
- * (a later LOTE), not a top-level strategy a request routes to directly.
+ * (a later build phase), not a top-level strategy a request routes to directly.
  * It therefore carries none of `BaseStrategy`'s chat-model machinery
  * (adapters, `ModelExecution`, prompt-slot bandits) — its unit of work is a
  * media-generation call, not a chat completion.
@@ -47,6 +47,7 @@
  */
 import type { AilinArtifact, OrchestrationContext } from '@/types';
 import { logger } from '@/utils/logger';
+import { isReportedCostSource, type CostSource } from '@/services/cost-normalization-service';
 import {
   type VideoOrchestrationService,
   type VideoGenerationOptions,
@@ -67,6 +68,8 @@ import {
   type DeterministicGateResult,
   type MediaConstraintSet,
 } from './media-deterministic-gate';
+import { runFileDeterministicGate, type FileGateResult } from './file-deterministic-gate';
+import type { PlannerConstraintSet } from './media-planner-types';
 import { detectOutlier, type OutlierDetectionResult } from './consensus/consensus-outlier-detector';
 import type {
   EvaluationResult,
@@ -76,6 +79,10 @@ import type {
   StrategyOutputEvaluator,
 } from './evaluation/strategy-output-evaluator';
 import type { MediaCriticRole } from './evaluation/media-judge-evaluator.types';
+import {
+  applyBestOfNGuard,
+  BESTOFN_JUDGES_SKIPPED_REASON,
+} from '@/services/modality/media-bestofn-guard';
 
 const log = logger.child({ component: 'media-consensus-strategy' });
 
@@ -88,7 +95,7 @@ function positiveIntFromEnv(name: string, fallback: number): number {
 
 /**
  * Provisional default, needs a real product/cost decision before raising.
- * Per the LOTE AT architecture (§8, decisions applied for this build):
+ * Per the architecture spec (§8, decisions applied for this build):
  * "MediaConsensusStrategy candidate count N: default 2." Configurable via
  * `MEDIA_CONSENSUS_CANDIDATE_COUNT` and/or the constructor/request override
  * below so it can be tuned without a code change.
@@ -108,7 +115,79 @@ export const MEDIA_CONSENSUS_DEFAULT_JUDGE_FRAME_COUNT = positiveIntFromEnv(
   4
 );
 
-export type MediaGenerationCapability = 'video_generation' | 'image_generation';
+export type MediaGenerationCapability =
+  | 'video_generation'
+  | 'image_generation'
+  | 'audio_generation'
+  | 'music_generation'
+  | 'file_generation';
+
+/**
+ * Structural shapes for the universal-planner (2026-10-19) generation
+ * executors. `AudioServiceLike`/`MusicServiceLike` mirror the real
+ * `AudioOrchestrationService`/`MusicOrchestrationService` public methods;
+ * `FileInvokerLike` mirrors the `generateFile`/`storeArtifact` half of the
+ * shared `CapabilityInvoker` — all three keep this module free of runtime
+ * imports from `@/services/*` (same circular-import-avoidance posture as
+ * `capability-invoker.ts`'s own `*ServiceLike` types).
+ */
+export interface AudioServiceLike {
+  synthesizeSpeech(options: {
+    text: string;
+    voice?: string;
+    format?: 'mp3' | 'opus' | 'aac' | 'flac' | 'wav' | 'pcm';
+    userContext: OrchestrationContext;
+    requestId: string;
+  }): Promise<{
+    audioBuffer: Buffer;
+    modelUsed: string;
+    provider: string;
+    format: string;
+  }>;
+}
+
+export interface MusicServiceLike {
+  generateMusic(options: {
+    prompt?: string;
+    userContext: OrchestrationContext;
+    requestId: string;
+  }): Promise<{
+    audioBuffer: Buffer;
+    modelUsed: string;
+    provider: string;
+    durationMs: number;
+    format: string;
+  }>;
+}
+
+export interface FileInvokerLike {
+  generateFile(options: {
+    format: 'csv' | 'json' | 'markdown' | 'docx' | 'xlsx' | 'pdf' | 'pptx' | 'zip' | 'code';
+    prompt: string;
+    filenameBase?: string;
+    userContext: OrchestrationContext;
+    requestId: string;
+  }): Promise<{ buffer: Buffer; filename: string; mimeType: string; model?: string }>;
+  storeArtifact(options: {
+    buffer: Buffer;
+    filename: string;
+    purpose?: string;
+    userContext: OrchestrationContext;
+    requestId: string;
+  }): Promise<{ url: string; fileId: string; expiresAt: number }>;
+}
+
+/**
+ * Non-visual generation capabilities run n=1 and skip critics entirely
+ * (there is no audio/file critic role today): a consensus pick between two
+ * paid audio candidates with no judge to arbitrate is doubled cost for an
+ * arbitrary winner.
+ */
+const NON_VISUAL_GENERATION_CAPABILITIES: ReadonlySet<MediaGenerationCapability> = new Set([
+  'audio_generation',
+  'music_generation',
+  'file_generation',
+]);
 
 /**
  * One role-differentiated critic. Each critic gets its OWN evaluator
@@ -137,8 +216,9 @@ export interface MediaConsensusRequest {
   >;
   /** Objective constraints checked by the deterministic gate BEFORE any
    *  critic runs. Absent/partial is fine — the gate fails open on what it
-   *  can't check (see `media-deterministic-gate.ts`). */
-  readonly constraints?: MediaConstraintSet;
+   *  can't check (see `media-deterministic-gate.ts` and, for `file`
+   *  candidates, `file-deterministic-gate.ts`). */
+  readonly constraints?: PlannerConstraintSet;
   /** Per-call override of the constructor's candidate count. */
   readonly candidateCount?: number;
   readonly userContext: OrchestrationContext;
@@ -150,7 +230,10 @@ export interface MediaCandidateRecord {
   readonly index: number;
   readonly artifact: AilinArtifact;
   readonly generationDurationMs: number;
-  readonly gate: DeterministicGateResult;
+  /** ffprobe gate (video/image/audio) or magic-byte gate (file) — the two
+   *  shapes share status/violations/notes; only the violation constraint
+   *  names differ. */
+  readonly gate: DeterministicGateResult | FileGateResult;
   readonly criticResults: ReadonlyArray<{
     readonly role: MediaCriticRole;
     readonly result: EvaluationResult;
@@ -174,11 +257,19 @@ export interface MediaConsensusResult {
    * (`video`/`images-orchestration-service.ts`, wired 2026-09-27). Most
    * candidates resolve to an absent/`null` `cost_usd` today (provider
    * responses rarely carry a raw cost or token count for image/video
-   * generation) — this sum is honest about what's actually known, never a
-   * fabricated estimate; it undercounts real spend until per-unit provider
-   * pricing exists in the model catalog.
+   * generation). The sum can include figures `normalizeCost` estimated from token
+   * counts or a pricing table (see each artifact's `cost_source`) and it
+   * undercounts real spend; use `reportedGenerationCostUsd` for the provider-reported
+   * subset.
    */
   readonly totalGenerationCostUsd: number;
+  /**
+   * Portion of `totalGenerationCostUsd` whose artifact `cost_source` is
+   * `provider_reported` or `hub_reported`. Costs imputed from a pricing table or a
+   * token estimate, and artifacts with no provenance, are excluded: this is the only
+   * generation figure safe to use as a real spend or baseline signal.
+   */
+  readonly reportedGenerationCostUsd: number;
   readonly totalDurationMs: number;
   /** True when every candidate was an outlier (gate failure, generation
    *  failure, or a `fail` verdict) and the "best" pick is a degraded
@@ -205,6 +296,13 @@ export class MediaConsensusStrategy {
     private readonly deps: {
       readonly videoService?: VideoOrchestrationService;
       readonly imagesService?: ImagesOrchestrationService;
+      /** Universal planner (2026-10-19): TTS executor for `audio_generation`. */
+      readonly audioService?: AudioServiceLike;
+      /** Universal planner (2026-10-19): music executor for `music_generation`. */
+      readonly musicService?: MusicServiceLike;
+      /** Universal planner (2026-10-19): file renderer + artifact storage
+       *  for `file_generation` (and URL promotion for audio/music bytes). */
+      readonly fileInvoker?: FileInvokerLike;
       readonly critics?: readonly MediaCriticConfig[];
       readonly candidateCount?: number;
       readonly qualityJudgingUnavailableReason?: string;
@@ -217,7 +315,20 @@ export class MediaConsensusStrategy {
 
   async execute(request: MediaConsensusRequest): Promise<MediaConsensusResult> {
     const startTime = Date.now();
-    const n = Math.max(1, request.candidateCount ?? this.candidateCount);
+    const isNonVisual = NON_VISUAL_GENERATION_CAPABILITIES.has(request.capability);
+    // Non-visual capabilities always run a single candidate (see the
+    // NON_VISUAL_GENERATION_CAPABILITIES doc) — an injected candidateCount
+    // is deliberately ignored for them.
+    const requestedN = isNonVisual ? 1 : Math.max(1, request.candidateCount ?? this.candidateCount);
+    // MEDIA_BESTOFN_GUARD_MODE: in enforce a visual request runs one candidate
+    // and no judge unless MEDIA_BESTOFN_ALLOW_DEFAULT opts in. Shadow and off
+    // return the requested values untouched.
+    const bestOfN = applyBestOfNGuard({
+      capability: request.capability,
+      requestedCandidates: requestedN,
+      judgeCount: this.critics.length,
+    });
+    const n = bestOfN.candidateCount;
 
     if (request.capability === 'video_generation' && !this.deps.videoService) {
       throw new Error(
@@ -227,6 +338,21 @@ export class MediaConsensusStrategy {
     if (request.capability === 'image_generation' && !this.deps.imagesService) {
       throw new Error(
         'MediaConsensusStrategy: image_generation requested but no ImagesOrchestrationService was injected'
+      );
+    }
+    if (request.capability === 'audio_generation' && !this.deps.audioService) {
+      throw new Error(
+        'MediaConsensusStrategy: audio_generation requested but no audioService was injected'
+      );
+    }
+    if (request.capability === 'music_generation' && !this.deps.musicService) {
+      throw new Error(
+        'MediaConsensusStrategy: music_generation requested but no musicService was injected'
+      );
+    }
+    if (request.capability === 'file_generation' && !this.deps.fileInvoker) {
+      throw new Error(
+        'MediaConsensusStrategy: file_generation requested but no fileInvoker was injected'
       );
     }
 
@@ -249,7 +375,9 @@ export class MediaConsensusStrategy {
     };
 
     const candidates: MediaCandidateRecord[] = await Promise.all(
-      generations.map((gen) => this.evaluateCandidate(gen, request.constraints, evalTask))
+      generations.map((gen) =>
+        this.evaluateCandidate(gen, request.constraints, evalTask, bestOfN.skipJudges)
+      )
     );
 
     const totalJudgeCostUsd = candidates.reduce(
@@ -258,6 +386,11 @@ export class MediaConsensusStrategy {
     );
     const totalGenerationCostUsd = candidates.reduce(
       (sum, c) => sum + (c.artifact.cost_usd ?? 0),
+      0
+    );
+    const reportedGenerationCostUsd = candidates.reduce(
+      (sum, c) =>
+        sum + (isReportedCostSource(c.artifact.cost_source) ? (c.artifact.cost_usd ?? 0) : 0),
       0
     );
 
@@ -275,6 +408,7 @@ export class MediaConsensusStrategy {
         degraded,
         totalJudgeCostUsd,
         totalGenerationCostUsd,
+        reportedGenerationCostUsd,
       },
       'MediaConsensusStrategy completed'
     );
@@ -285,10 +419,15 @@ export class MediaConsensusStrategy {
       candidates,
       totalJudgeCostUsd,
       totalGenerationCostUsd,
+      reportedGenerationCostUsd,
       totalDurationMs: Date.now() - startTime,
       degraded,
       degradedReason: degraded ? 'all_candidates_outliers' : undefined,
-      qualityJudgingUnavailableReason: this.qualityJudgingUnavailableReason,
+      qualityJudgingUnavailableReason: isNonVisual
+        ? `no_judge_for_modality:${request.capability}`
+        : bestOfN.skipJudges
+          ? BESTOFN_JUDGES_SKIPPED_REASON
+          : this.qualityJudgingUnavailableReason,
     };
   }
 
@@ -297,9 +436,23 @@ export class MediaConsensusStrategy {
   private async generateCandidate(
     request: MediaConsensusRequest,
     index: number
-  ): Promise<{ index: number; artifact: AilinArtifact; durationMs: number }> {
+  ): Promise<{
+    index: number;
+    artifact: AilinArtifact;
+    durationMs: number;
+    /** For `file` candidates the objective gate runs HERE (bytes are only
+     *  in hand pre-upload) and travels with the record. */
+    preGate?: DeterministicGateResult | FileGateResult;
+  }> {
     const startedAt = Date.now();
     const candidateRequestId = `${request.requestId}-cand-${index}`;
+    const errorArtifact = (message: string, durationMs: number): AilinArtifact => ({
+      modality: modalityForCapability(request.capability),
+      stage_name: request.stageName,
+      stage_index: request.stageIndex,
+      error: message,
+      duration_ms: durationMs,
+    });
     try {
       if (request.capability === 'video_generation') {
         const result = await this.deps.videoService!.generateVideo({
@@ -313,19 +466,108 @@ export class MediaConsensusStrategy {
         return { index, artifact: videoResultToArtifact(result, request, durationMs), durationMs };
       }
 
-      const result = await this.deps.imagesService!.generateImages({
-        size: '1024x1024',
-        quality: 'standard',
-        responseFormat: 'url',
-        style: 'vivid',
-        ...request.imageOptions,
+      if (request.capability === 'image_generation') {
+        const result = await this.deps.imagesService!.generateImages({
+          size: '1024x1024',
+          quality: 'standard',
+          responseFormat: 'url',
+          style: 'vivid',
+          ...request.imageOptions,
+          prompt: request.prompt,
+          n: 1,
+          userContext: request.userContext,
+          requestId: candidateRequestId,
+        });
+        const durationMs = Date.now() - startedAt;
+        return { index, artifact: imageResultToArtifact(result, request, durationMs), durationMs };
+      }
+
+      if (request.capability === 'audio_generation') {
+        const constraints = (request.constraints ?? {}) as Partial<import('./media-planner-types').AudioConstraintSet>;
+        const result = await this.deps.audioService!.synthesizeSpeech({
+          text: request.prompt,
+          ...(constraints.voice ? { voice: constraints.voice } : {}),
+          ...(constraints.format ? { format: constraints.format } : {}),
+          userContext: request.userContext,
+          requestId: candidateRequestId,
+        });
+        const durationMs = Date.now() - startedAt;
+        return {
+          index,
+          artifact: await audioBufferToArtifact(result, request, durationMs, this.deps.fileInvoker),
+          durationMs,
+        };
+      }
+
+      if (request.capability === 'music_generation') {
+        const result = await this.deps.musicService!.generateMusic({
+          prompt: request.prompt,
+          userContext: request.userContext,
+          requestId: candidateRequestId,
+        });
+        const durationMs = Date.now() - startedAt;
+        const artifact = await audioBufferToArtifact(result, request, durationMs, this.deps.fileInvoker);
+        return { index, artifact, durationMs };
+      }
+
+      // request.capability === 'file_generation'
+      const constraints = request.constraints as
+        | import('./media-planner-types').FileConstraintSet
+        | undefined;
+      const rendered = await this.deps.fileInvoker!.generateFile({
+        format: constraints!.format,
         prompt: request.prompt,
-        n: 1,
+        ...(constraints?.filenameBase ? { filenameBase: constraints.filenameBase } : {}),
         userContext: request.userContext,
         requestId: candidateRequestId,
       });
-      const durationMs = Date.now() - startedAt;
-      return { index, artifact: imageResultToArtifact(result, request, durationMs), durationMs };
+      // Objective gate BEFORE upload, while the bytes are in hand — the
+      // uploaded artifact is delivered by URL only (inline base64 broke an
+      // SSE response in the 2026-09-30 incident), so a post-upload gate
+      // would have nothing to probe.
+      const fileGate = runFileDeterministicGate(rendered.buffer, rendered.filename, constraints);
+      let artifact: AilinArtifact;
+      try {
+        const stored = await this.deps.fileInvoker!.storeArtifact({
+          buffer: rendered.buffer,
+          filename: rendered.filename,
+          userContext: request.userContext,
+          requestId: candidateRequestId,
+        });
+        artifact = {
+          modality: 'file',
+          stage_name: request.stageName,
+          stage_index: request.stageIndex,
+          url: stored.url,
+          filename: rendered.filename,
+          mime_type: rendered.mimeType,
+          provider: 'files-storage',
+          model: rendered.model,
+          duration_ms: Date.now() - startedAt,
+          metadata: { fileGate },
+        };
+      } catch (storeErr) {
+        // Unconfigured bucket / storage outage: graceful inline fallback
+        // (same posture as ensureArtifactDeliveryUrl) — the gate verdict
+        // above still applies to these bytes.
+        const message = storeErr instanceof Error ? storeErr.message : String(storeErr);
+        log.warn(
+          { requestId: candidateRequestId, error: message },
+          'MediaConsensusStrategy: file artifact storage failed — inlining bytes as fallback'
+        );
+        artifact = {
+          modality: 'file',
+          stage_name: request.stageName,
+          stage_index: request.stageIndex,
+          b64_json: rendered.buffer.toString('base64'),
+          filename: rendered.filename,
+          mime_type: rendered.mimeType,
+          model: rendered.model,
+          duration_ms: Date.now() - startedAt,
+          metadata: { fileGate },
+        };
+      }
+      return { index, artifact, durationMs: Date.now() - startedAt, preGate: fileGate };
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       const message = err instanceof Error ? err.message : String(err);
@@ -335,13 +577,7 @@ export class MediaConsensusStrategy {
       );
       return {
         index,
-        artifact: {
-          modality: request.capability === 'video_generation' ? 'video' : 'image',
-          stage_name: request.stageName,
-          stage_index: request.stageIndex,
-          error: message,
-          duration_ms: durationMs,
-        },
+        artifact: errorArtifact(message, durationMs),
         durationMs,
       };
     }
@@ -350,11 +586,24 @@ export class MediaConsensusStrategy {
   // ─── Gate + judge ───────────────────────────────────────────────────
 
   private async evaluateCandidate(
-    gen: { index: number; artifact: AilinArtifact; durationMs: number },
-    constraints: MediaConstraintSet | undefined,
-    evalTask: StrategyEvaluationTask
+    gen: {
+      index: number;
+      artifact: AilinArtifact;
+      durationMs: number;
+      preGate?: DeterministicGateResult | FileGateResult;
+    },
+    constraints: PlannerConstraintSet | undefined,
+    evalTask: StrategyEvaluationTask,
+    skipJudges = false
   ): Promise<MediaCandidateRecord> {
-    const gate = await runDeterministicMediaGate(gen.artifact, constraints);
+    // File candidates were gated at generation time (bytes never leave in
+    // hand after upload); audio/music/video/image go through the ffprobe gate.
+    const gate =
+      gen.preGate ??
+      (await runDeterministicMediaGate(
+        gen.artifact,
+        constraints as MediaConstraintSet | undefined
+      ));
     const executionFailed = Boolean(gen.artifact.error);
 
     // Deterministic gate outranks the (paid, subjective) judge for objective
@@ -402,18 +651,30 @@ export class MediaConsensusStrategy {
 
     // Independent critic calls — asymmetric visibility is structural: each
     // `evaluate()` call receives only the candidate, never sibling verdicts.
-    const criticResults = await Promise.all(
-      this.critics.map(async (critic) => ({
-        role: critic.role,
-        result: await critic.evaluator.evaluate({
-          task: evalTask,
-          output: '',
-          strategyName: 'media-consensus',
-          role: 'voter' as const,
-          candidate: candidateArtifact,
-        }),
-      }))
-    );
+    // Audio/file candidates are skipped entirely (no critic role exists for
+    // those modalities — paying for a vision critic to guess at a waveform
+    // or a spreadsheet would fabricate signal); the result-level
+    // `qualityJudgingUnavailableReason` (`no_judge_for_modality:<cap>`) is
+    // what records the skip for the audit trail.
+    const isNonVisualCandidate =
+      gen.artifact.modality === 'audio' || gen.artifact.modality === 'file';
+    // `skipJudges`: the best-of-N guard (enforce) runs one candidate, so a judge
+    // call would select nothing.
+    const skipCritics = isNonVisualCandidate || skipJudges;
+    const criticResults = skipCritics
+      ? []
+      : await Promise.all(
+          this.critics.map(async (critic) => ({
+            role: critic.role,
+            result: await critic.evaluator.evaluate({
+              task: evalTask,
+              output: '',
+              strategyName: 'media-consensus',
+              role: 'voter' as const,
+              candidate: candidateArtifact,
+            }),
+          }))
+        );
 
     const reconciled = reconcileCriticResults(criticResults, this.critics);
     const outlierDetection = detectOutlier({
@@ -551,6 +812,77 @@ export async function sampleFramesForCandidate(
   }
 }
 
+function modalityForCapability(capability: MediaGenerationCapability): AilinArtifact['modality'] {
+  switch (capability) {
+    case 'video_generation':
+      return 'video';
+    case 'image_generation':
+      return 'image';
+    case 'audio_generation':
+    case 'music_generation':
+      return 'audio';
+    case 'file_generation':
+      return 'file';
+  }
+}
+
+/**
+ * Wrap a TTS/music audio buffer as an `AilinArtifact`, promoting the bytes
+ * to a signed storage URL whenever a fileInvoker is available (inline base64
+ * degraded an entire SSE response in the 2026-09-30 incident — URL delivery
+ * is the scalable channel; inline remains the graceful fallback when
+ * storage is unavailable).
+ */
+async function audioBufferToArtifact(
+  result: { audioBuffer: Buffer; modelUsed: string; provider: string; format: string },
+  request: MediaConsensusRequest,
+  durationMs: number,
+  fileInvoker: FileInvokerLike | undefined
+): Promise<AilinArtifact> {
+  const base: AilinArtifact = {
+    modality: 'audio',
+    stage_name: request.stageName,
+    stage_index: request.stageIndex,
+    provider: result.provider,
+    model: result.modelUsed,
+    mime_type: `audio/${result.format}`,
+    duration_ms: durationMs,
+  };
+  if (!result.audioBuffer || result.audioBuffer.length === 0) {
+    return { ...base, error: 'audio generation returned no usable output' };
+  }
+  if (fileInvoker) {
+    try {
+      const stored = await fileInvoker.storeArtifact({
+        buffer: result.audioBuffer,
+        filename: `${request.stageName}-${Date.now()}.${result.format || 'mp3'}`,
+        userContext: request.userContext,
+        requestId: request.requestId,
+      });
+      return { ...base, url: stored.url };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      log.warn(
+        { requestId: request.requestId, error: message },
+        'MediaConsensusStrategy: audio artifact storage failed — inlining bytes as fallback'
+      );
+    }
+  }
+  return { ...base, b64_json: result.audioBuffer.toString('base64') };
+}
+
+/** Carries the cost and its provenance onto the artifact; absent stays absent. */
+function artifactCostFields(result: {
+  cost?: number | null;
+  costSource?: CostSource;
+}): Pick<AilinArtifact, 'cost_usd' | 'cost_source'> {
+  if (typeof result.cost !== 'number') return {};
+  return {
+    cost_usd: result.cost,
+    ...(result.costSource ? { cost_source: result.costSource } : {}),
+  };
+}
+
 function videoResultToArtifact(
   result: VideoResult,
   request: MediaConsensusRequest,
@@ -577,7 +909,7 @@ function videoResultToArtifact(
     provider: result.provider,
     model: result.modelUsed,
     duration_ms: durationMs,
-    ...(typeof result.cost === 'number' ? { cost_usd: result.cost } : {}),
+    ...artifactCostFields(result),
   };
 }
 
@@ -608,6 +940,6 @@ function imageResultToArtifact(
     provider: result.provider,
     model: result.modelUsed,
     duration_ms: durationMs,
-    ...(typeof result.cost === 'number' ? { cost_usd: result.cost } : {}),
+    ...artifactCostFields(result),
   };
 }

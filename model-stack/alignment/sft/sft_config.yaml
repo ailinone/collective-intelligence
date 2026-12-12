@@ -28,7 +28,7 @@ data:
   max_length: 4096
   eval_split: 0.05
   preprocessing_num_workers: 8
-  packing: true                    # pack multiple short examples into one sequence
+  packing: false                   # off: packing would join examples and their assistant-only label masks
 
 # ── Training ──────────────────────────────────────────────────
 training:

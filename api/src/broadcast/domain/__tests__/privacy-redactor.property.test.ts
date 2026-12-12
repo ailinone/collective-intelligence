@@ -301,6 +301,16 @@ describe('Invariant 3 — COMPLETENESS (no T1/T2 cleartext when redaction ON)', 
 
         for (const m of envelope.content.messages) {
           if (typeof m.content === 'string' && m.content.length >= 10) {
+            // The global substring search must not fire on coincidence: if the
+            // same string already occurs elsewhere in the INPUT (a field SOTA
+            // intentionally passes through, e.g. routing.equivalenceGroup), a
+            // hit in the output is not a leak of messages.content.
+            const inputWithoutMessages = {
+              ...envelope,
+              content: { ...envelope.content, messages: [] },
+            };
+            fc.pre(!deepFindString(inputWithoutMessages, m.content));
+
             expect(deepFindString(redacted, m.content)).toBe(false);
           }
         }

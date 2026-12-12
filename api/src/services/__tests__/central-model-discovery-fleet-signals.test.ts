@@ -314,3 +314,86 @@ describe('refreshProviderBalances (per-process balance map without a discovery r
     expect(service.getLastProviderBalanceCheckAt()).toBeNull();
   });
 });
+
+describe('no-credits runtime marks (TTL + probe supersede — 2026-10-21 DEGRADED RCA)', () => {
+  const OriginalTtl = (
+    CentralModelDiscoveryService as unknown as { NO_CREDITS_MARK_TTL_MS: number }
+  ).NO_CREDITS_MARK_TTL_MS;
+
+  afterEach(() => {
+    (
+      CentralModelDiscoveryService as unknown as { NO_CREDITS_MARK_TTL_MS: number }
+    ).NO_CREDITS_MARK_TTL_MS = OriginalTtl;
+  });
+
+  function registryWith(balances: Record<string, boolean>, probeCount: { n: number }) {
+    return {
+      getProviderNames: () => Object.keys(balances),
+      get: (name: string) => ({
+        checkBalance: async () => {
+          probeCount.n += 1;
+          return { hasCredits: balances[name], balance: balances[name] ? 10 : 0, currency: 'USD' };
+        },
+      }),
+    };
+  }
+
+  it('an expired mark degrades to "unknown" instead of gating the provider out forever', async () => {
+    (
+      CentralModelDiscoveryService as unknown as { NO_CREDITS_MARK_TTL_MS: number }
+    ).NO_CREDITS_MARK_TTL_MS = 30;
+    const service = makeService({});
+
+    service.markProviderNoCredits('openai');
+    expect(service.getModelBalanceStatus('openai')).toBe('no-credits');
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(service.getModelBalanceStatus('openai')).toBe('unknown');
+    // And once degraded, the mark is consumed — it does not flap back.
+    expect(service.getModelBalanceStatus('openai')).toBe('unknown');
+  });
+
+  it('a fresh probe verdict supersedes a runtime mark (top-up recovers within one cycle)', async () => {
+    const probes = { n: 0 };
+    const service = makeService({});
+    service.markProviderNoCredits('openai');
+    expect(service.getModelBalanceStatus('openai')).toBe('no-credits');
+
+    h.getProviderRegistry.mockReturnValue(registryWith({ openai: true }, probes));
+    await expect(service.refreshProviderBalances()).resolves.toBe(true);
+
+    expect(service.getModelBalanceStatus('openai')).toBe('has-credits');
+    expect(service.getLastProviderBalanceCheckAt()).toBeInstanceOf(Date);
+  });
+
+  it('a probe with no definitive verdict never advances lastBalanceCheckAt', async () => {
+    const service = makeService({});
+    const registry = {
+      getProviderNames: () => ['openai'],
+      get: () => ({
+        // Null = probe timeout, not a verdict.
+        checkBalance: async () => null,
+      }),
+    };
+    h.getProviderRegistry.mockReturnValue(registry);
+
+    // false = the map was NOT marked fresh (honesty gate: no definitive verdict).
+    await expect(service.refreshProviderBalances()).resolves.toBe(false);
+    expect(service.getLastProviderBalanceCheckAt()).toBeNull();
+    expect(service.getModelBalanceStatus('openai')).toBe('unknown');
+  });
+
+  it('sweep keys are lowercase — a mixed-case registry name cannot split-brain the map', async () => {
+    const probes = { n: 0 };
+    const service = makeService({});
+    service.markProviderNoCredits('openai');
+    expect(service.getModelBalanceStatus('openai')).toBe('no-credits');
+
+    h.getProviderRegistry.mockReturnValue(registryWith({ OpenAI: true }, probes));
+    await service.refreshProviderBalances();
+
+    expect(service.getModelBalanceStatus('openai')).toBe('has-credits');
+    expect(service.getModelBalanceStatus('OpenAI')).toBe('has-credits');
+  });
+});

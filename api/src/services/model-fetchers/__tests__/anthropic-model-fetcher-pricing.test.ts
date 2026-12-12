@@ -81,13 +81,19 @@ function baseApiModel(id: string) {
 
 describe('anthropic-model-fetcher pricing — opus (confirmed rate-card)', () => {
   it('prices claude-opus-5 at $5/$25 (Opus 5 launch price, not the retired $15/$75)', () => {
+    // Listed on the versioned rate card (R1-07): the card's price, with its cache rates.
     const { pricing, pricingSource } = estimate('claude-opus-5');
-    expect(pricing).toEqual({ inputCostPer1M: 5, outputCostPer1M: 25, currency: 'USD' });
-    expect(pricingSource).toBe('opus-tier-table');
+    expect(pricing).toMatchObject({ inputCostPer1M: 5, outputCostPer1M: 25, currency: 'USD' });
+    expect(pricingSource).toBe('rate-card:anthropic@2026-11-03');
+    // An Opus 5.x the card does not list yet falls to the tier table.
+    expect(estimate('claude-opus-5-1')).toMatchObject({
+      pricing: { inputCostPer1M: 5, outputCostPer1M: 25 },
+      pricingSource: 'opus-tier-table',
+    });
   });
 
   it('prices claude-opus-4-5-20251101 (Opus 4.5) at $5/$25', () => {
-    expect(estimate('claude-opus-4-5-20251101').pricing).toEqual({
+    expect(estimate('claude-opus-4-5-20251101').pricing).toMatchObject({
       inputCostPer1M: 5,
       outputCostPer1M: 25,
       currency: 'USD',
@@ -111,13 +117,17 @@ describe('anthropic-model-fetcher pricing — opus (confirmed rate-card)', () =>
 describe('anthropic-model-fetcher pricing — sonnet (confirmed rate-card)', () => {
   it('prices claude-sonnet-5 at $2/$10 (the launch price cut), not the old flat $3/$15', () => {
     const { pricing, pricingSource } = estimate('claude-sonnet-5');
-    expect(pricing).toEqual({ inputCostPer1M: 2, outputCostPer1M: 10, currency: 'USD' });
-    expect(pricingSource).toBe('sonnet-tier-table');
+    expect(pricing).toMatchObject({ inputCostPer1M: 2, outputCostPer1M: 10, currency: 'USD' });
+    expect(pricingSource).toBe('rate-card:anthropic@2026-11-03');
+    expect(estimate('claude-sonnet-5-1')).toMatchObject({
+      pricing: { inputCostPer1M: 2, outputCostPer1M: 10 },
+      pricingSource: 'sonnet-tier-table',
+    });
   });
 
   it('keeps $3/$15 for sonnet-4.5 and sonnet-4.6', () => {
     for (const id of ['claude-sonnet-4-5-20250929', 'claude-sonnet-4-6']) {
-      expect(estimate(id).pricing, id).toEqual({
+      expect(estimate(id).pricing, id).toMatchObject({
         inputCostPer1M: 3,
         outputCostPer1M: 15,
         currency: 'USD',
@@ -129,8 +139,8 @@ describe('anthropic-model-fetcher pricing — sonnet (confirmed rate-card)', () 
 describe('anthropic-model-fetcher pricing — haiku (confirmed rate-card)', () => {
   it('prices claude-haiku-4-5 at $1/$5, not the Claude-3-Haiku-era $0.25/$1.25', () => {
     const { pricing, pricingSource } = estimate('claude-haiku-4-5-20251001');
-    expect(pricing).toEqual({ inputCostPer1M: 1, outputCostPer1M: 5, currency: 'USD' });
-    expect(pricingSource).toBe('haiku-tier-table');
+    expect(pricing).toMatchObject({ inputCostPer1M: 1, outputCostPer1M: 5, currency: 'USD' });
+    expect(pricingSource).toBe('rate-card:anthropic@2026-11-03');
     expect(estimate('claude-haiku-4-5-20251001').maxOutputTokens).toBe(64_000);
   });
 
@@ -149,13 +159,13 @@ describe('anthropic-model-fetcher pricing — fable/mythos (previously the wrong
   it('prices claude-fable-5 and claude-fable-5-1 at $10/$50, not the unknown-tier default', () => {
     for (const id of ['claude-fable-5', 'claude-fable-5-1']) {
       const { pricing, pricingSource } = estimate(id);
-      expect(pricing, id).toEqual({ inputCostPer1M: 10, outputCostPer1M: 50, currency: 'USD' });
-      expect(pricingSource, id).toBe('fable-mythos-tier-table');
+      expect(pricing, id).toMatchObject({ inputCostPer1M: 10, outputCostPer1M: 50, currency: 'USD' });
+      expect(pricingSource, id).toBe('rate-card:anthropic@2026-11-03');
     }
   });
 
   it('prices a mythos id the same way', () => {
-    expect(estimate('claude-mythos-5-1').pricing).toEqual({
+    expect(estimate('claude-mythos-5-1').pricing).toMatchObject({
       inputCostPer1M: 10,
       outputCostPer1M: 50,
       currency: 'USD',
@@ -236,5 +246,34 @@ describe('anthropic-model-fetcher — declared capabilities/limits override the 
       capabilities: { pdf_input: { supported: true } },
     });
     expect(model?.capabilities).toContain('pdf_understanding');
+  });
+});
+
+describe('anthropic-model-fetcher pricing — current generation and the rate card (R1-07)', () => {
+  it('prices the 5.5 / 5.2 generation from the card, cache rates included', () => {
+    expect(estimate('claude-opus-5-5')).toMatchObject({
+      pricing: { inputCostPer1M: 4, outputCostPer1M: 20, cacheReadCostPer1M: 0.2, cacheWriteCostPer1M: 5, cacheWrite1hCostPer1M: 8 },
+      pricingSource: 'rate-card:anthropic@2026-11-03',
+    });
+    expect(estimate('claude-haiku-5-5')).toMatchObject({
+      contextWindow: 1_000_000,
+      pricing: { inputCostPer1M: 0.1, outputCostPer1M: 0.5 },
+    });
+    expect(estimate('claude-fable-5-2')).toMatchObject({
+      pricing: { inputCostPer1M: 8, outputCostPer1M: 40, cacheReadCostPer1M: 0.2, cacheWriteCostPer1M: 10, cacheWrite1hCostPer1M: 16 },
+    });
+  });
+
+  it('the tier table agrees with the card for ids the card does not list (no 10x Haiku, no stale Opus)', () => {
+    expect(estimate('claude-haiku-5-6')).toMatchObject({ pricing: { inputCostPer1M: 0.1, outputCostPer1M: 0.5 }, pricingSource: 'haiku-tier-table' });
+    expect(estimate('claude-opus-5-6')).toMatchObject({ pricing: { inputCostPer1M: 4, outputCostPer1M: 20 }, pricingSource: 'opus-tier-table' });
+    expect(estimate('claude-fable-5-3')).toMatchObject({ pricing: { inputCostPer1M: 8, outputCostPer1M: 40 }, pricingSource: 'fable-mythos-tier-table' });
+  });
+
+  it('createProviderModel tags the price source, so an estimate never reads as provider-reported', async () => {
+    const fetcher = new AnthropicModelFetcher('sk-ant-real-key') as unknown as {
+      createProviderModel(id: string): Promise<{ metadata: Record<string, unknown> }>;
+    };
+    expect((await fetcher.createProviderModel('claude-opus-5-6')).metadata.pricingSource).toBe('opus-tier-table');
   });
 });

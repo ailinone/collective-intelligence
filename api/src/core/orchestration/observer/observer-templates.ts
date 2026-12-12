@@ -158,3 +158,59 @@ export function buildModelFailedNarration(info: ModelFailureInfo): string {
   }
   return "One of the participants didn't respond; continuing with the others.";
 }
+
+/** Inputs for `buildModelSucceededNarration`. Same graceful-degradation
+ *  convention as `ModelFailureInfo`. */
+export interface ModelSuccessInfo {
+  /** 1-based position of this participant in the fan-out, when known. */
+  position?: number;
+  /** Fan-out size, when known. */
+  total?: number;
+  /** User-text sample for the pt/en guess. */
+  userSample?: string;
+}
+
+/**
+ * 0007a wave 2 — deterministic, zero-LLM narration line for a
+ * `model_succeeded` observer event. Successes are high-frequency (one per
+ * fan-out participant), so they get the same treatment as `model_failed`:
+ * an immediate template, never the narrator model. Never reveals the model
+ * name (same rule as `buildModelFailedNarration`).
+ */
+export function buildModelSucceededNarration(info: ModelSuccessInfo): string {
+  const pt = looksLikePortuguese(info.userSample ?? '');
+  if (pt) {
+    if (info.position !== undefined && info.total !== undefined) {
+      return `Participante ${info.position} de ${info.total} concluiu sua resposta.`;
+    }
+    return 'Um dos participantes concluiu sua resposta.';
+  }
+  if (info.position !== undefined && info.total !== undefined) {
+    return `Participant ${info.position} of ${info.total} finished its response.`;
+  }
+  return 'One of the participants finished its response.';
+}
+
+/** Inputs for `buildBranchRosterNarration`. */
+export interface BranchRosterInfo {
+  /** Number of participants in this round's fan-out. */
+  count: number;
+  /** User-text sample for the pt/en guess. */
+  userSample?: string;
+}
+
+/**
+ * 0007a wave 2 — deterministic narration line for a `branch_roster` event
+ * (the fan-out roster at dispatch, before any participant responds).
+ */
+export function buildBranchRosterNarration(info: BranchRosterInfo): string {
+  const pt = looksLikePortuguese(info.userSample ?? '');
+  if (pt) {
+    return info.count === 1
+      ? '1 participante está trabalhando nesta rodada.'
+      : `${info.count} participantes estão trabalhando em paralelo nesta rodada.`;
+  }
+  return info.count === 1
+    ? '1 participant is working in this round.'
+    : `${info.count} participants are working in parallel in this round.`;
+}

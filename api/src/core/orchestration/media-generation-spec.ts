@@ -16,7 +16,7 @@
  * extract them correctly. Concretely, as of this change:
  *
  *   - `TriageStageSchema` (triage-schema.ts) already carries optional
- *     `duration`/`resolution`/`aspect_ratio`/`audio_requested` fields (LOTE AS,
+ *     `duration`/`resolution`/`aspect_ratio`/`audio_requested` fields (added
  *     2026-09-06), and `VideoOrchestrationService` already has a real,
  *     catalog-attribute-aware pre-filter (`video-capability-matcher.ts
  *     #canSatisfyVideoAttributes`, consuming `ProviderCatalogEntry
@@ -68,6 +68,16 @@
  * triage populates, so it must produce values that field's real downstream
  * consumers accept, not just values `resolutionTier()` tolerates.
  */
+
+import {
+  DURATION_MINUTES_DE,
+  DURATION_MINUTES_EN,
+  DURATION_MINUTES_PT_ES,
+  DURATION_SECONDS_DE,
+  DURATION_SECONDS_EN,
+  DURATION_SECONDS_FR,
+  DURATION_SECONDS_PT_ES,
+} from './media-intent-lexicon';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -186,14 +196,33 @@ export function extractAspectRatio(text: string): string | undefined {
 // Duration extraction
 // ---------------------------------------------------------------------------
 
+// Decimal separator: "." everywhere, "," in pt/es/fr/de ("1,5 minutos"). A
+// comma only counts when 1-2 digits follow, so an English thousands group
+// ("1,000 seconds") still reads as out of range instead of "1" second.
+const DURATION_DECIMAL = '(?:\\.\\d+|,\\d{1,2}(?!\\d))?';
+const DURATION_SECONDS_UNITS = [
+  DURATION_SECONDS_EN,
+  DURATION_SECONDS_PT_ES,
+  DURATION_SECONDS_FR,
+  DURATION_SECONDS_DE,
+].join('|');
+const DURATION_MINUTES_UNITS = [
+  DURATION_MINUTES_EN,
+  DURATION_MINUTES_PT_ES,
+  DURATION_MINUTES_DE,
+].join('|');
 const DURATION_SECONDS_RE = new RegExp(
-  `\\b(\\d{1,4}(?:\\.\\d+)?)\\s*-?\\s*(?:seconds?|secs?)${WB_AFTER}`,
+  `\\b(\\d{1,4}${DURATION_DECIMAL})\\s*-?\\s*(?:${DURATION_SECONDS_UNITS})${WB_AFTER}`,
   'iu'
 );
 const DURATION_MINUTES_RE = new RegExp(
-  `\\b(\\d{1,3}(?:\\.\\d+)?)\\s*-?\\s*(?:minutes?|mins?)${WB_AFTER}`,
+  `\\b(\\d{1,3}${DURATION_DECIMAL})\\s*-?\\s*(?:${DURATION_MINUTES_UNITS})${WB_AFTER}`,
   'iu'
 );
+
+function parseLocalizedNumber(raw: string): number {
+  return Number.parseFloat(raw.replace(',', '.'));
+}
 // Shorthand form ("10s", "30s") — no space required. Deliberately requires a
 // `\b` immediately before the digits, which already excludes attached
 // alphanumeric tokens ("PS5s", "RTX4090s": the character before the digit
@@ -213,7 +242,7 @@ const MAX_PLAUSIBLE_DURATION_SECONDS = 600;
 export function extractDurationSeconds(text: string): number | undefined {
   const minutesMatch = DURATION_MINUTES_RE.exec(text);
   if (minutesMatch) {
-    const minutes = Number.parseFloat(minutesMatch[1]);
+    const minutes = parseLocalizedNumber(minutesMatch[1]);
     if (Number.isFinite(minutes) && minutes > 0) {
       return Math.round(minutes * 60);
     }
@@ -221,7 +250,7 @@ export function extractDurationSeconds(text: string): number | undefined {
 
   const secondsMatch = DURATION_SECONDS_RE.exec(text);
   if (secondsMatch) {
-    const seconds = Number.parseFloat(secondsMatch[1]);
+    const seconds = parseLocalizedNumber(secondsMatch[1]);
     if (Number.isFinite(seconds) && seconds > 0) {
       return Math.round(seconds);
     }

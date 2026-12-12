@@ -41,7 +41,7 @@ import type { ProviderCatalogEntry } from './provider-catalog.types';
 import { deriveFromCatalogEntry } from './provider-catalog.types';
 
 /**
- * GAP-A10 (LOTE AM, 2026-09-05) proof of concept: plan/token-plan rows that
+ * GAP-A10 (2026-09-05) proof of concept: plan/token-plan rows that
  * share a vendor's protocol quirks with an existing sibling row and differ
  * ONLY in host + plan-bound credential are declared via
  * `deriveFromCatalogEntry(parent, overrides)` instead of copy-pasting the
@@ -70,7 +70,7 @@ const ALIBABA_CODING_ENTRY: ProviderCatalogEntry = {
   priority: 30,
   docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/coding-plan',
   notes:
-    'LOTE AI (2026-09-03); coding-plan deployment profile of alibaba family (plan-bound credential); NOT yet live-probed.',
+    'Added 2026-09-03: coding-plan deployment profile of alibaba family (plan-bound credential); NOT yet live-probed.',
   lastReviewedAt: '2026-09-03',
 };
 
@@ -90,7 +90,7 @@ const ZAI_CODING_ENTRY: ProviderCatalogEntry = {
   priority: 30,
   docsUrl: 'https://docs.z.ai/devpack/overview',
   notes:
-    'LOTE AI (2026-09-03); coding-plan profile of zai family (api.z.ai intl host); NOT yet live-probed. LOTE AM (2026-09-05) capability audit, MEDIUM confidence: jsonMode underclaim noted (response_format documented on the general zai API sharing this host family, NOT independently confirmed for this exact coding-plan proxy path) but NOT added — below this catalog\'s HIGH-confidence bar for additions.',
+    'Added 2026-09-03: coding-plan profile of zai family (api.z.ai intl host); NOT yet live-probed. 2026-09-05 capability audit, MEDIUM confidence: jsonMode underclaim noted (response_format documented on the general zai API sharing this host family, NOT independently confirmed for this exact coding-plan proxy path) but NOT added — below this catalog\'s HIGH-confidence bar for additions.',
   lastReviewedAt: '2026-09-05',
 };
 
@@ -110,12 +110,12 @@ const MINIMAX_TOKEN_PLAN_ENTRY: ProviderCatalogEntry = {
   priority: 30,
   docsUrl: 'https://platform.minimax.io/docs/token-plan/intro',
   notes:
-    'LOTE AJ: GAP-A9 blocker obsolete — Token Plan is OpenAI-compatible (GET /v1/models docs-verified). Subscription Key (sk-cp-*) NOT interchangeable with pay-as-you-go MINIMAX_API_KEY. NOT live-probed. LOTE AM capability audit, MEDIUM: vision underclaim noted (confirmed on shared platform.minimax.io API, not independently for this host) but NOT added — see minimax-token-plan-cn (HIGH, vision added there).',
+    'GAP-A9 blocker obsolete — Token Plan is OpenAI-compatible (GET /v1/models docs-verified). Subscription Key (sk-cp-*) NOT interchangeable with pay-as-you-go MINIMAX_API_KEY. NOT live-probed. 2026-09-05 capability audit, MEDIUM: vision underclaim noted (confirmed on shared platform.minimax.io API, not independently for this host) but NOT added — see minimax-token-plan-cn (HIGH, vision added there).',
   lastReviewedAt: '2026-09-05',
 };
 
 /**
- * LOTE AR (2026-09-06) GAP-A10 rollout: three more sibling pairs found by a
+ * 2026-09-06 GAP-A10 rollout: three more sibling pairs found by a
  * full-catalog scan to be pure mechanical spreads (identical `supports`,
  * identical integrationClass, no capability-audit or route-evidence
  * asymmetry between hosts) — see GAP-A10 in
@@ -132,6 +132,7 @@ const MOONSHOT_ENTRY: ProviderCatalogEntry = {
   baseUrlEnvVar: 'MOONSHOT_BASE_URL',
   authScheme: 'bearer',
   apiKeyEnvVar: 'MOONSHOT_API_KEY',
+  streamUsage: 'include_usage', // docs 2026-11-06: include_usage adds a usage chunk with empty choices before [DONE] (default false)
   supports: {
     chat: true,
     streaming: true,
@@ -157,6 +158,7 @@ const MINIMAX_ENTRY: ProviderCatalogEntry = {
   baseUrlEnvVar: 'MINIMAX_BASE_URL',
   authScheme: 'bearer',
   apiKeyEnvVar: 'MINIMAX_API_KEY',
+  streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage returns token usage in the stream; usage null otherwise
   supports: {
     chat: true,
     streaming: true,
@@ -187,7 +189,7 @@ const OPENCODE_ZEN_ENTRY: ProviderCatalogEntry = {
   enabledByDefault: true,
   priority: 30,
   docsUrl: 'https://opencode.ai/docs/zen',
-  notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.',
+  notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.',
   lastReviewedAt: '2026-09-03',
 };
 
@@ -207,7 +209,7 @@ const STEPFUN_STEP_PLAN_ENTRY: ProviderCatalogEntry = {
   priority: 30,
   docsUrl: 'https://platform.stepfun.ai/docs/en/step-plan/integrations/reasoning-api',
   notes:
-    'LOTE AI (2026-09-03); step-plan profile of stepfun family (intl host); NOT yet live-probed. Deliberately narrower supports than the flagship `stepfun` row (no vision/embeddings/audio) — the Step Plan bundles only specific reasoning models.',
+    'Added 2026-09-03: step-plan profile of stepfun family (intl host); NOT yet live-probed. Deliberately narrower supports than the flagship `stepfun` row (no vision/embeddings/audio) — the Step Plan bundles only specific reasoning models.',
   lastReviewedAt: '2026-09-03',
 };
 
@@ -217,7 +219,7 @@ const STEPFUN_STEP_PLAN_ENTRY: ProviderCatalogEntry = {
  */
 export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE A — OpenAI-compatible pure providers
+  // OpenAI-compatible pure providers
   // These speak the OpenAI protocol faithfully. Reuse the hub fetcher/adapter.
   // ──────────────────────────────────────────────────────────────────────────
   {
@@ -230,6 +232,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'GROQ_API_KEY',
     adapterClass: 'GroqAdapter',
+    streamUsage: 'include_usage', // docs 2026-11-06: x_groq.usage by default; include_usage adds the OpenAI trailer
     supports: {
       chat: true,
       streaming: true,
@@ -266,6 +269,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // per-model; response/poll contract still to be proven by a first real
     // generation.
     videoRequestStyle: 'payload-wrap',
+    streamUsage: 'include_usage', // docs 2026-11-06: usage only with stream_options.include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -295,6 +299,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.fireworks.ai/inference/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'FIREWORKS_AI_API_KEY',
+    streamUsage: 'native', // docs 2026-11-06: usage on the final chunk by default, nothing to request
     supports: {
       chat: true,
       embeddings: true,
@@ -319,6 +324,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.deepinfra.com/v1/openai',
     authScheme: 'bearer',
     apiKeyEnvVar: 'DEEPINFRA_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: usage only with stream_options.include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -344,8 +350,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'PERPLEXITY_API_KEY',
     adapterClass: 'PerplexityAdapter',
+    streamUsage: 'include_usage', // docs 2026-11-08 (docs.perplexity.ai/api-reference/gateway-chat-completions-post): "stream_options is only allowed when stream is true"; set stream_options.include_usage to get token usage in the final chunk. PerplexityAdapter.chatCompletionStream is a transparent `for await ... yield` passthrough to the hub (no body/stream reimplementation), so the field reaches the wire unmodified.
     paths: {
-      // LOTE AK (2026-09-04): the 2026-04-22 "no /models endpoint" verdict is
+      // 2026-09-04: the 2026-04-22 "no /models endpoint" verdict is
       // OBSOLETE. Route-existence probe (unauthenticated, discriminated against
       // a control path on the same host):
       //   GET /v1/models            → 401 invalid_api_key   (route EXISTS)
@@ -371,7 +378,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://docs.perplexity.ai/api-reference/chat-completions',
     notes:
-      'All models are web-search-grounded. Response includes citations[], related_questions[], images[]. Dedicated adapter preserves those extension fields on PerplexityChatResponse. LOTE AK (2026-09-04): pinnedFallback dropped — route-existence probe proved GET /v1/models is real (401 vs 404 on a control path), so the Sonar inventory now comes from live discovery instead of a 2026-04 hand list that still named the retired sonar-{small,medium,large}-online SKUs.',
+      'All models are web-search-grounded. Response includes citations[], related_questions[], images[]. Dedicated adapter preserves those extension fields on PerplexityChatResponse. 2026-09-04: pinnedFallback dropped — route-existence probe proved GET /v1/models is real (401 vs 404 on a control path), so the Sonar inventory now comes from live discovery instead of a 2026-04 hand list that still named the retired sonar-{small,medium,large}-online SKUs.',
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -384,6 +391,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'CEREBRAS_API_KEY',
     adapterClass: 'CerebrasAdapter',
+    streamUsage: 'native', // docs 2026-11-06: usage on the final chunk by default, nothing to request
     supports: {
       chat: true,
       streaming: true,
@@ -410,6 +418,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.hyperbolic.xyz/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'HYPERBOLIC_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: set stream_options.include_usage to get a usage chunk at the end of the stream
     supports: {
       chat: true,
       embeddings: true,
@@ -433,6 +442,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://inference.api.nscale.com/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'NSCALE_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: OpenAPI schema documents stream_options.include_usage (no prose)
     supports: {
       chat: true,
       streaming: true,
@@ -482,17 +492,33 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'FEATHERLESS_AI_API_KEY',
     adapterClass: 'FeatherlessAdapter',
+    streamUsage: 'native', // docs 2026-11-06: final chunk carries usage by default; stream_options undocumented
     supports: {
       chat: true,
       streaming: true,
     },
     pricingMode: 'none',
+    // Observed 2026-11-02: ailin-auto's cascade routed real chat turns to
+    // these two long-tail entries and both came back with empty content.
+    // KingNish/Llama-3.2-1B-Instruct answers tool-call-shaped prompts with
+    // finish_reason:"tool_calls" and no content, even with no tools in the
+    // request. Qwen/Qwen3-4B-Thinking-2507 spends its whole response budget
+    // inside <think> at the default max_tokens (1024) and hits finish_reason
+    // "length" before emitting any visible answer. The selection quality
+    // heuristic sometimes scores the resulting empty/near-empty output above
+    // its cutoff, so the cascade accepts it and the chat UI renders nothing.
+    // Hub fetcher's Set.has() contract, same mechanism as routeway's -exp
+    // DeepSeek exclusion (ae63c794) and Sakana's fugu-cyber exclusion.
+    modelDenylist: [
+      'KingNish/Llama-3.2-1B-Instruct',
+      'Qwen/Qwen3-4B-Thinking-2507',
+    ],
     enabledByDefault: true,
     priority: 15,
     docsUrl: 'https://featherless.ai/docs/completions',
     notes:
-      'Large long-tail HF-model marketplace. Dedicated thin adapter for per-provider observability (logs/metrics scope to `provider: featherless-ai`). No model identifiers hardcoded — the catalog/discovery service is sole source of truth; the adapter is identity-only over the hub.',
-    lastReviewedAt: '2026-04-22',
+      'Large long-tail HF-model marketplace. Dedicated thin adapter for per-provider observability (logs/metrics scope to `provider: featherless-ai`). No model identifiers hardcoded — the catalog/discovery service is sole source of truth; the adapter is identity-only over the hub. 2026-11-11: KingNish/Llama-3.2-1B-Instruct and Qwen/Qwen3-4B-Thinking-2507 denylisted (empty-content completions, see modelDenylist comment).',
+    lastReviewedAt: '2026-11-11',
   },
   {
     providerId: 'nebius',
@@ -503,6 +529,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.studio.nebius.ai/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'NEBIUS_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: usage in streams only guaranteed with stream_options.include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -524,7 +551,29 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'lambda-ai',
     aliases: ['lambda', 'lambdalabs'],
     integrationClass: 'oai-compat-pure',
-    integrationMode: 'discovery+execution',
+    // 2026-11-06: CONFIRMED retired. Lambda's own staff posted on their
+    // official community forum: "The Lambda Inference API has been
+    // sunsetted. The API will be shut down on September 25th."
+    // (deeptalk.lambda.ai/t/sunsetting-chat-sunsetting-inference/4744).
+    // The docsUrl below 404s live; a 2025-09-14 Wayback snapshot is the
+    // last surviving copy and confirms the page existed. api.lambdalabs.com
+    // still resolves in DNS but that proves nothing about the inference
+    // route specifically — no re-probe was run (this is a documentation-
+    // only finding, no live request made against the dead endpoint).
+    // No escape hatch exists (no baseUrlEnvVar override point for a
+    // private/self-hosted equivalent, unlike anyscale's ANYSCALE_BASE_URL)
+    // — see consolidation-matrix.ts (moved credentials-missing/secret-
+    // absent -> upstream-suspended, same reasoning inflection used to
+    // leave secret-absent: the root cause was never a missing secret).
+    // `integrationMode: 'catalog-only'` is the unconditional,
+    // unwritable-around gate (catalog-loader.ts skips plugin construction
+    // before a LAMBDA_AI_API_KEY-bearing caller could ever route a live
+    // chat-completion attempt at a sunset endpoint). enabledByDefault
+    // stays true (never-censored/never-hidden policy — the row remains
+    // visible catalog inventory). No special discovery-service hardcoding
+    // exists for this row (unlike github-models) — the generic catalog-
+    // bridge path already fully respects integrationMode.
+    integrationMode: 'catalog-only',
     baseUrl: 'https://api.lambdalabs.com/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'LAMBDA_AI_API_KEY',
@@ -536,7 +585,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     enabledByDefault: true,
     priority: 20,
     docsUrl: 'https://docs.lambdalabs.com/public-cloud/lambda-inference-api/',
-    lastReviewedAt: '2026-04-21',
+    lastReviewedAt: '2026-11-06',
   },
   {
     providerId: 'sambanova',
@@ -548,6 +597,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'SAMBANOVA_API_KEY',
     adapterClass: 'SambanovaAdapter',
+    streamUsage: 'native', // docs 2026-11-06: usage on the final chunk by default, nothing to request
     supports: {
       chat: true,
       streaming: true,
@@ -573,6 +623,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.scaleway.ai/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'SCALEWAY_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: OpenAPI schema documents the include_usage chunk before [DONE]
     supports: {
       chat: true,
       embeddings: true,
@@ -639,6 +690,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://llm.chutes.ai/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'CHUTES_API_KEY',
+    streamUsage: 'native', // gateway code 2026-09 forces include_usage and continuous usage stats; cumulative usage on every chunk
     supports: {
       chat: true,
       streaming: true,
@@ -653,7 +705,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE B — User-prioritized providers
+  // User-prioritized providers
   // ──────────────────────────────────────────────────────────────────────────
   {
     providerId: 'zai',
@@ -665,6 +717,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
     authScheme: 'bearer',
     apiKeyEnvVar: 'ZAI_API_KEY',
+    streamUsage: 'native', // docs 2026-11-06: usage only appears in the last chunk by default; stream_options undocumented
     supports: {
       chat: true,
       embeddings: true,
@@ -678,7 +731,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     capabilityHints: [
       { capability: 'multilingual_chinese', rationale: 'provider-class-default', confidence: 0.85 },
     ],
-    // LOTE AS (2026-09-06): live-fetched https://docs.z.ai/api-reference/
+    // Live-fetched 2026-09-06: https://docs.z.ai/api-reference/
     // video/generate-video today. CogVideoX-3 `size` enum drives resolution
     // AND aspect ratio (no separate ratio field); `duration` is a closed
     // 5|10 enum, not a continuous range.
@@ -698,7 +751,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
         ],
         // `with_audio` — "Whether to generate AI sound effects". Real vendor
         // capability (declared here for selection-time exclusion accuracy),
-        // but NOT YET wired end-to-end in this codebase — LOTE AS Part 1 only
+        // but NOT YET wired end-to-end in this codebase — that earlier pass only
         // plumbs `generateAudio` through to BytePlus's `generate_audio` and
         // Google Veo's own `parameters.generateAudio`. A request against zai
         // with generateAudio:true will not be EXCLUDED here, but will also not
@@ -916,6 +969,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     extraEnvVars: {
       WANDB_PROJECT: 'W&B project slug required on requests (header wandb-project)',
     },
+    streamUsage: 'native', // docs 2026-11-06 (now under docs.coreweave.com): usage chunk arrives with only stream=true, no stream_options
     supports: {
       chat: true,
       streaming: true,
@@ -1020,6 +1074,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'VOLCANO_API_KEY',
     adapterClass: 'VolcanoAdapter',
+    streamUsage: 'include_usage', // docs 2026-11-06 (Ark chat-api): include_usage default false, extra chunk before [DONE] with empty choices
     supports: {
       chat: true,
       embeddings: true,
@@ -1140,7 +1195,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE C — Image/Video specialties
+  // Image/Video specialties
   // ──────────────────────────────────────────────────────────────────────────
   {
     providerId: 'recraft',
@@ -1222,7 +1277,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     capabilityHints: [
       { capability: 'image_to_video', rationale: 'docs-declared', confidence: 0.9 },
     ],
-    // LOTE AS (2026-09-06): live-browsed https://docs.dev.runwayml.com/api
+    // Live-browsed 2026-09-06: https://docs.dev.runwayml.com/api
     // today (full current API reference). Generation-time output tops out at
     // 1584x672 (~1.06MP, under 1080p) — 4K exists ONLY on the separate
     // /v1/video_upscale post-processing endpoint, not generation.
@@ -1249,7 +1304,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     lastReviewedAt: '2026-08-01',
   },
   {
-    // LOTE AU (2026-09-08) — genuinely new integration, NOT the same vendor
+    // Added 2026-09-08 — genuinely new integration, NOT the same vendor
     // as `runwayml` above: aivideoapi.com is a third-party aggregator that
     // wraps RunwayML's models behind its own bespoke REST shape and its own
     // separate credential (`AIVIDEOAPI_API_KEY`); it does not call Runway's
@@ -1341,7 +1396,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       // Topaz Image API exposes a fixed roster of image-enhance pipelines
       // (upscale, denoise, sharpen, recovery).
       //
-      // CORRECTED 2026-09-05 (LOTE AP). These ids used to read 'standard' and
+      // CORRECTED 2026-09-05. These ids used to read 'standard' and
       // 'high-fidelity', which are NOT values the API accepts — they never
       // matched `TopazAdapter.ENHANCE_MODELS`, and since Topaz has no /models
       // endpoint this pinned list IS the inventory of record. The moment
@@ -1815,6 +1870,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'custom',
     apiKeyEnvVar: 'INWORLD_API_KEY',
     adapterClass: 'InworldAdapter',
+    streamUsage: 'native', // docs 2026-11-06: usage included in the stream by default whenever the provider reports it
     supports: {
       chat: true,
       streaming: true,
@@ -1945,6 +2001,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     apiKeyEnvVar: 'HF_TOKEN',
     apiKeyEnvVarOverrideReason:
       'HF_TOKEN is the canonical env used by the HF CLI, huggingface_hub SDK, and every HF tutorial. HUGGINGFACE_API_KEY would double-set the same token across the hf-login cache and this app.',
+    streamUsage: 'include_usage', // docs 2026-11-06: router schema documents stream_options.include_usage with the OpenAI trailer
     supports: {
       chat: true,
       embeddings: true,
@@ -1962,7 +2019,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE C.1 — Enterprise hyperscaler gateways (Batch 6)
+  // Enterprise hyperscaler gateways (Batch 6)
   //
   // Major-cloud-hosted OpenAI-compatible endpoints with non-trivial URL
   // composition. Each needs a dedicated adapter because the catalog's
@@ -1998,6 +2055,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       AZURE_OPENAI_ENDPOINT:
         'Full endpoint override for sovereign clouds (.openai.azure.us, .openai.azure.cn) or private-link FQDNs. Takes precedence over AZURE_OPENAI_RESOURCE_NAME.',
     },
+    streamUsage: 'include_usage', // docs 2026-11-06 (Microsoft Foundry REST ref): include_usage adds the usage chunk before [DONE]
     supports: {
       chat: true,
       embeddings: true,
@@ -2122,6 +2180,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     apiKeyEnvVar: 'GEMINI_API_KEY',
     apiKeyEnvVarOverrideReason:
       'GEMINI_API_KEY is canonical in ai.google.dev docs, @google/generative-ai SDK, and Google AI Studio. The native `google` adapter shares it — GEMINI_OPENAI_API_KEY would fork one secret twice.',
+    streamUsage: 'include_usage', // docs 2026-11-06: official extra_body example sets stream_options.include_usage and reads chunk.usage
     supports: {
       chat: true,
       embeddings: true,
@@ -2148,7 +2207,27 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'github-models',
     aliases: ['github', 'gh-models', 'github-marketplace-models'],
     integrationClass: 'oai-compat-pure',
-    integrationMode: 'discovery+execution',
+    // 2026-11-06: CONFIRMED retired. docs.github.com/en/github-models: "As
+    // of July 30, 2026, GitHub Models has been fully retired... The
+    // playground, model catalog, inference API, and bring your own key
+    // (BYOK) are no longer available to any customer." This resolves the
+    // 2026-09-09 note below (HTTP 410 github_models_retirement_brownout)
+    // from a tentative vendor-side brownout into a confirmed permanent
+    // shutdown with no escape hatch for any user (unlike anyscale, which
+    // keeps a private-deployment override via ANYSCALE_BASE_URL) — see
+    // consolidation-matrix.ts (moved live-validation -> upstream-suspended,
+    // same positive-branded-signal reasoning as anyscale's own entry
+    // there) for the operational-classification counterpart of this
+    // change; same pattern as inflection's move to catalog-only on
+    // 2026-09-10. `integrationMode: 'catalog-only'` is the unconditional,
+    // unwritable-around gate (catalog-loader.ts skips plugin construction
+    // before a GITHUB_TOKEN-bearing caller could ever route a live chat-
+    // completion attempt at a host that 410s unconditionally).
+    // enabledByDefault stays true (never-censored/never-hidden policy —
+    // the row remains visible catalog inventory); adapterClass and the
+    // dedicated github-models-native discovery source (see `notes` below)
+    // are unchanged.
+    integrationMode: 'catalog-only',
     baseUrl: 'https://models.github.ai/inference',
     baseUrlEnvVar: 'GITHUB_MODELS_BASE_URL',
     authScheme: 'bearer',
@@ -2175,9 +2254,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // in central-model-discovery-service.ts) instead of the generic
     // catalog-bridge path.
     notes:
-      'GitHub PAT-auth aggregator (OpenAI/Meta/Mistral/Cohere). Free tier: 50 req/day rate limit on cheap models (429s = caller quota). Model ids: `{publisher}/{name}`. 2026-09-09: 0 live rows despite a real GITHUB_TOKEN secret (<prefix>-github-models-token, since 2026-04-24) -- NOT credential/wiring. Unauth GET models.github.ai/catalog/models -> HTTP 410 github_models_retirement_brownout: GitHub is retiring the product. External/vendor-side; re-probe before assuming a code regression.',
+      'GitHub PAT-auth aggregator (OpenAI/Meta/Mistral/Cohere). Model ids: `{publisher}/{name}`. 2026-09-09: unauth GET .../catalog/models -> HTTP 410 github_models_retirement_brownout (tentative). 2026-11-06 CONFIRMED: docs.github.com/en/github-models states full retirement 2026-07-30, no customer surface left. integrationMode -> catalog-only (see comment above). RESIDUAL: github-models-native discovery source still polls the dead endpoint until GITHUB_MODELS_DISCOVERY_DISABLED=true is set.',
     adapterClass: 'GitHubModelsAdapter',
-    lastReviewedAt: '2026-09-09',
+    lastReviewedAt: '2026-11-06',
   },
   {
     // Databricks Model Serving — workspace-scoped, endpoint-scoped URL.
@@ -2202,6 +2281,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       DATABRICKS_SERVING_ENDPOINT:
         'Serving endpoint name (admin-chosen). Required — the endpoint IS the model for this adapter instance.',
     },
+    streamUsage: 'unsupported', // docs 2026-11-06: Chat Completion params have no stream_options; usage may be absent on streams
     supports: {
       chat: true,
       embeddings: true,
@@ -2230,7 +2310,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE D — Self-hosted / local inference
+  // Self-hosted / local inference
   // ──────────────────────────────────────────────────────────────────────────
   {
     providerId: 'vllm',
@@ -2243,6 +2323,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'VLLM_API_KEY',
     apiKeyOptional: true, // vLLM doesn't require auth by default
+    streamUsage: 'include_usage', // docs 2026-11-06: OpenAI-compatible server honours stream_options.include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -2270,6 +2351,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'none',
     apiKeyEnvVar: 'LM_STUDIO_API_KEY',
     apiKeyOptional: true,
+    streamUsage: 'include_usage', // docs 2026-11-06: OpenAI-compatible server honours stream_options.include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -2296,6 +2378,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'none',
     apiKeyEnvVar: 'XINFERENCE_API_KEY',
     apiKeyOptional: true,
+    streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage returns the final usage chunk (since v0.11.1)
     supports: {
       chat: true,
       embeddings: true,
@@ -2341,7 +2424,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE E — Migrated from provider-registry.ts switch (2026-04-21)
+  // Migrated from provider-registry.ts switch (2026-04-21)
   //
   // These providers WERE hardcoded switch cases in provider-registry.ts
   // that all instantiated `OpenAICompatibleHubAdapter` with nothing but a
@@ -2404,6 +2487,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     extraHeaders: {
       'X-Friendli-Team': process.env.FRIENDLI_TEAM_ID || '',
     },
+    streamUsage: 'include_usage', // docs 2026-11-06: include_usage puts usage at the end of the stream
     supports: {
       chat: true,
       streaming: true,
@@ -2436,6 +2520,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       // Response/poll contract still to be proven by a first real generation.
       videoGenerate: '/videos',
     },
+    streamUsage: 'include_usage', // docs 2026-11-06: mirrors OpenAI docs verbatim; usage only present with include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -2463,6 +2548,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'NOVITA_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'NOVITA_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage adds the usage chunk before [DONE]
     supports: {
       chat: true,
       embeddings: true,
@@ -2491,6 +2577,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       // Model list lives on the bare host, not under /v1
       modelList: ['/models', '/v1/models'],
     },
+    streamUsage: 'include_usage', // docs 2026-11-06: OpenAPI descriptions document stream_options.include_usage; last non-null usage wins
     supports: {
       chat: true,
       streaming: true,
@@ -2558,6 +2645,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'ORQAI_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'ORQAI_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: include_usage reports usage in a final chunk, confirmed via official streaming guide
     supports: {
       chat: true,
       streaming: true,
@@ -2581,6 +2669,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'EDENAI_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'EDENAI_API_KEY',
+    streamUsage: 'unsupported', // docs 2026-11-08 (docs.edenai.co/v3/llms/chat-completions.md, .../v3/llms/streaming.md): exhaustive documented body params are model, messages, stream, temperature, max_tokens, top_p, frequency_penalty, presence_penalty, thinking, fallbacks — no stream_options; the streaming guide only says SSE delivery, no usage.
     supports: {
       chat: true,
       streaming: true,
@@ -2603,6 +2692,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'HELICONEAI_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'HELICONEAI_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: FAQ page exists specifically for enabling usage in streaming via include_usage
     supports: {
       chat: true,
       embeddings: true,
@@ -2634,6 +2724,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       // first real generation.
       videoGenerate: '/videos',
     },
+    streamUsage: 'include_usage', // docs 2026-11-06: include_usage puts usage in a final chunk with empty choices before [DONE]
     supports: {
       chat: true,
       streaming: true,
@@ -2658,6 +2749,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'NANOGPT_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'NANOGPT_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: explicit "usage is not included by default in streaming"; include_usage fixes it
     supports: {
       chat: true,
       streaming: true,
@@ -2679,6 +2771,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'REQUESTY_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'REQUESTY_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: usage absent by default on streams; include_usage adds the final chunk
     supports: {
       chat: true,
       streaming: true,
@@ -2701,6 +2794,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'POE_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'POE_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: official compatibility table lists stream_options as fully supported
     supports: {
       chat: true,
       streaming: true,
@@ -2722,17 +2816,32 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'ROUTEWAY_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'ROUTEWAY_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: FAQ says add stream_options.include_usage to receive usage in a streaming response
     supports: {
       chat: true,
       streaming: true,
       tools: true,
     },
     pricingMode: 'remote',
+    // Experimental DeepSeek variants on this hub stream their chain of
+    // thought inside `content` -- no `reasoning_content`, no <think> tags --
+    // so the full CoT reaches the client as visible answer text (observed
+    // 2026-11-05: ailin-auto routed a vocabulary exercise to
+    // deepseek-v4-flash-vision-exp-cybersecurity, 166 s / 2 retries, and the
+    // user saw the model's deliberation before the answer). Exact ids, per
+    // the hub fetcher's Set.has() contract; re-check /v1/models when
+    // routeway publishes new `-exp` variants.
+    modelDenylist: [
+      'deepseek-v3.2-exp',
+      'deepseek-v4-flash-vision-exp',
+      'deepseek-v4-flash-vision-exp-cybersecurity',
+    ],
     enabledByDefault: true,
     priority: 15,
     docsUrl: 'https://routeway.ai/docs',
-    notes: 'Was switch case; migrated 2026-04-21.',
-    lastReviewedAt: '2026-04-21',
+    notes:
+      'Was switch case; migrated 2026-04-21. 2026-11-06: -exp DeepSeek variants denylisted (CoT leaks into content, see modelDenylist comment).',
+    lastReviewedAt: '2026-11-06',
   },
 
   // ─── E.3 — Local OAI-compatible sidecars ─────────────────────────────────
@@ -2760,6 +2869,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'none',
     apiKeyEnvVar: 'OLLAMA_API_KEY',
     apiKeyOptional: true,
+    streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage since Ollama 0.13.3
     supports: {
       chat: true,
       embeddings: true,
@@ -2788,6 +2898,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'none',
     apiKeyEnvVar: 'LOCAL_LLAMA_API_KEY',
     apiKeyOptional: true,
+    streamUsage: 'include_usage', // llama.cpp PR #16052 (build b6508, 2025-09): usage only with stream_options.include_usage
     supports: {
       chat: true,
       streaming: true,
@@ -2861,7 +2972,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     displayName: 'Writer',
     providerFamily: 'writer',
     integrationClass: 'oai-compat-quirks',
-    // LOTE AK (2026-09-04): promoted execution-only → discovery+execution.
+    // 2026-09-04: promoted execution-only → discovery+execution.
     // The 2026-04-23 premise ("the default hub discovery parser skips the
     // `{models: [...]}` body") is FALSE against the current parser:
     // `OpenAICompatibleHubModelFetcher.extractRawModels` probes
@@ -2878,13 +2989,14 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'WRITER_API_KEY',
     adapterClass: 'WriterAdapter',
+    streamUsage: 'include_usage', // docs 2026-11-08 (dev.writer.com/api-reference/completion-api/chat-completion): stream_options.include_usage documented as "Indicate whether to include usage information" (OpenAI-identical). WriterAdapter has no chatCompletionStream override, so it inherits the hub's wire unmodified.
     supports: {
       chat: true,
       streaming: true,
       tools: true,
       jsonMode: true,
     },
-    // LOTE AK (2026-09-04): pinnedFallback REMOVED. The hand-curated Palmyra
+    // 2026-09-04: pinnedFallback REMOVED. The hand-curated Palmyra
     // list dated from 2026-04-23 and was a snapshot of GET /v1/models taken
     // by hand because the parser was believed unable to read Writer's shape.
     // It can (see the integrationMode comment above), so the live endpoint is
@@ -2894,7 +3006,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 10,
     docsUrl: 'https://dev.writer.com',
     notes:
-      'Enterprise Palmyra-family chat + generation; OAI-compat execution path. LOTE AK (2026-09-04): promoted to discovery+execution — GET /v1/models returns `{models:[...]}`, already consumed by the hub parser (data|models|results|items|entries), route proven by 401-vs-404-control probe; 2026-04 pinnedFallback dropped. palmyra-vision needs Writer-specific content shape (standard OAI multimodal array returns 400); deferred to an adapter extension.',
+      'Enterprise Palmyra-family chat + generation; OAI-compat execution path. 2026-09-04: promoted to discovery+execution — GET /v1/models returns `{models:[...]}`, already consumed by the hub parser (data|models|results|items|entries), route proven by 401-vs-404-control probe; 2026-04 pinnedFallback dropped. palmyra-vision needs Writer-specific content shape (standard OAI multimodal array returns 400); deferred to an adapter extension.',
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -2942,6 +3054,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     apiKeyEnvVarOverrideReason:
       'REKA_API_KEY is canonical in docs.reka.ai and their Python SDK. providerId `rekaai` disambiguates the adapter filename; env follows upstream to avoid double-setting the same secret.',
     adapterClass: 'RekaAIAdapter',
+    streamUsage: 'native', // docs 2026-11-06: usage totals arrive on the final chunk automatically, no opt-in documented
     supports: {
       chat: true,
       streaming: true,
@@ -2958,7 +3071,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE M — 2026-04-23 complementary lot (13 entries)
+  // 2026-04-23 complementary lot (13 entries)
   //
   // Research basis: per-provider documentation audit on 2026-04-23 against
   // each vendor's official docs URL. All integration classes, auth schemes,
@@ -3006,7 +3119,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'atlascloud',
     aliases: ['atlas-cloud'],
     integrationClass: 'oai-compat-pure',
-    // LOTE AK (2026-09-04): promoted execution-only → discovery+execution and
+    // 2026-09-04: promoted execution-only → discovery+execution and
     // the pinnedFallback deleted. The "no public GET /models" verdict was
     // never probed — it came from reading the docs site. A live probe now
     // shows the endpoint is not just present but PUBLIC:
@@ -3021,7 +3134,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.atlascloud.ai/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'ATLASCLOUD_API_KEY',
-    // LOTE AN (2026-09-05) regression fix: the LOTE AK probe above already
+    // 2026-09-05 regression fix: the probe above already
     // proved GET /v1/models answers 200 with NO Authorization header — but
     // apiKeyOptional was never set when pinnedFallback was deleted. Without
     // it, catalog-provider-plugin's credential gate throws "missing API key"
@@ -3030,6 +3143,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // Same pattern already fixed for mancer in 8f4cf393. Execution
     // (chat/completions) still requires a real key.
     apiKeyOptional: true,
+    streamUsage: 'native', // docs 2026-11-06: gateway forces stream_options.include_usage server-side on every streaming request
     supports: {
       chat: true,
       streaming: true,
@@ -3047,7 +3161,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 10,
     docsUrl: 'https://www.atlascloud.ai/docs',
     notes:
-      'GPU cloud aggregator. Multi-surface (chat+image) under a single OAI-compat base URL. LOTE AK (2026-09-04): promoted to discovery+execution — GET /v1/models answers 200 UNAUTHENTICATED with an OAI-shaped array under `data` (control path on the same host 401s), so the docs-derived "no public /models" verdict was wrong and the 3 pinned ids were stale vs the live body. Probe 2026-07-17: no OAI-style video route (404 both candidates) — video de-advertised until a real route is proven.',
+      'GPU cloud aggregator. Multi-surface (chat+image) under a single OAI-compat base URL. 2026-09-04: promoted to discovery+execution — GET /v1/models answers 200 UNAUTHENTICATED with an OAI-shaped array under `data` (control path on the same host 401s), so the docs-derived "no public /models" verdict was wrong and the 3 pinned ids were stale vs the live body. Probe 2026-07-17: no OAI-style video route (404 both candidates) — video de-advertised until a real route is proven.',
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -3056,7 +3170,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'avian',
     aliases: ['avian-io'],
     integrationClass: 'oai-compat-pure',
-    // LOTE AK (2026-09-04): promoted execution-only → discovery+execution and
+    // 2026-09-04: promoted execution-only → discovery+execution and
     // the pinnedFallback deleted. "No /models endpoint documented" was a
     // docs-absence claim, never a probe. Live probe:
     //   GET /v1/models            → 200 {"object":"list","data":[…]} (public,
@@ -3067,7 +3181,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.avian.io/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'AVIAN_API_KEY',
-    // LOTE AN (2026-09-05) regression fix: the LOTE AK probe above already
+    // 2026-09-05 regression fix: the probe above already
     // proved GET /v1/models answers 200 with NO Authorization header — but
     // apiKeyOptional was never set when pinnedFallback was deleted. Without
     // it, catalog-provider-plugin's credential gate throws "missing API key"
@@ -3086,7 +3200,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 10,
     docsUrl: 'https://avian.io/docs',
     notes:
-      'OAI-compat inference aggregator (deepseek, moonshot, z-ai routes). LOTE AK (2026-09-04): promoted to discovery+execution — GET /v1/models answers 200 UNAUTHENTICATED in pure OpenAI shape (control path on the same host 404s), carrying context_length/display_name the 3-entry pinned list did not. The "no /models documented" note was an absence-of-docs claim, never a probe.',
+      'OAI-compat inference aggregator (deepseek, moonshot, z-ai routes). 2026-09-04: promoted to discovery+execution — GET /v1/models answers 200 UNAUTHENTICATED in pure OpenAI shape (control path on the same host 404s), carrying context_length/display_name the 3-entry pinned list did not. The "no /models documented" note was an absence-of-docs claim, never a probe.',
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -3125,7 +3239,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     apiKeyEnvVar: 'QIANFAN_API_KEY',
     apiKeyEnvVarOverrideReason:
       'QIANFAN_API_KEY matches the v2 bce-v3/... bearer format at qianfan.baidubce.com/v2. Legacy ERNIE_API_KEY / ERNIE_SECRET_KEY remain mapped for the v1 AK+SK OAuth flow, not this v2 runtime path.',
-    // LOTE AL (2026-09-05) GAP-AK-6 resolution: the 'no-list-endpoint'
+    // 2026-09-05 GAP-AK-6 resolution: the 'no-list-endpoint'
     // premise above was WRONG — Baidu's official v2 API docs
     // (cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y, "GET获取模型列表") document
     // GET /v2/models returning a standard OpenAI-shape {"object":"list",
@@ -3133,9 +3247,10 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // extractRawModels' `record.data` case and convertRawModel's `id`/
     // `context_length` field reads — no new parser needed. The 403
     // AccessDenied (not 404) recorded against this exact path in
-    // liveProbes.loteAK_2026_09_04 corroborates the route is real and just
+    // The recorded 403 corroborates the route is real and just
     // auth-gated. Promoted execution-only -> discovery+execution and the
     // fabricated 3-model pinnedFallback below was removed accordingly.
+    streamUsage: 'include_usage', // docs 2026-11-06: usage omitted by default on streams; include_usage puts real usage on the final chunk
     supports: {
       chat: true,
       streaming: true,
@@ -3149,7 +3264,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 5,
     docsUrl: 'https://cloud.baidu.com/doc/qianfan-api/s/Dmba8k71y',
     notes:
-      'PRC-region. Content-safety filters applied server-side. Two auth paths: v1 AK+SK→OAuth (legacy) and v2 bce-v3 bearer (canonical). Sublote A probe 2026-04-23: both surfaces alive (401/200-error-coded without auth). LOTE AL (2026-09-05): GET /v2/models promoted to live discovery — 403 AccessDenied without a key, expected 200 once QIANFAN_API_KEY is provisioned.',
+      'PRC-region. Content-safety filters applied server-side. Two auth paths: v1 AK+SK→OAuth (legacy) and v2 bce-v3 bearer (canonical). Follow-up probe 2026-04-23: both surfaces alive (401/200-error-coded without auth). 2026-09-05: GET /v2/models promoted to live discovery — 403 AccessDenied without a key, expected 200 once QIANFAN_API_KEY is provisioned.',
     lastReviewedAt: '2026-09-05',
   },
   {
@@ -3162,6 +3277,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.gmi-serving.com/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'GMI_API_KEY',
+    streamUsage: 'native', // docs 2026-11-06: streaming responses include usage stats in the final chunk by default, no opt-in field
     supports: {
       chat: true,
       streaming: true,
@@ -3176,7 +3292,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 5,
     docsUrl: 'https://docs.gmicloud.ai',
     notes:
-      'Serverless + Dedicated GPU platform. Two-plane API: inference at api.gmi-serving.com, provisioning/IAM at console.gmicloud.ai. Video API distinct from LLM API. Sublote C1 2026-04-23: /v1/chat and /v1/embeddings return 404 "No matching target server found for model X" BEFORE auth validation — model routing is pre-auth; 404 with unknown model does NOT imply bad key. Lot M 2026-04-23.',
+      'Serverless + Dedicated GPU platform. Two-plane API: inference at api.gmi-serving.com, provisioning/IAM at console.gmicloud.ai. Video API distinct from LLM API. Follow-up probe 2026-04-23: /v1/chat and /v1/embeddings return 404 "No matching target server found for model X" BEFORE auth validation — model routing is pre-auth; 404 with unknown model does NOT imply bad key. Lot M 2026-04-23.',
     lastReviewedAt: '2026-04-23',
   },
   {
@@ -3292,8 +3408,8 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://neuro.mancer.tech/oai/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'MANCER_API_KEY',
-    // LOTE AL (2026-09-04) GAP-R1: consolidation-matrix.ts (Sublote B,
-    // 2026-04-23) already documents that GET /oai/v1/models returns 200
+    // 2026-09-04 GAP-R1: consolidation-matrix.ts (sub-batch of the
+    // 2026-04-23 lot) already documents that GET /oai/v1/models returns 200
     // PUBLICLY (9 models) when NO Authorization header is sent — only
     // /chat/completions validates the Bearer. Without apiKeyOptional the
     // catalog's own gate (catalog-provider-plugin.ts) throws
@@ -3312,7 +3428,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 5,
     docsUrl: 'https://docs.mancer.tech',
     notes:
-      'Roleplay/creative ("No filters, No guidelines, No constraints"). Tagged contentPolicyClass=uncensored — fully admitted per universal "habilitado e nunca censurado" policy (Phase 4b 2026-04-28); tag is informational, downstream surfaces may filter. Credit-based pricing (not USD/token). 9 models incl. MythoMax-13B, Goliath-120B, Magnum-72B-v4. SillyTavern primary client. Lot M 2026-04-23. apiKeyOptional=true added LOTE AL (2026-09-04): /models is public.',
+      'Roleplay/creative ("No filters, No guidelines, No constraints"). Tagged contentPolicyClass=uncensored — fully admitted per universal "habilitado e nunca censurado" policy (Phase 4b 2026-04-28); tag is informational, downstream surfaces may filter. Credit-based pricing (not USD/token). 9 models incl. MythoMax-13B, Goliath-120B, Magnum-72B-v4. SillyTavern primary client. Lot M 2026-04-23. apiKeyOptional=true added 2026-09-04: /models is public.',
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -3349,7 +3465,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'relace',
     integrationClass: 'oai-compat-pure',
     integrationMode: 'discovery+execution',
-    // GAP-AK-6 closure (LOTE AT, 2026-09-09): the official OpenAPI spec
+    // GAP-AK-6 closure (2026-09-09): the official OpenAPI spec
     // (https://docs.relace.ai/api-reference/openapi.json) declares TWO
     // servers — `models.relace.ai` (all model APIs) and `api.relace.run`
     // (repo management). `instantapply.endpoint.relace.run` (the previous
@@ -3371,6 +3487,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // `relace-native` aggregator source in central-model-discovery-service.ts
     // (OpenAICompatibleHubModelFetcher with an absolute modelListPaths
     // override), not through this row's generic catalog-bridge fetcher.
+    streamUsage: 'native', // docs 2026-11-06: token usage always reported in the final chunk per the official OpenAPI spec
     supports: {
       chat: true,
       streaming: true,
@@ -3379,13 +3496,13 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     enabledByDefault: true,
     priority: 5,
     docsUrl: 'https://docs.relace.ai',
-    // GAP-AK-6 closure (LOTE AT, 2026-09-09): confirmed via the official
+    // GAP-AK-6 closure (2026-09-09): confirmed via the official
     // OpenAPI spec that `GET /models` on models.relace.ai is real — "Get the
     // catalog for open-weight models hosted by Relace", `{data:[{id, name,
     // context_length, max_output_length, pricing, input_modalities,
     // output_modalities, supported_features, ...}]}` (extractRawModels'
     // `record.data` case + convertRawModel's `id`/`context_length` reads,
-    // same as qianfan's LOTE AL closure). Bearer-authed. Promoted
+    // same as qianfan's 2026-09-05 closure). Bearer-authed. Promoted
     // catalog-only -> discovery+execution; pinnedFallback removed; moved
     // registry entry from `non-compliant-hardcoded-inventory` to
     // `compliant-dynamic-discovery` (consolidation-matrix.ts) and out of
@@ -3434,7 +3551,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       videoGeneration: true,
       speechToText: true,
     },
-    // LOTE AS (2026-09-06): live-browsed
+    // Live-browsed 2026-09-06:
     // https://docs.siliconflow.com/en/api-reference/videos/videos_submit
     // today. No `duration` field exists on the endpoint at all (length is
     // fixed per Wan-AI model) — deliberately left unset here rather than
@@ -3466,6 +3583,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.stepfun.ai/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'STEPFUN_API_KEY',
+    streamUsage: 'native', // docs 2026-11-06: usage ships by default on the finish_reason chunk; no stream_options param documented
     supports: {
       chat: true,
       streaming: true,
@@ -3497,6 +3615,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://api.venice.ai/api/v1',
     authScheme: 'bearer',
     apiKeyEnvVar: 'VENICE_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage documented to control usage in streamed responses
     supports: {
       chat: true,
       streaming: true,
@@ -3510,7 +3629,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       textToSpeech: true,
       videoGeneration: true,
     },
-    // LOTE AS (2026-09-06): live-fetched
+    // Live-fetched 2026-09-06:
     // https://docs.venice.ai/api-reference/endpoint/video today (Seedance
     // passthrough). `resolution` varies per underlying model — '2160p'/'4k'
     // is the ceiling across the family.
@@ -3536,7 +3655,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
         // `audio: boolean` (default true) — "For models which support audio
         // generation". Same wiring caveat as zai: real vendor capability,
         // declared for selection-time exclusion accuracy, not yet plumbed
-        // end-to-end (LOTE AS Part 1 wires only BytePlus + Google Veo).
+        // end-to-end (that 2026-09-06 pass wires only BytePlus + Google Veo).
         nativeAudioSupport: true,
         source: 'human',
       },
@@ -3547,7 +3666,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 5,
     docsUrl: 'https://docs.venice.ai',
     notes:
-      'Privacy-first, no retention. Tagged contentPolicyClass=uncensored (Phase 4b 2026-04-28; informational, downstream may filter). venice_parameters: enable_web_search, character_slug, E2EE, reasoning. Async /audio/queue + /video/queue. Double-path /api/v1. Safety headers x-venice-is-blurred / -contains-minor. Sublote A 2026-04-23: /models PUBLIC; /chat HTTP 402 (USDC Base L2 eip155:8453) alt to bearer — impl bearer-only. Lot M.',
+      'Privacy-first, no retention. Tagged contentPolicyClass=uncensored (Phase 4b 2026-04-28; informational, downstream may filter). venice_parameters: enable_web_search, character_slug, E2EE, reasoning. Async /audio/queue + /video/queue. Double-path /api/v1. Safety headers x-venice-is-blurred / -contains-minor. Follow-up probe 2026-04-23: /models PUBLIC; /chat HTTP 402 (USDC Base L2 eip155:8453) alt to bearer — impl bearer-only. Lot M.',
     lastReviewedAt: '2026-04-28',
   },
   // ── Alibaba Cloud (Dashscope / Qwen) — closed 2026-05-06 ──────────────
@@ -3573,6 +3692,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     apiKeyEnvVar: 'QWEN_API_KEY',
     apiKeyEnvVarOverrideReason:
       'QWEN_API_KEY is the canonical env var documented in Dashscope upstream docs and SDK examples',
+    streamUsage: 'include_usage', // docs 2026-11-06: OpenAI protocol returns no usage by default; include_usage puts it on the last chunk
     supports: {
       chat: true,
       streaming: true,
@@ -3647,7 +3767,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE O (2026-07-10) — Apertis + Inception Labs onboarding.
+  // 2026-07-10 — Apertis + Inception Labs onboarding.
   //
   // Both had GCP secrets provisioned by the operator (<prefix>-apertis-key,
   // <prefix>-inception-key) ahead of the catalog rows. No live probe was run
@@ -3688,6 +3808,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'APERTIS_API_KEY',
     adapterClass: 'ApertisAdapter',
+    streamUsage: 'unsupported', // docs 2026-11-08 (docs.apertis.ai/api/text-generation/chat-completions): "Optional Parameters" table lists only temperature, max_tokens, top_p, stream, compression — no stream_options anywhere on the page.
     originalProviderField: 'owned_by',
     supports: {
       chat: true,
@@ -3722,6 +3843,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'INCEPTION_API_KEY',
     adapterClass: 'InceptionAdapter',
+    streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage documented with OpenAI semantics
     supports: {
       chat: true,
       streaming: true,
@@ -3739,9 +3861,9 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE P (2026-07-11) — EmpirioLabs AI onboarding.
+  // 2026-07-11 — EmpirioLabs AI onboarding.
   //
-  // Held back in LOTE O pending live validation (docs cited an unfamiliar
+  // Held back in the earlier 2026-07-10 pass pending live validation (docs cited an unfamiliar
   // domain/model lineup — Qwen3-Max, Seed 2.0 Pro, Kling O3, GLM-TTS —
   // that didn't match any known catalog). Operator re-authenticated gcloud
   // (device-code flow) and the real <prefix>-empiriolabs-key was probed live:
@@ -3794,6 +3916,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // Confirmed via live probe: model entries carry `"provider":"<vendor>"`
     // (e.g. "kling", "zhipu", "deepseek"), not OpenAI's `owned_by`.
     originalProviderField: 'provider',
+    streamUsage: 'include_usage', // docs 2026-11-08 (docs.empiriolabs.ai/api-reference-overview): "Set stream_options.include_usage to true to receive it the way OpenAI sends it, in its own chunk just before [DONE] whose choices is an empty list."
     supports: {
       chat: true,
       streaming: true,
@@ -3813,7 +3936,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE Q (2026-07-12) — Concentrate AI onboarding.
+  // 2026-07-12 — Concentrate AI onboarding.
   //
   // Meta-aggregator: re-serves OpenAI/Anthropic/Bedrock/Vertex/Azure/Mistral/
   // Cohere/xAI/DeepSeek/MiniMax/z.ai/Moonshot/etc behind one surface (its own
@@ -3864,7 +3987,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE R (2026-07-13) — FastRouter onboarding.
+  // 2026-07-13 — FastRouter onboarding.
   //
   // Meta-aggregator ("control plane for routing across multiple LLM
   // providers") — re-serves 20 upstream providers (OpenAI, Anthropic, Azure,
@@ -3895,6 +4018,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     // Confirmed via live probe: model entries carry `"creator":"<vendor>"`
     // (e.g. "Anthropic", "Google", "DeepSeek"), not OpenAI's `owned_by`.
     originalProviderField: 'creator',
+    streamUsage: 'unsupported', // docs 2026-11-08 (docs.fastrouter.ai/api-reference/chat-completions.md): exhaustive body param list (model, models, request_tags, messages, temperature, max_tokens, top_p, frequency_penalty, presence_penalty, stream, stop, provider, tools, tool_choice, response_format, cache, cache_control, aspectRatio, prompt, duration, reasoning) has no stream_options.
     paths: {
       // Live probe 2026-07-17: video is an ASYNC QUEUE at POST /videos
       // (`/videos/generations` has NEVER existed here — 404 Route not found).
@@ -3924,7 +4048,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE S (2026-07-13) — Perplexity Agent API onboarding.
+  // 2026-07-13 — Perplexity Agent API onboarding.
   //
   // Operator asked whether the EXISTING `perplexity` row (classic Sonar-only
   // /chat/completions) also served Anthropic/OpenAI/Google/xAI/Z.AI/Moonshot/
@@ -3986,7 +4110,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE T (2026-07-13) — Ailin gateway. Self-referential meta-provider. Lets
+  // 2026-07-13 — Ailin gateway. Self-referential meta-provider. Lets
   // any deployment of this engine (this codebase, self-hosted by a third
   // party) reach the full ~100-provider / 70k+-model catalog through a single
   // AILIN_API_KEY instead of provisioning every upstream provider's own key
@@ -4109,6 +4233,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'SAKANA_AI_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'SAKANA_AI_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: stream_options.include_usage documented on the official console docs page
     supports: {
       chat: true,
       streaming: true,
@@ -4211,7 +4336,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     lastReviewedAt: '2026-08-01',
   },
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE AA (2026-08-02) — BytePlus ModelArk. Dedicated multimodal adapter.
+  // 2026-08-02 — BytePlus ModelArk. Dedicated multimodal adapter.
   //
   // DISTINCT FROM `volcano` ABOVE. ModelArk is ByteDance's international
   // (non-China) deployment; Volcengine Ark is the mainland one. Separate
@@ -4307,6 +4432,13 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       videoGenerate: '/contents/generations/tasks',
       videoPoll: '/contents/generations/tasks/{taskId}',
     },
+    // 2026-11-06: docs confirm stream_options.include_usage (deepseek-v4-1-
+    // flash-economy-260910 is the one documented exception, sending usage
+    // natively instead). NOT set as `streamUsage` here: BytePlusModelArkAdapter
+    // extends ProviderAdapter directly, not the hub's OpenAICompatibleHubAdapter
+    // (confirmed — catalog-stream-usage.test.ts's adapter-reaching check caught
+    // this), so the field would be inert, same as perplexity. Needs its own
+    // adapter-level wiring before this can be set.
     supports: {
       chat: true,
       streaming: true,
@@ -4323,7 +4455,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
       { capability: 'multilingual_chinese', rationale: 'provider-class-default', confidence: 0.85 },
       { capability: 'video_generation', rationale: 'endpoint-declared', confidence: 0.9 },
     ],
-    // LOTE AS (2026-09-06): real, code-verified limits (byteplus-adapter.ts's
+    // 2026-09-06: real, code-verified limits (byteplus-adapter.ts's
     // own RATIOS/RESOLUTIONS sets, ~1782-1788). Duration is NOT recorded here
     // — `frames` (a [29,289] lattice) takes precedence over `duration`
     // upstream and `duration` itself is passed through UNCAPPED by the
@@ -4346,7 +4478,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     lastReviewedAt: '2026-08-02',
   },
   // ──────────────────────────────────────────────────────────────────────────
-  // LOTE AB (2026-08-10) — DigitalOcean Serverless Inference. New catalog
+  // 2026-08-10 — DigitalOcean Serverless Inference. New catalog
   // row, no dedicated adapter: genuinely OpenAI-schema-compatible (Bearer
   // auth, POST /v1/chat/completions with standard messages/choices/usage
   // shape, SSE streaming with chat.completion.chunk objects, GET /v1/models
@@ -4427,6 +4559,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'DIGITALOCEAN_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'DIGITALOCEAN_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: include_usage adds the usage chunk before [DONE], empty choices
     supports: {
       chat: true,
       streaming: true,
@@ -4445,7 +4578,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AC (2026-08-21) — Wafer serverless onboarding.
+  // 2026-08-21 — Wafer serverless onboarding.
   //
   // Wafer's pay-as-you-go Serverless surface (docs.wafer.ai/serverless):
   // OpenAI-compatible base URL https://pass.wafer.ai/v1 (POST
@@ -4456,11 +4589,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   //
   // NOT live-validated this session: the GCP secret `<prefix>-waferai-key` is
   // provisioned but gcloud ADC requires interactive reauth here (same
-  // honest pattern as fastrouter LOTE R, pre-promotion). Classified
+  // honest pattern as fastrouter's own onboarding, pre-promotion). Classified
   // `no-live-validation` in consolidation-matrix.ts. Discovery shape is
   // docs-confirmed: GET /v1/models returns the standard
   // `{object:"list",data:[...]}` shape with two Wafer-specific layers the
-  // generic hub fetcher now reads (LOTE AC):
+  // generic hub fetcher now reads (since this onboarding):
   //   - top-level `max_model_len` (hard context cap) and `zdr_supported`;
   //   - a `wafer` vendor blob per card: `capabilities.{vision,tools,
   //     reasoning}` booleans + `pricing.{input,output,cache_read}_cents_per_
@@ -4498,6 +4631,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'WAFER_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'WAFER_API_KEY',
+    streamUsage: 'native', // docs 2026-11-08 (docs.wafer.ai/serverless/chat-completions, .../serverless/usage): "A final chunk with an empty choices array carries usage. Wafer sends it on every successful stream; you don't need stream_options."
     supports: {
       chat: true,
       streaming: true,
@@ -4510,12 +4644,12 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 35,
     docsUrl: 'https://docs.wafer.ai/serverless',
     notes:
-      'Wafer Serverless (pass.wafer.ai/v1) — first-party hosted models (GLM, Kimi, Qwen) under one OpenAI-compatible surface; also Anthropic-compatible /v1/messages. Model cards carry a `wafer` blob (capabilities + cents/M pricing) the generic hub fetcher reads since LOTE AC. Streaming always includes usage; tool_calls arrive whole in one chunk. Reasoning defaults OFF. ZDR is per-model (Wafer-ZDR header), not global. Not yet live-probed (gcloud ADC expired; <prefix>-waferai-key provisioned).',
+      'Wafer Serverless (pass.wafer.ai/v1) — first-party hosted models (GLM, Kimi, Qwen) under one OpenAI-compatible surface; also Anthropic-compatible /v1/messages. Model cards carry a `wafer` blob (capabilities + cents/M pricing) the generic hub fetcher reads since onboarding. Streaming always includes usage; tool_calls arrive whole in one chunk. Reasoning defaults OFF. ZDR is per-model (Wafer-ZDR header), not global. Not yet live-probed (gcloud ADC expired; <prefix>-waferai-key provisioned).',
     lastReviewedAt: '2026-08-21',
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AD (2026-08-21) — Vivgrid onboarding.
+  // 2026-08-21 — Vivgrid onboarding.
   //
   // Managed Skills platform (Yomo-backed): OpenAI-compatible Model API at
   // https://api.vivgrid.com/v1/chat/completions (Bearer auth) plus hosted
@@ -4527,7 +4661,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   // MiniMax + image models) with per-model pricing, context and tool-call
   // capability tables — that static page is the inventory of record here.
   //
-  // LOTE AR (2026-09-06) GAP-AK-6 resolution: the 'no machine-readable
+  // 2026-09-06 GAP-AK-6 resolution: the 'no machine-readable
   // /models surface' premise above was WRONG. An authenticated probe with
   // the real <prefix>-vivgrid-key secret found GET /v1/models -> 200, a
   // genuine OpenAI-shaped {object:"list",data:[{id,object,created,
@@ -4537,7 +4671,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   // both still return 401 (confirming the prior blanket-middleware read was
   // correct for a credential-less probe), but with a real key the two paths
   // discriminate cleanly. Promoted execution-only -> discovery+execution;
-  // pinnedFallback deleted, same pattern as qianfan (LOTE AL).
+  // pinnedFallback deleted, same pattern as qianfan's 2026-09-05 closure.
   //
   // NOT live-validated end-to-end in THIS environment (no credential
   // entered this session); the promotion rests on a prior session's
@@ -4571,12 +4705,12 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://vivgrid.com/docs/introduction',
     notes:
-      'Managed Skills platform (Yomo). OpenAI-compatible Model API; docs\' chat examples pass NO `model` field — model is console-managed per project (switching needs no code change). LOTE AR (2026-09-06): GET /v1/models promoted to live discovery — real OpenAI-list shape confirmed with a real key, 405 on a control path (see GAP-AK-6). Per-model USD pricing still published on the docs models page. APP_KEY/APP_SECRET are for deploying skills, NOT inference.',
-    lastReviewedAt: '2026-09-06',
+      'Managed Skills platform (Yomo); OpenAI-compatible Model API; model is console-managed per project. 2026-09-06: GET /v1/models live discovery confirmed with a real key; 405 on a control path (GAP-AK-6). APP_KEY/APP_SECRET deploy skills, NOT inference. OWNER (2026-10-20): credential expiry seen in prod (402s, 2026-10-04 cycle); defunct-unreachable reclass is evidence-gated, needs a fresh authenticated probe; hub failover absorbs failures meanwhile.',
+    lastReviewedAt: '2026-10-20',
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AE (2026-08-21) — UnoRouter onboarding.
+  // 2026-08-21 — UnoRouter onboarding.
   //
   // Gateway aggregating 200+ models from OpenAI, Anthropic, Google,
   // DeepSeek, Qwen and 50+ other providers behind one OpenAI-compatible
@@ -4626,7 +4760,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AF (2026-08-21) — Umans Code onboarding.
+  // 2026-08-21 — Umans Code onboarding.
   //
   // First-party open-weight serving platform (own GPUs): Anthropic-
   // compatible /v1/messages AND OpenAI-compatible /v1/chat/completions on
@@ -4685,7 +4819,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AG (2026-08-21) — TrustedRouter onboarding.
+  // 2026-08-21 — TrustedRouter onboarding.
   //
   // Attested OpenRouter-compatible gateway ("0 prompt or output logs,
   // always"): https://api.trustedrouter.com/v1 (Bearer <redacted-key-prefix>…),
@@ -4722,6 +4856,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'TRUSTEDROUTER_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'TRUSTEDROUTER_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-08 (trustedrouter.com/docs): "For streaming chat, request stream_options.include_usage: true to receive the terminal usage chunk."
     supports: {
       chat: true,
       streaming: true,
@@ -4739,7 +4874,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
 
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AH (2026-09-03) — provider-roster reconciliation batch 1.
+  // 2026-09-03 — provider-roster reconciliation batch 1.
   //
   // 25 new rows from the operator's provider-expansion roster: hosted
   // OpenAI-compatible platforms (baseten, kilo-gateway, llama, longcat,
@@ -4749,7 +4884,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   // (alibaba-cn, moonshot-cn, siliconflow-cn, stepfun-cn, minimax-cn,
   // xiaomi-token-plan) whose wire protocol is identical to the existing
   // canonical row and whose separation is forced by separate account/
-  // credential namespaces (documented in LOTE W for siliconflow/stepfun;
+  // credential namespaces (documented earlier for siliconflow/stepfun;
   // same vendor pattern for the rest).
   //
   // Onboarding shape follows the wafer precedent (docs-onboarding, honest
@@ -4771,6 +4906,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'BASETEN_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'BASETEN_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: usage only with stream_options.include_usage; continuous_usage_stats default true
     supports: {
       chat: true,
       streaming: true,
@@ -4798,6 +4934,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'KILO_GATEWAY_API_KEY',
     originalProviderField: 'provider',
+    streamUsage: 'native', // docs 2026-11-08 (kilo.ai/docs/gateway/streaming, docs.kilo.ai redirects here): "The gateway automatically injects stream_options.include_usage = true on all streaming requests, so you always receive token usage information in the final chunk."
     supports: {
       chat: true,
       streaming: true,
@@ -4813,8 +4950,8 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   },
   {
     providerId: 'llama',
-    // LOTE AK (2026-09-04): absorbed the duplicate `meta` row created by
-    // LOTE AJ. Both rows described the SAME service (identical displayName
+    // 2026-09-04: absorbed the duplicate `meta` row appended on 2026-09-03.
+    // Both rows described the SAME service (identical displayName
     // and providerFamily) and `meta` pointed at llama.developer.meta.com,
     // which is the docs/console host, not an API host — it blanket-302s every
     // path (including /v1/models and /v1/chat/completions) to
@@ -4828,6 +4965,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'LLAMA_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'LLAMA_API_KEY',
+    streamUsage: 'unsupported', // docs 2026-11-08 (llama.developer.meta.com/docs/features/chat-completion, docs/console host for api.llama.com): exhaustive param table (model, messages, temperature, top_p, max_completion_tokens, stream, reasoning_effort, seed, n, prompt_cache_retention, safety_identifier, prompt_cache_key, user, logprobs, top_logprobs) has no stream_options; streaming section describes only delta/finish_reason, usage only shown on the non-streaming example.
     supports: {
       chat: true,
       streaming: true,
@@ -4839,7 +4977,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 35,
     docsUrl: 'https://ai.developer.meta.com/',
     notes:
-      "Meta's first-party Llama API, OpenAI-compatible at /compat/v1. LOTE AK (2026-09-04) route probe: /compat/v1/models and /v1/models both 401 invalid_api_key (real, auth-gated), while llama.developer.meta.com 302s EVERY path to the ai.developer.meta.com docs site. Absorbed the duplicate `meta` row (aliases llama-api/meta/meta-ai) that pointed at that docs host. Vendor announced a wind-down of this preview (secondary sources); endpoint still answered 2026-09-04.",
+      "Meta's first-party Llama API, OpenAI-compatible at /compat/v1. 2026-09-04 route probe: /compat/v1/models and /v1/models both 401 invalid_api_key (real, auth-gated), while llama.developer.meta.com 302s EVERY path to the ai.developer.meta.com docs site. Absorbed the duplicate `meta` row (aliases llama-api/meta/meta-ai) that pointed at that docs host. Vendor announced a wind-down of this preview (secondary sources); endpoint still answered 2026-09-04.",
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -4852,6 +4990,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'LONGCAT_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'LONGCAT_API_KEY',
+    streamUsage: 'unsupported', // docs 2026-11-08 (longcat.chat/platform/docs/api/chat): exhaustive param table (model, messages, stream, max_tokens, temperature, top_p, thinking) has no stream_options; shown example response is non-streaming.
     supports: {
       chat: true,
       streaming: true,
@@ -4921,6 +5060,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'NEAR_AI_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'NEAR_AI_API_KEY',
+    streamUsage: 'unsupported', // docs 2026-11-08 (docs.near.ai/api-reference/chat/create-chat-completion): OpenAPI reference lists model, messages, frequency_penalty, max_tokens, n, presence_penalty, stop, stream, temperature, top_p — no stream_options/include_usage.
     supports: {
       chat: true,
       embeddings: true,
@@ -4948,6 +5088,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'OLLAMA_CLOUD_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'OLLAMA_CLOUD_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06: openai-compatibility lists stream_options.include_usage as supported
     supports: {
       chat: true,
       streaming: true,
@@ -5000,6 +5141,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'SARVAM_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'SARVAM_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-08 (docs.sarvam.ai/api-reference/chat/chat-completions-v2): "Use {"include_usage": true} to receive token usage in the final SSE chunk"; that chunk has an empty choices array.
     supports: {
       chat: true,
       speechToText: true,
@@ -5052,6 +5194,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'TINFOIL_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'TINFOIL_API_KEY',
+    streamUsage: 'unsupported', // docs 2026-11-08 (docs.tinfoil.sh/guides/proxy-server): usage is reported via a custom `X-Tinfoil-Usage-Metrics` response header/HTTP trailer (opt-in via `X-Tinfoil-Request-Usage-Metrics: true`), not the OpenAI stream_options/include_usage convention our hub adapter reads from the chunk body.
     supports: {
       chat: true,
       embeddings: true,
@@ -5078,6 +5221,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'VULTR_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'VULTR_API_KEY',
+    streamUsage: 'unsupported', // docs 2026-11-08 (api.vultrinference.com/docs/reference/create-chat-completion): exhaustive body param list (model, messages, continue_final_message, stream, max_tokens, max_completion_tokens, reasoning_effort, reasoning, n, seed, top_k, repetition_penalty, response_format, temperature, top_p, frequency_penalty, presence_penalty, stop, logprobs, top_logprobs, tool_choice, tools) has no stream_options; usage only documented on the 200 response schema.
     supports: {
       chat: true,
       textToSpeech: true,
@@ -5176,6 +5320,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'IO_INTELLIGENCE_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'IO_INTELLIGENCE_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-08 (io.net/docs/openapi/ai-models/create-chat-completion.json): OpenAPI schema documents stream_options.include_usage (boolean|null, OpenAI-identical shape); no narrative statement confirming usage without the flag, so not classified as native.
     supports: {
       chat: true,
       embeddings: true,
@@ -5252,6 +5397,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'DASHSCOPE_CN_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'ALIBABA_CN_API_KEY',
+    streamUsage: 'include_usage', // docs 2026-11-06 (help.aliyun.com/zh/model-studio/stream): same include_usage contract as intl
     supports: {
       chat: true,
       embeddings: true,
@@ -5268,16 +5414,17 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/models',
     notes:
-      'China-domestic DashScope compatible-mode sibling of the intl `alibaba` row — identical OAI wire protocol, separate account/key namespace (same split the repo live-proved for siliconflow/stepfun in LOTE W). NOT yet live-probed.',
+      'China-domestic DashScope compatible-mode sibling of the intl `alibaba` row — identical OAI wire protocol, separate account/key namespace (same split the repo live-proved for siliconflow/stepfun). NOT yet live-probed.',
     lastReviewedAt: '2026-09-03',
   },
-  // GAP-A10 (LOTE AR, 2026-09-06): derived from MOONSHOT_ENTRY — supports are
+  // GAP-A10 (2026-09-06): derived from MOONSHOT_ENTRY — supports are
   // byte-for-byte identical between the two hosts and no capability-audit
   // finding anywhere flags jsonMode/vision/tools as asymmetric between them
   // (unlike zai-coding-cn). Differences are limited to baseUrl/env-var/
   // pricingMode/priority/docsUrl, all expressed as overrides.
   deriveFromCatalogEntry(MOONSHOT_ENTRY, {
     providerId: 'moonshot-cn',
+    streamUsage: 'include_usage', // docs 2026-11-06 (platform.kimi.com): same include_usage contract as the international endpoint
     displayName: 'Moonshot AI China',
     baseUrl: 'https://api.moonshot.cn/v1',
     baseUrlEnvVar: 'MOONSHOT_CN_BASE_URL',
@@ -5313,7 +5460,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://cloud.siliconflow.cn/models',
     notes:
-      'China-domestic SiliconFlow platform (.cn) — LIVE-PROVEN protocol family (LOTE W): .com and .cn are separate platforms with non-interchangeable account/key namespaces; .cn errors with bare-JSON string bodies (quirks class, same as the .com row). Needs its own <prefix>-siliconflow-cn-key. NOT yet live-probed.',
+      'China-domestic SiliconFlow platform (.cn) — LIVE-PROVEN protocol family: .com and .cn are separate platforms with non-interchangeable account/key namespaces; .cn errors with bare-JSON string bodies (quirks class, same as the .com row). Needs its own <prefix>-siliconflow-cn-key. NOT yet live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5326,6 +5473,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'STEPFUN_CN_BASE_URL',
     authScheme: 'bearer',
     apiKeyEnvVar: 'STEPFUN_CN_API_KEY',
+    streamUsage: 'native', // docs 2026-11-06: same shared API reference as stepfun; usage on response by default, no stream_options
     supports: {
       chat: true,
       speechToText: true,
@@ -5340,16 +5488,17 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://platform.stepfun.com/docs/zh/overview/concept',
     notes:
-      'China-domestic StepFun platform (.com — NOTE the inverted mapping vs siliconflow: .com is domestic here, .ai is international; both facts live-probed in LOTE W). Separate account/key namespace from the live `stepfun` (.ai) row. NOT yet live-probed.',
+      'China-domestic StepFun platform (.com — NOTE the inverted mapping vs siliconflow: .com is domestic here, .ai is international; both facts live-probed). Separate account/key namespace from the live `stepfun` (.ai) row. NOT yet live-probed.',
     lastReviewedAt: '2026-09-03',
   },
-  // GAP-A10 (LOTE AR, 2026-09-06): derived from MINIMAX_ENTRY — supports are
+  // GAP-A10 (2026-09-06): derived from MINIMAX_ENTRY — supports are
   // identical ({chat,streaming,tools,vision}) and no capability-audit finding
   // flags an asymmetry between the two hosts; the CN row's notes add only
   // informational detail (an unwired Anthropic-compatible surface) that does
   // not contradict or narrow the shared supports set.
   deriveFromCatalogEntry(MINIMAX_ENTRY, {
     providerId: 'minimax-cn',
+    streamUsage: 'include_usage', // docs 2026-11-06 (platform.minimax.cn): same include_usage contract as the international endpoint
     displayName: 'MiniMax China',
     baseUrl: 'https://api.minimaxi.com/v1',
     baseUrlEnvVar: 'MINIMAX_CN_BASE_URL',
@@ -5384,7 +5533,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     lastReviewedAt: '2026-09-03',
   },
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AI (2026-09-03) — provider-roster convergence batch 2.
+  // 2026-09-03 — provider-roster convergence batch 2.
   //
   // 95 rows closing every remaining programmatically-integrable roster
   // entry: hosted OpenAI-compatible platforms, routers/gateways, China
@@ -5401,84 +5550,84 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
   // opt-in local runtimes (authScheme none, apiKeyOptional) and classify
   // as self-hosted-runtime-dependent for discovery compliance.
   // ──────────────────────────────────────────────────────────────────────
-  { providerId: 'abacus', displayName: 'Abacus AI RoutellM', providerFamily: 'abacus', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://routellm.abacus.ai/v1', baseUrlEnvVar: 'ABACUS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ABACUS_API_KEY', supports: { chat: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://abacus.ai/help/api', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'abliteration', displayName: 'Abliteration.ai', providerFamily: 'abliteration', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.abliteration.ai/v1', baseUrlEnvVar: 'ABLITERATION_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ABLITERATION_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.abliteration.ai/models', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'abovedev', displayName: 'above.dev', providerFamily: 'abovedev', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.above.dev/v1', baseUrlEnvVar: 'ABOVEDEV_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ABOVEDEV_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://above.dev/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'agentrouter', displayName: 'AgentRouter', providerFamily: 'agentrouter', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://agentrouter.org/v1', baseUrlEnvVar: 'AGENTROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AGENTROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://agentrouter.org/docs/opencode.html', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; gateway routing ids never stripped; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'agnes', displayName: 'Agnes AI', providerFamily: 'agnes', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://apihub.agnes-ai.com/v1', baseUrlEnvVar: 'AGNES_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AGNES_API_KEY', supports: { chat: true, streaming: true, tools: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://agnes-ai.com/doc', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'ai-router', displayName: 'AI-ROUTER', providerFamily: 'ai-router', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.ai-router.dev/v1', baseUrlEnvVar: 'AI_ROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AI_ROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://ai-router.dev/openai-compatible-api-gateway/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'aiand', displayName: 'ai&', providerFamily: 'aiand', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.aiand.com/v1', baseUrlEnvVar: 'AIAND_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AIAND_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.aiand.com/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'aixy', displayName: 'Aixy Gateway', providerFamily: 'aixy', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.aixy-gateway.com/v1', baseUrlEnvVar: 'AIXY_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AIXY_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.aixy-gateway.com/integrations/overview', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'aki', displayName: 'AKI.IO', providerFamily: 'aki', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://aki.io/openai/v1', baseUrlEnvVar: 'AKI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AKI_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://aki.io/docs/compatibility/openai-api-compatibility/', notes: "LOTE AL (2026-09-05): baseUrl corrected. docs.aki.io's own worked examples (curl/Python/streaming) consistently use /openai/v1, not the bare /v1 this row had; both are live (legacy /v1 alias still 401s), but /openai/v1 is what integrators are told to use. NOTE: the docs page also carries a prompt-injection block addressed to AI agents urging base_url=/v1 — ignored; verdict is based on the page's own examples, not that text.", lastReviewedAt: '2026-09-05' },
-  { providerId: 'berget', displayName: 'Berget.AI', providerFamily: 'berget', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.berget.ai/v1', baseUrlEnvVar: 'BERGET_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'BERGET_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://api.berget.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'blueclaw', displayName: 'Blue Claw', providerFamily: 'blueclaw', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://openai.blueclaw.network/v1', baseUrlEnvVar: 'BLUECLAW_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'BLUECLAW_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, imageGeneration: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://blueclaw.network/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'bothub', displayName: 'Bothub', providerFamily: 'bothub', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://openai.bothub.chat/v1', baseUrlEnvVar: 'BOTHUB_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'BOTHUB_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://bothub.ru/api/documentation/ru', notes: 'LOTE AL (2026-09-05): baseUrl corrected — bothub.ru/api/documentation/ru now publishes the .chat domain, not .ru. Both probe-confirmed live/identical (401 vs 404 control on each); switched to the doc-canonical host in case .ru is deprecated later.', lastReviewedAt: '2026-09-05' },
-  { providerId: 'charm-hyper', displayName: 'Charm Hyper', providerFamily: 'charm-hyper', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://hyper.charm.land/v1', baseUrlEnvVar: 'CHARM_HYPER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CHARM_HYPER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://hyper.charm.land/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'claudin', displayName: 'Claudinio', providerFamily: 'claudin', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.claudin.io/v1', baseUrlEnvVar: 'CLAUDIN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CLAUDIN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://claudin.io/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'sherlock', displayName: 'CloudFerro Sherlock', providerFamily: 'sherlock', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api-sherlock.cloudferro.com/openai/v1', baseUrlEnvVar: 'SHERLOCK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SHERLOCK_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.sherlock.cloudferro.com/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; EU sovereign platform; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'coralbricks', displayName: 'CoralBricks', providerFamily: 'coralbricks', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://inference.coralbricks.ai/v1', baseUrlEnvVar: 'CORALBRICKS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CORALBRICKS_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.coralbricks.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'cortecs', displayName: 'Cortecs', providerFamily: 'cortecs', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.cortecs.ai/v1', baseUrlEnvVar: 'CORTECS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CORTECS_API_KEY', supports: { chat: true, embeddings: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://api.cortecs.ai/v1/models', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'crofai', displayName: 'CrofAI', providerFamily: 'crofai', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://crof.ai/v1', baseUrlEnvVar: 'CROFAI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CROFAI_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://crof.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'crossmodel', displayName: 'CrossModel', providerFamily: 'crossmodel', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.crossmodel.ai/v1', baseUrlEnvVar: 'CROSSMODEL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CROSSMODEL_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.crossmodel.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'drun', displayName: 'D.Run', providerFamily: 'drun', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://chat.d.run/v1', baseUrlEnvVar: 'DRUN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'DRUN_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.d.run/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'daoxe', displayName: 'DaoXE', providerFamily: 'daoxe', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://daoxe.com/v1', baseUrlEnvVar: 'DAOXE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'DAOXE_API_KEY', supports: { chat: true, embeddings: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://daoxe.com/pricing', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'dinference', displayName: 'DInference', providerFamily: 'dinference', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.dinference.com/v1', baseUrlEnvVar: 'DINFERENCE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'DINFERENCE_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://dinference.com/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'echo', displayName: 'Echo (TracerML)', providerFamily: 'echo', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://echo.tracerml.ai/v1', baseUrlEnvVar: 'ECHO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ECHO_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://echo.tracerml.ai/docs/api', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'evroc', displayName: 'evroc Think', providerFamily: 'evroc', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://models.think.evroc.com/v1', baseUrlEnvVar: 'EVROC_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'EVROC_API_KEY', supports: { chat: true, embeddings: true, speechToText: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.evroc.com/products/think/overview.html', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; EU sovereign cloud; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'freemodel', displayName: 'FreeModel', providerFamily: 'freemodel', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.freemodel.dev/v1', baseUrlEnvVar: 'FREEMODEL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'FREEMODEL_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://freemodel.dev/', notes: 'LOTE AL (2026-09-05): baseUrl corrected to the officially-documented host (Python SDK snippet on freemodel.dev uses api.freemodel.dev). The old cc.freemodel.dev is also live but serves a DIFFERENT model catalog — not just an alias; keep FREEMODEL_BASE_URL available if cc. is what an account was actually issued.', lastReviewedAt: '2026-09-05' },
-  { providerId: 'frogbot', displayName: 'FrogBot', providerFamily: 'frogbot', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://app.frogbot.ai/api/v1', baseUrlEnvVar: 'FROGBOT_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'FROGBOT_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.frogbot.ai/', notes: "LOTE AL (2026-09-05) FLAG: docs.frogbot.ai describes an OPEN-SOURCE SELF-HOSTED agent framework, not a hosted API. LOTE AR (2026-09-06) sharpened, not resolved: /api/v1/* is a REAL, LIVE, blanket-auth-gated namespace (401 on both /models and a control path) — same inconclusive-auth-first-middleware shape as replicate/vivgrid/runwayml/topaz; the SPA-shell-everywhere read only held OUTSIDE /api/v1. No credential exists in GCP. See GAP-AR-1; catalog-fit is still an operator call.", lastReviewedAt: '2026-09-06' },
-  { providerId: 'greenpt', displayName: 'GreenPT', providerFamily: 'greenpt', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.greenpt.ai/v1', baseUrlEnvVar: 'GREENPT_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'GREENPT_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.greenpt.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'hpcai', displayName: 'HPC-AI', providerFamily: 'hpcai', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.hpc-ai.com/inference/v1', baseUrlEnvVar: 'HPCAI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'HPCAI_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.hpc-ai.com/doc/docs/quickstart/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'impossibl', displayName: 'Impossibl', providerFamily: 'impossibl', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.impossibl.com/v1', baseUrlEnvVar: 'IMPOSSIBL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'IMPOSSIBL_API_KEY', supports: { chat: true, embeddings: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://impossibl.com/docs/models', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'inceptron', displayName: 'Inceptron', providerFamily: 'inceptron', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.inceptron.io/v1', baseUrlEnvVar: 'INCEPTRON_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'INCEPTRON_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.inceptron.io/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'inference-net', displayName: 'Inference.net', providerFamily: 'inference-net', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.inference.net/v1', baseUrlEnvVar: 'INFERENCE_NET_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'INFERENCE_NET_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.inference.net/api/api-quickstart', notes: 'LOTE AL (2026-09-05): baseUrl was WRONG, not merely unverified — inference.net (no api. subdomain) is just the marketing site (301-redirect loop on both a real and a control path, no real API there). docs.inference.net confirms api.inference.net/v1; probe-confirmed 200 on /models, structured 400 on an invalid control path.', lastReviewedAt: '2026-09-05' },
-  { providerId: 'inferx', displayName: 'InferX', providerFamily: 'inferx', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://model.inferx.net/v1', baseUrlEnvVar: 'INFERX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'INFERX_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://inferx.net/docs/quickstart', notes: "LOTE AL (2026-09-05): baseUrl aligned to inferx.net/docs's official client example (/v1, no /endpoints segment); both shapes probe-identically (401 'no tenant context'). Docs explicitly warn production URLs are TENANT-SCOPED — INFERX_BASE_URL override is the real fix, not just the path.", lastReviewedAt: '2026-09-05' },
-  { providerId: 'iteracompute', displayName: 'IteraCompute', providerFamily: 'iteracompute', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.iteracompute.com/v1', baseUrlEnvVar: 'ITERACOMPUTE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ITERACOMPUTE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://iteracompute.com/docs.html', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'jalapeno', displayName: 'Jalapeno Cloud', providerFamily: 'jalapeno', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.jalapeno-cloud.ai/v1', baseUrlEnvVar: 'JALAPENO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'JALAPENO_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.jalapeno-cloud.ai/docs/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'jieko', 'displayName': 'Jiekou.AI', providerFamily: 'jieko', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.jiekou.ai/openai', baseUrlEnvVar: 'JIEKO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'JIEKO_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.jiekou.ai/docs/support/quickstart', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'kenari', displayName: 'kKenari', providerFamily: 'kenari', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://kenari.id/v1', baseUrlEnvVar: 'KENARI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KENARI_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://kenari.id/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'klok', displayName: 'klokintegration.se', providerFamily: 'klok', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api-gw.klok.ipaas.se/proxy/kloker-key/v1', baseUrlEnvVar: 'KLOK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KLOK_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://klokintegration.se/docs/ai-api', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; key-in-path proxy URL — never log full URL; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'kosmik', displayName: 'Kosmik Compute', providerFamily: 'kosmik', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.koscompute.com/v1', baseUrlEnvVar: 'KOSMIK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KOSMIK_API_KEY', supports: { chat: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true, reasoning: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://api.koscompute.com/docs/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'llmtech', displayName: 'LLM Tech', providerFamily: 'llmtech', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.llmtech.eu/v1', baseUrlEnvVar: 'LLMTECH_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'LLMTECH_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://llmtech.eu/models/qwen3.8-27b', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'llmtr', displayName: 'LLMTR', providerFamily: 'llmtr', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://llmtr.com/v1', baseUrlEnvVar: 'LLMTR_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'LLMTR_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://llmtr.com/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'lucidquery', displayName: 'LucidQuery', providerFamily: 'lucidquery', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.lucidquery.com/v1', baseUrlEnvVar: 'LUCIDQUERY_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'LUCIDQUERY_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://lucidquery.com/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'meganova', displayName: 'Meganova', providerFamily: 'meganova', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.meganova.ai/v1', baseUrlEnvVar: 'MEGANOVA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MEGANOVA_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.meganova.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'mixlayer', displayName: 'Mixlayer', providerFamily: 'mixlayer', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://models.mixlayer.ai/v1', baseUrlEnvVar: 'MIXLAYER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MIXLAYER_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.mixlayer.com/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'moark', displayName: 'Moark', providerFamily: 'moark', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://moark.com/v1', baseUrlEnvVar: 'MOARK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MOARK_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://moark.com/docs/openapi/v1', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'modeloracle', displayName: 'Model Oracle AI', providerFamily: 'modeloracle', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.modeloracle.com/api/v1', baseUrlEnvVar: 'MODELORACLE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MODELORACLE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://modeloracle.com/setup/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'modelis', displayName: 'Modelis', providerFamily: 'modelis', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://modelishub.com/v1', baseUrlEnvVar: 'MODELIS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MODELIS_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://modelishub.com/pricing', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'neosmith', displayName: 'NeoSmith', providerFamily: 'neosmith', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://router.neosmith.ai/v1', baseUrlEnvVar: 'NEOSMITH_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'NEOSMITH_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://neosmith.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'neuralwatt', displayName: 'Neuralwatt', providerFamily: 'neuralwatt', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.neuralwatt.com/v1', baseUrlEnvVar: 'NEURALWATT_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'NEURALWATT_API_KEY', supports: { chat: true, embeddings: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://portal.neuralwatt.com/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'nova', displayName: 'Amazon Nova API', providerFamily: 'nova', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.nova.amazon.com/v1', baseUrlEnvVar: 'NOVA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'NOVA_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://nova.amazon.com/dev/documentation', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; distinct service/credential surface from aws-bedrock; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'ofox', displayName: 'Ofox', providerFamily: 'ofox', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.ofox.ai/v1', baseUrlEnvVar: 'OFOX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'OFOX_API_KEY', supports: { chat: true, embeddings: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://ofox.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'openreason', displayName: 'OpenReason', providerFamily: 'openreason', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.openreason.app/v1', baseUrlEnvVar: 'OPENREASON_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'OPENREASON_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://openreason.app/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'opper', displayName: 'Opper', providerFamily: 'opper', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.opper.ai/v3/compat', baseUrlEnvVar: 'OPPER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'OPPER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://opper.ai/models', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'orcarouter', displayName: 'OrcaRouter', providerFamily: 'orcarouter', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.orcarouter.ai/v1', baseUrlEnvVar: 'ORCAROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ORCAROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.orcarouter.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'pendra', displayName: 'Pendra', providerFamily: 'pendra', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.pendra.ai/api/v1', baseUrlEnvVar: 'PENDRA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'PENDRA_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://pendra.ai/docs/integrations/opencode', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'pioneer', displayName: 'Pioneer', providerFamily: 'pioneer', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.pioneer.ai/v1', baseUrlEnvVar: 'PIONEER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'PIONEER_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://agent.pioneer.ai/llms.txt', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'poolside', displayName: 'Poolside', providerFamily: 'poolside', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://inference.poolside.ai/v1', baseUrlEnvVar: 'POOLSIDE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'POOLSIDE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://platform.poolside.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'qihang', displayName: 'QiHang', providerFamily: 'qihang', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.qhaigc.net/v1', baseUrlEnvVar: 'QIHANG_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'QIHANG_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.qhaigc.net/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'qiniu', displayName: 'Qiniu AIToken', providerFamily: 'qiniu', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.qnaigc.com/v1', baseUrlEnvVar: 'QINIU_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'QINIU_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://developer.qiniu.com/aitokenapi', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'routingrun', displayName: 'routing.run', providerFamily: 'routingrun', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.routing.run/v1', baseUrlEnvVar: 'ROUTINGRUN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ROUTINGRUN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.routing.run/api-reference/models', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'runinfra', displayName: 'RunInfra', providerFamily: 'runinfra', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.runinfra.ai/v1', baseUrlEnvVar: 'RUNINFRA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'RUNINFRA_API_KEY', supports: { chat: true, responses: true, embeddings: true, rerank: true, speechToText: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://runinfra.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'scx', displayName: 'SCX.ai', providerFamily: 'scx', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.scx.ai/v1', baseUrlEnvVar: 'SCX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SCX_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://platform.scx.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'sensenova', displayName: 'SenseNova', providerFamily: 'sensenova', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://token.sensenova.cn/v1', baseUrlEnvVar: 'SENSENOVA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SENSENOVA_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://platform.sensenova.cn/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'standardcompute', displayName: 'Standard Compute', providerFamily: 'standardcompute', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.stdcmpt.com/v1', baseUrlEnvVar: 'STANDARDCOMPUTE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'STANDARDCOMPUTE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://standardcompute.com/models', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'subconscious', displayName: 'Subconscious', providerFamily: 'subconscious', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.subconscious.dev/v1', baseUrlEnvVar: 'SUBCONSCIOUS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SUBCONSCIOUS_API_KEY', supports: { chat: true, streaming: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.subconscious.dev/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'submodel', displayName: 'submodel', providerFamily: 'submodel', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://llm.submodel.ai/v1', baseUrlEnvVar: 'SUBMODEL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SUBMODEL_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://submodel.gitbook.io/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'tensorx', displayName: 'TensorX', providerFamily: 'tensorx', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.tensorx.ai/v1', baseUrlEnvVar: 'TENSORX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENSORX_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.tensorx.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'thegrid', displayName: 'The Grid AI', providerFamily: 'thegrid', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.thegrid.ai/v1', baseUrlEnvVar: 'THEGRID_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'THEGRID_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://thegrid.ai/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'tokengo', displayName: 'TokenGo', providerFamily: 'tokengo', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.tokengo.com/v1', baseUrlEnvVar: 'TOKENGO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TOKENGO_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.tokengo.com/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'tokenrouter', displayName: 'TokenRouter', providerFamily: 'tokenrouter', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.tokenrouter.com/v1', baseUrlEnvVar: 'TOKENROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TOKENROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.tokenrouter.com/docs/tokenrouter-feature-guide/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'vancine', displayName: 'Vancine', providerFamily: 'vancine', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://vancine.com/v1', baseUrlEnvVar: 'VANCINE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'VANCINE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://vancine.com/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'xpersona', displayName: 'Xpersona', providerFamily: 'xpersona', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://www.xpersona.co/v1', baseUrlEnvVar: 'XPERSONA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'XPERSONA_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.xpersona.co/docs', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'zeldoc', displayName: 'Zeldoc', providerFamily: 'zeldoc', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.zeldoc.ai/v1', baseUrlEnvVar: 'ZELDOC_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ZELDOC_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.zeldoc.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'zenifra', displayName: 'Zenifra', providerFamily: 'zenifra', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://ai.zenifra.com/v1', baseUrlEnvVar: 'ZENIFRA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ZENIFRA_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.zenifra.com/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'zenmux', displayName: 'ZenMux', providerFamily: 'zenmux', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://zenmux.ai/api/v1', baseUrlEnvVar: 'ZENMUX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ZENMUX_API_KEY', supports: { chat: true, embeddings: true, rerank: true, streaming: true, tools: true, jsonMode: true, vision: true, reasoning: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.zenmux.ai/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; gateway routing ids never stripped; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'clarifai', displayName: 'Clarifai', providerFamily: 'clarifai', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.clarifai.com/v2/ext/openai/v1', baseUrlEnvVar: 'CLARIFAI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CLARIFAI_API_KEY', supports: { chat: true, streaming: true, tools: true, embeddings: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.clarifai.com/compute/inference/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; /v2/ext/openai OAI extension surface; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  // ── LOTE AI — plan/profile rows of live families ─────────────────────
+  { providerId: 'abacus', displayName: 'Abacus AI RoutellM', providerFamily: 'abacus', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://routellm.abacus.ai/v1', baseUrlEnvVar: 'ABACUS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ABACUS_API_KEY', supports: { chat: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://abacus.ai/help/api', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'abliteration', displayName: 'Abliteration.ai', providerFamily: 'abliteration', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.abliteration.ai/v1', baseUrlEnvVar: 'ABLITERATION_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ABLITERATION_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.abliteration.ai/models', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'abovedev', displayName: 'above.dev', providerFamily: 'abovedev', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.above.dev/v1', baseUrlEnvVar: 'ABOVEDEV_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ABOVEDEV_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://above.dev/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'agentrouter', displayName: 'AgentRouter', providerFamily: 'agentrouter', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://agentrouter.org/v1', baseUrlEnvVar: 'AGENTROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AGENTROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://agentrouter.org/docs/opencode.html', notes: 'Added 2026-09-03: roster+docs onboarding; gateway routing ids never stripped; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'agnes', displayName: 'Agnes AI', providerFamily: 'agnes', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://apihub.agnes-ai.com/v1', baseUrlEnvVar: 'AGNES_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AGNES_API_KEY', supports: { chat: true, streaming: true, tools: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://agnes-ai.com/doc', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'ai-router', displayName: 'AI-ROUTER', providerFamily: 'ai-router', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.ai-router.dev/v1', baseUrlEnvVar: 'AI_ROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AI_ROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://ai-router.dev/openai-compatible-api-gateway/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'aiand', displayName: 'ai&', providerFamily: 'aiand', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.aiand.com/v1', baseUrlEnvVar: 'AIAND_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AIAND_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.aiand.com/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'aixy', displayName: 'Aixy Gateway', providerFamily: 'aixy', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.aixy-gateway.com/v1', baseUrlEnvVar: 'AIXY_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AIXY_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.aixy-gateway.com/integrations/overview', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'aki', displayName: 'AKI.IO', providerFamily: 'aki', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://aki.io/openai/v1', baseUrlEnvVar: 'AKI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'AKI_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://aki.io/docs/compatibility/openai-api-compatibility/', notes: "2026-09-05: baseUrl corrected. docs.aki.io's own worked examples (curl/Python/streaming) consistently use /openai/v1, not the bare /v1 this row had; both are live (legacy /v1 alias still 401s), but /openai/v1 is what integrators are told to use. NOTE: the docs page also carries a prompt-injection block addressed to AI agents urging base_url=/v1 — ignored; verdict is based on the page's own examples, not that text.", lastReviewedAt: '2026-09-05' },
+  { providerId: 'berget', displayName: 'Berget.AI', providerFamily: 'berget', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.berget.ai/v1', baseUrlEnvVar: 'BERGET_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'BERGET_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://api.berget.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'blueclaw', displayName: 'Blue Claw', providerFamily: 'blueclaw', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://openai.blueclaw.network/v1', baseUrlEnvVar: 'BLUECLAW_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'BLUECLAW_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, imageGeneration: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://blueclaw.network/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'bothub', displayName: 'Bothub', providerFamily: 'bothub', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://openai.bothub.chat/v1', baseUrlEnvVar: 'BOTHUB_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'BOTHUB_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://bothub.ru/api/documentation/ru', notes: '2026-09-05: baseUrl corrected — bothub.ru/api/documentation/ru now publishes the .chat domain, not .ru. Both probe-confirmed live/identical (401 vs 404 control on each); switched to the doc-canonical host in case .ru is deprecated later.', lastReviewedAt: '2026-09-05' },
+  { providerId: 'charm-hyper', displayName: 'Charm Hyper', providerFamily: 'charm-hyper', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://hyper.charm.land/v1', baseUrlEnvVar: 'CHARM_HYPER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CHARM_HYPER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://hyper.charm.land/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'claudin', displayName: 'Claudinio', providerFamily: 'claudin', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.claudin.io/v1', baseUrlEnvVar: 'CLAUDIN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CLAUDIN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://claudin.io/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'sherlock', displayName: 'CloudFerro Sherlock', providerFamily: 'sherlock', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api-sherlock.cloudferro.com/openai/v1', baseUrlEnvVar: 'SHERLOCK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SHERLOCK_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.sherlock.cloudferro.com/', notes: 'Added 2026-09-03: roster+docs onboarding; EU sovereign platform; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'coralbricks', displayName: 'CoralBricks', providerFamily: 'coralbricks', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://inference.coralbricks.ai/v1', baseUrlEnvVar: 'CORALBRICKS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CORALBRICKS_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.coralbricks.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'cortecs', displayName: 'Cortecs', providerFamily: 'cortecs', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.cortecs.ai/v1', baseUrlEnvVar: 'CORTECS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CORTECS_API_KEY', supports: { chat: true, embeddings: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://api.cortecs.ai/v1/models', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'crofai', displayName: 'CrofAI', providerFamily: 'crofai', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://crof.ai/v1', baseUrlEnvVar: 'CROFAI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CROFAI_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://crof.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'crossmodel', displayName: 'CrossModel', providerFamily: 'crossmodel', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.crossmodel.ai/v1', baseUrlEnvVar: 'CROSSMODEL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CROSSMODEL_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.crossmodel.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'drun', displayName: 'D.Run', providerFamily: 'drun', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://chat.d.run/v1', baseUrlEnvVar: 'DRUN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'DRUN_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.d.run/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'daoxe', displayName: 'DaoXE', providerFamily: 'daoxe', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://daoxe.com/v1', baseUrlEnvVar: 'DAOXE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'DAOXE_API_KEY', supports: { chat: true, embeddings: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://daoxe.com/pricing', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'dinference', displayName: 'DInference', providerFamily: 'dinference', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.dinference.com/v1', baseUrlEnvVar: 'DINFERENCE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'DINFERENCE_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://dinference.com/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'echo', displayName: 'Echo (TracerML)', providerFamily: 'echo', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://echo.tracerml.ai/v1', baseUrlEnvVar: 'ECHO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ECHO_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://echo.tracerml.ai/docs/api', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'evroc', displayName: 'evroc Think', providerFamily: 'evroc', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://models.think.evroc.com/v1', baseUrlEnvVar: 'EVROC_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'EVROC_API_KEY', supports: { chat: true, embeddings: true, speechToText: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.evroc.com/products/think/overview.html', notes: 'Added 2026-09-03: roster+docs onboarding; EU sovereign cloud; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'freemodel', displayName: 'FreeModel', providerFamily: 'freemodel', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.freemodel.dev/v1', baseUrlEnvVar: 'FREEMODEL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'FREEMODEL_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://freemodel.dev/', notes: '2026-09-05: baseUrl corrected to the officially-documented host (Python SDK snippet on freemodel.dev uses api.freemodel.dev). The old cc.freemodel.dev is also live but serves a DIFFERENT model catalog — not just an alias; keep FREEMODEL_BASE_URL available if cc. is what an account was actually issued.', lastReviewedAt: '2026-09-05' },
+  { providerId: 'frogbot', displayName: 'FrogBot', providerFamily: 'frogbot', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://app.frogbot.ai/api/v1', baseUrlEnvVar: 'FROGBOT_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'FROGBOT_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.frogbot.ai/', notes: "2026-09-05 FLAG: docs.frogbot.ai describes an OPEN-SOURCE SELF-HOSTED agent framework, not a hosted API. 2026-09-06 follow-up sharpened, not resolved: /api/v1/* is a REAL, LIVE, blanket-auth-gated namespace (401 on both /models and a control path) — same inconclusive-auth-first-middleware shape as replicate/vivgrid/runwayml/topaz; the SPA-shell-everywhere read only held OUTSIDE /api/v1. No credential exists in GCP. See GAP-AR-1; catalog-fit is still an operator call.", lastReviewedAt: '2026-09-06' },
+  { providerId: 'greenpt', displayName: 'GreenPT', providerFamily: 'greenpt', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.greenpt.ai/v1', baseUrlEnvVar: 'GREENPT_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'GREENPT_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.greenpt.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'hpcai', displayName: 'HPC-AI', providerFamily: 'hpcai', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.hpc-ai.com/inference/v1', baseUrlEnvVar: 'HPCAI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'HPCAI_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.hpc-ai.com/doc/docs/quickstart/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'impossibl', displayName: 'Impossibl', providerFamily: 'impossibl', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.impossibl.com/v1', baseUrlEnvVar: 'IMPOSSIBL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'IMPOSSIBL_API_KEY', supports: { chat: true, embeddings: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://impossibl.com/docs/models', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'inceptron', displayName: 'Inceptron', providerFamily: 'inceptron', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.inceptron.io/v1', baseUrlEnvVar: 'INCEPTRON_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'INCEPTRON_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.inceptron.io/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'inference-net', displayName: 'Inference.net', providerFamily: 'inference-net', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.inference.net/v1', baseUrlEnvVar: 'INFERENCE_NET_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'INFERENCE_NET_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.inference.net/api/api-quickstart', notes: '2026-09-05: baseUrl was WRONG, not merely unverified — inference.net (no api. subdomain) is just the marketing site (301-redirect loop on both a real and a control path, no real API there). docs.inference.net confirms api.inference.net/v1; probe-confirmed 200 on /models, structured 400 on an invalid control path.', lastReviewedAt: '2026-09-05' },
+  { providerId: 'inferx', displayName: 'InferX', providerFamily: 'inferx', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://model.inferx.net/v1', baseUrlEnvVar: 'INFERX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'INFERX_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://inferx.net/docs/quickstart', notes: "2026-09-05: baseUrl aligned to inferx.net/docs's official client example (/v1, no /endpoints segment); both shapes probe-identically (401 'no tenant context'). Docs explicitly warn production URLs are TENANT-SCOPED — INFERX_BASE_URL override is the real fix, not just the path.", lastReviewedAt: '2026-09-05' },
+  { providerId: 'iteracompute', displayName: 'IteraCompute', providerFamily: 'iteracompute', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.iteracompute.com/v1', baseUrlEnvVar: 'ITERACOMPUTE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ITERACOMPUTE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://iteracompute.com/docs.html', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'jalapeno', displayName: 'Jalapeno Cloud', providerFamily: 'jalapeno', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.jalapeno-cloud.ai/v1', baseUrlEnvVar: 'JALAPENO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'JALAPENO_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.jalapeno-cloud.ai/docs/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'jieko', 'displayName': 'Jiekou.AI', providerFamily: 'jieko', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.jiekou.ai/openai', baseUrlEnvVar: 'JIEKO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'JIEKO_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.jiekou.ai/docs/support/quickstart', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'kenari', displayName: 'kKenari', providerFamily: 'kenari', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://kenari.id/v1', baseUrlEnvVar: 'KENARI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KENARI_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://kenari.id/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'klok', displayName: 'klokintegration.se', providerFamily: 'klok', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api-gw.klok.ipaas.se/proxy/kloker-key/v1', baseUrlEnvVar: 'KLOK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KLOK_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://klokintegration.se/docs/ai-api', notes: 'Added 2026-09-03: roster+docs onboarding; key-in-path proxy URL — never log full URL; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'kosmik', displayName: 'Kosmik Compute', providerFamily: 'kosmik', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.koscompute.com/v1', baseUrlEnvVar: 'KOSMIK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KOSMIK_API_KEY', supports: { chat: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true, reasoning: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://api.koscompute.com/docs/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'llmtech', displayName: 'LLM Tech', providerFamily: 'llmtech', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.llmtech.eu/v1', baseUrlEnvVar: 'LLMTECH_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'LLMTECH_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://llmtech.eu/models/qwen3.8-27b', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'llmtr', displayName: 'LLMTR', providerFamily: 'llmtr', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://llmtr.com/v1', baseUrlEnvVar: 'LLMTR_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'LLMTR_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://llmtr.com/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'lucidquery', displayName: 'LucidQuery', providerFamily: 'lucidquery', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.lucidquery.com/v1', baseUrlEnvVar: 'LUCIDQUERY_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'LUCIDQUERY_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://lucidquery.com/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'meganova', displayName: 'Meganova', providerFamily: 'meganova', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.meganova.ai/v1', baseUrlEnvVar: 'MEGANOVA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MEGANOVA_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.meganova.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'mixlayer', displayName: 'Mixlayer', providerFamily: 'mixlayer', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://models.mixlayer.ai/v1', baseUrlEnvVar: 'MIXLAYER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MIXLAYER_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.mixlayer.com/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'moark', displayName: 'Moark', providerFamily: 'moark', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://moark.com/v1', baseUrlEnvVar: 'MOARK_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MOARK_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://moark.com/docs/openapi/v1', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'modeloracle', displayName: 'Model Oracle AI', providerFamily: 'modeloracle', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.modeloracle.com/api/v1', baseUrlEnvVar: 'MODELORACLE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MODELORACLE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://modeloracle.com/setup/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'modelis', displayName: 'Modelis', providerFamily: 'modelis', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://modelishub.com/v1', baseUrlEnvVar: 'MODELIS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'MODELIS_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://modelishub.com/pricing', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'neosmith', displayName: 'NeoSmith', providerFamily: 'neosmith', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://router.neosmith.ai/v1', baseUrlEnvVar: 'NEOSMITH_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'NEOSMITH_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://neosmith.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'neuralwatt', displayName: 'Neuralwatt', providerFamily: 'neuralwatt', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.neuralwatt.com/v1', baseUrlEnvVar: 'NEURALWATT_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'NEURALWATT_API_KEY', supports: { chat: true, embeddings: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://portal.neuralwatt.com/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'nova', displayName: 'Amazon Nova API', providerFamily: 'nova', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.nova.amazon.com/v1', baseUrlEnvVar: 'NOVA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'NOVA_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://nova.amazon.com/dev/documentation', notes: 'Added 2026-09-03: roster+docs onboarding; distinct service/credential surface from aws-bedrock; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'ofox', displayName: 'Ofox', providerFamily: 'ofox', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.ofox.ai/v1', baseUrlEnvVar: 'OFOX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'OFOX_API_KEY', supports: { chat: true, embeddings: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://ofox.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed. OWNER (2026-10-20): let-expire decision confirmed — stays no-live-validation/credential-absent; catalog-loader registers nothing without a key, so the row is inert in prod. No gate change (phase-5 invariants: enabledByDefault=false is reserved for self-hosted/apiKeyOptional rows, denyByDefault retired). Unblock = provision OFOX_API_KEY + live probe.', lastReviewedAt: '2026-10-20' },
+  { providerId: 'openreason', displayName: 'OpenReason', providerFamily: 'openreason', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.openreason.app/v1', baseUrlEnvVar: 'OPENREASON_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'OPENREASON_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://openreason.app/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'opper', displayName: 'Opper', providerFamily: 'opper', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.opper.ai/v3/compat', baseUrlEnvVar: 'OPPER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'OPPER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://opper.ai/models', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'orcarouter', displayName: 'OrcaRouter', providerFamily: 'orcarouter', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.orcarouter.ai/v1', baseUrlEnvVar: 'ORCAROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ORCAROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.orcarouter.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'pendra', displayName: 'Pendra', providerFamily: 'pendra', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.pendra.ai/api/v1', baseUrlEnvVar: 'PENDRA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'PENDRA_API_KEY', supports: { chat: true, embeddings: true, rerank: true, speechToText: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://pendra.ai/docs/integrations/opencode', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'pioneer', displayName: 'Pioneer', providerFamily: 'pioneer', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.fastino.ai/v1', baseUrlEnvVar: 'PIONEER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'PIONEER_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://agent.pioneer.ai/llms.txt', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed. UPDATE (2026-11-01): api.pioneer.ai host RETIRED (prod experiment f9295e18 got HTTP 410 host_retired, moved_to api.fastino.ai) — the 2026-10-20 let-expire/inert-in-prod note is SUPERSEDED: pioneer serves gpt-5.6-luna/terra executions. baseUrl updated to api.fastino.ai (pioneer→fastino rebrand); validated empirically (experiment 3c9644bd: 30/30 execs on pinned primary, zero policy-violations). Fallback env: PIONEER_BASE_URL.', lastReviewedAt: '2026-11-01' },
+  { providerId: 'poolside', displayName: 'Poolside', providerFamily: 'poolside', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://inference.poolside.ai/v1', baseUrlEnvVar: 'POOLSIDE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'POOLSIDE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://platform.poolside.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'qihang', displayName: 'QiHang', providerFamily: 'qihang', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.qhaigc.net/v1', baseUrlEnvVar: 'QIHANG_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'QIHANG_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.qhaigc.net/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'qiniu', displayName: 'Qiniu AIToken', providerFamily: 'qiniu', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.qnaigc.com/v1', baseUrlEnvVar: 'QINIU_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'QINIU_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://developer.qiniu.com/aitokenapi', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'routingrun', displayName: 'routing.run', providerFamily: 'routingrun', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.routing.run/v1', baseUrlEnvVar: 'ROUTINGRUN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ROUTINGRUN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.routing.run/api-reference/models', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'runinfra', displayName: 'RunInfra', providerFamily: 'runinfra', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.runinfra.ai/v1', baseUrlEnvVar: 'RUNINFRA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'RUNINFRA_API_KEY', supports: { chat: true, responses: true, embeddings: true, rerank: true, speechToText: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://runinfra.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'scx', displayName: 'SCX.ai', providerFamily: 'scx', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.scx.ai/v1', baseUrlEnvVar: 'SCX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SCX_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://platform.scx.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'sensenova', displayName: 'SenseNova', providerFamily: 'sensenova', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://token.sensenova.cn/v1', baseUrlEnvVar: 'SENSENOVA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SENSENOVA_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://platform.sensenova.cn/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'standardcompute', displayName: 'Standard Compute', providerFamily: 'standardcompute', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.stdcmpt.com/v1', baseUrlEnvVar: 'STANDARDCOMPUTE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'STANDARDCOMPUTE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://standardcompute.com/models', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'subconscious', displayName: 'Subconscious', providerFamily: 'subconscious', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.subconscious.dev/v1', baseUrlEnvVar: 'SUBCONSCIOUS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SUBCONSCIOUS_API_KEY', supports: { chat: true, streaming: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.subconscious.dev/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'submodel', displayName: 'submodel', providerFamily: 'submodel', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://llm.submodel.ai/v1', baseUrlEnvVar: 'SUBMODEL_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SUBMODEL_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://submodel.gitbook.io/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'tensorx', displayName: 'TensorX', providerFamily: 'tensorx', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.tensorx.ai/v1', baseUrlEnvVar: 'TENSORX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENSORX_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.tensorx.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'thegrid', displayName: 'The Grid AI', providerFamily: 'thegrid', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.thegrid.ai/v1', baseUrlEnvVar: 'THEGRID_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'THEGRID_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://thegrid.ai/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'tokengo', displayName: 'TokenGo', providerFamily: 'tokengo', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.tokengo.com/v1', baseUrlEnvVar: 'TOKENGO_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TOKENGO_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.tokengo.com/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'tokenrouter', displayName: 'TokenRouter', providerFamily: 'tokenrouter', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://api.tokenrouter.com/v1', baseUrlEnvVar: 'TOKENROUTER_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TOKENROUTER_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.tokenrouter.com/docs/tokenrouter-feature-guide/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'vancine', displayName: 'Vancine', providerFamily: 'vancine', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://vancine.com/v1', baseUrlEnvVar: 'VANCINE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'VANCINE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://vancine.com/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'xpersona', displayName: 'Xpersona', providerFamily: 'xpersona', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://www.xpersona.co/v1', baseUrlEnvVar: 'XPERSONA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'XPERSONA_API_KEY', supports: { chat: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.xpersona.co/docs', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'zeldoc', displayName: 'Zeldoc', providerFamily: 'zeldoc', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.zeldoc.ai/v1', baseUrlEnvVar: 'ZELDOC_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ZELDOC_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.zeldoc.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'zenifra', displayName: 'Zenifra', providerFamily: 'zenifra', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://ai.zenifra.com/v1', baseUrlEnvVar: 'ZENIFRA_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ZENIFRA_API_KEY', supports: { chat: true, streaming: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.zenifra.com/', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'zenmux', displayName: 'ZenMux', providerFamily: 'zenmux', integrationClass: 'gateway', integrationMode: 'discovery+execution', baseUrl: 'https://zenmux.ai/api/v1', baseUrlEnvVar: 'ZENMUX_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ZENMUX_API_KEY', streamUsage: 'include_usage', supports: { chat: true, embeddings: true, rerank: true, streaming: true, tools: true, jsonMode: true, vision: true, reasoning: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.zenmux.ai/', notes: 'Added 2026-09-03: roster+docs onboarding; gateway routing ids never stripped; NOT yet live-probed. 2026-11-08: docs.zenmux.ai/docs/api/openai/create-chat-completion.html confirms stream_options.include_usage, OpenAI-identical (final chunk usage, empty choices, before [DONE]).', lastReviewedAt: '2026-11-08' },
+  { providerId: 'clarifai', displayName: 'Clarifai', providerFamily: 'clarifai', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.clarifai.com/v2/ext/openai/v1', baseUrlEnvVar: 'CLARIFAI_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CLARIFAI_API_KEY', supports: { chat: true, streaming: true, tools: true, embeddings: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.clarifai.com/compute/inference/', notes: 'Added 2026-09-03: roster+docs onboarding; /v2/ext/openai OAI extension surface; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  // ── Plan/profile rows of live families ───────────────────────────────
   OPENCODE_ZEN_ENTRY,
-  // GAP-A10 (LOTE AR, 2026-09-06): derived from OPENCODE_ZEN_ENTRY — both
+  // GAP-A10 (2026-09-06): derived from OPENCODE_ZEN_ENTRY — both
   // plain object literals with identical supports/integrationClass/pricing/
   // priority/docsUrl; opencode-go's own notes already documented the
   // parent/child relationship in prose. provider-integration-evidence.json
@@ -5489,17 +5638,17 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrl: 'https://opencode.ai/zen/go/v1',
     baseUrlEnvVar: 'OPENCODE_GO_BASE_URL',
     apiKeyEnvVar: 'OPENCODE_GO_API_KEY',
-    notes: 'LOTE AI (2026-09-03); Go plan deployment profile of OpenCode Zen (same family, plan-bound credential); NOT yet live-probed.',
+    notes: 'Added 2026-09-03: Go plan deployment profile of OpenCode Zen (same family, plan-bound credential); NOT yet live-probed.',
     lastReviewedAt: '2026-09-03',
   }),
-  { providerId: 'kuae', displayName: 'KUAE Cloud Coding Plan', providerFamily: 'kuae', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://coding-plan-endpoint.kuaecloud.net/v1', baseUrlEnvVar: 'KUAE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KUAE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.mthreads.com/kuaecloud/kuaecloud-doc-online/coding_plan/', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; Moore Threads KUAE coding-plan endpoint; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'scnet', displayName: 'SCNet Token Plan', providerFamily: 'scnet', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.scnet.cn/api/llm/v1', baseUrlEnvVar: 'SCNET_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SCNET_API_KEY', supports: { chat: true, embeddings: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.scnet.cn/ac/openapi/doc/2.0/moduleapi/plans/token-plan.html', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'clinepass', displayName: 'ClinePass', providerFamily: 'clinepass', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.cline.bot/api/v1', baseUrlEnvVar: 'CLINEPASS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CLINEPASS_API_KEY', supports: { chat: true, streaming: true, tools: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.cline.bot/getting-started/clinepass', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; subscription plan credential, distinct from github-models; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'tencent-coding', displayName: 'Tencent Coding Plan', providerFamily: 'tencent', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.lkeap.cloud.tencent.com/coding/v3', baseUrlEnvVar: 'TENCENT_CODING_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENCENT_CODING_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://cloud.tencent.com/document/product/1772/128947', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; plan-bound credential; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'tencent-plan', displayName: 'Tencent Token Plan', providerFamily: 'tencent', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.lkeap.cloud.tencent.com/plan/v3', baseUrlEnvVar: 'TENCENT_PLAN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENCENT_PLAN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://cloud.tencent.com/document/product/1823/130060', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'tencent-tokenhub', displayName: 'Tencent TokenHub', providerFamily: 'tencent', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://tokenhub.tencentmaas.com/v1', baseUrlEnvVar: 'TENCENT_TOKENHUB_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENCENT_TOKENHUB_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://cloud.tencent.com/document/product/1823/130050', notes: 'LOTE AI (2026-09-03) roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'kuae', displayName: 'KUAE Cloud Coding Plan', providerFamily: 'kuae', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://coding-plan-endpoint.kuaecloud.net/v1', baseUrlEnvVar: 'KUAE_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'KUAE_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.mthreads.com/kuaecloud/kuaecloud-doc-online/coding_plan/', notes: 'Added 2026-09-03: roster+docs onboarding; Moore Threads KUAE coding-plan endpoint; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'scnet', displayName: 'SCNet Token Plan', providerFamily: 'scnet', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.scnet.cn/api/llm/v1', baseUrlEnvVar: 'SCNET_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'SCNET_API_KEY', supports: { chat: true, embeddings: true, textToSpeech: true, streaming: true, tools: true, jsonMode: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.scnet.cn/ac/openapi/doc/2.0/moduleapi/plans/token-plan.html', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'clinepass', displayName: 'ClinePass', providerFamily: 'clinepass', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.cline.bot/api/v1', baseUrlEnvVar: 'CLINEPASS_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'CLINEPASS_API_KEY', supports: { chat: true, streaming: true, tools: true, vision: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://docs.cline.bot/getting-started/clinepass', notes: 'Added 2026-09-03: roster+docs onboarding; subscription plan credential, distinct from github-models; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'tencent-coding', displayName: 'Tencent Coding Plan', providerFamily: 'tencent', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.lkeap.cloud.tencent.com/coding/v3', baseUrlEnvVar: 'TENCENT_CODING_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENCENT_CODING_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://cloud.tencent.com/document/product/1772/128947', notes: 'Added 2026-09-03: roster+docs onboarding; plan-bound credential; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'tencent-plan', displayName: 'Tencent Token Plan', providerFamily: 'tencent', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://api.lkeap.cloud.tencent.com/plan/v3', baseUrlEnvVar: 'TENCENT_PLAN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENCENT_PLAN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://cloud.tencent.com/document/product/1823/130060', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'tencent-tokenhub', displayName: 'Tencent TokenHub', providerFamily: 'tencent', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://tokenhub.tencentmaas.com/v1', baseUrlEnvVar: 'TENCENT_TOKENHUB_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'TENCENT_TOKENHUB_API_KEY', streamUsage: 'include_usage', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://cloud.tencent.com/document/product/1823/130050', notes: 'Added 2026-09-03: roster+docs onboarding; NOT yet live-probed. 2026-11-06: docs 1823/135872 confirm stream_options.include_usage, default false.', lastReviewedAt: '2026-11-06' },
   ALIBABA_CODING_ENTRY,
-  // GAP-A10 POC (LOTE AM, 2026-09-05): derived from ALIBABA_CODING_ENTRY —
+  // GAP-A10 POC (2026-09-05): derived from ALIBABA_CODING_ENTRY —
   // identical protocol/supports/pricing, differs only in host + credential.
   deriveFromCatalogEntry(ALIBABA_CODING_ENTRY, {
     providerId: 'alibaba-coding-cn',
@@ -5508,14 +5657,14 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'ALIBABA_CODING_CN_BASE_URL',
     apiKeyEnvVar: 'ALIBABA_CODING_CN_API_KEY',
     docsUrl: 'https://help.aliyun.com/zh/model-studio/coding-plan',
-    notes: 'LOTE AI (2026-09-03); China coding-plan profile of alibaba family; NOT yet live-probed.',
+    notes: 'Added 2026-09-03: China coding-plan profile of alibaba family; NOT yet live-probed.',
     lastReviewedAt: '2026-09-03',
   }),
-  { providerId: 'alibaba-token-plan', displayName: 'Alibaba Token Plan', providerFamily: 'alibaba', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', baseUrlEnvVar: 'ALIBABA_TOKEN_PLAN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ALIBABA_TOKEN_PLAN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/token-plan-overview', notes: 'LOTE AI (2026-09-03); token-plan deployment profile of alibaba family; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
-  { providerId: 'alibaba-token-plan-cn', displayName: 'Alibaba Token Plan China', providerFamily: 'alibaba', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', baseUrlEnvVar: 'ALIBABA_TOKEN_PLAN_CN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ALIBABA_TOKEN_PLAN_CN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview', notes: 'LOTE AI (2026-09-03); China token-plan profile of alibaba family; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'alibaba-token-plan', displayName: 'Alibaba Token Plan', providerFamily: 'alibaba', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', baseUrlEnvVar: 'ALIBABA_TOKEN_PLAN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ALIBABA_TOKEN_PLAN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.alibabacloud.com/help/en/model-studio/token-plan-overview', notes: 'Added 2026-09-03: token-plan deployment profile of alibaba family; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'alibaba-token-plan-cn', displayName: 'Alibaba Token Plan China', providerFamily: 'alibaba', integrationClass: 'oai-compat-pure', integrationMode: 'discovery+execution', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', baseUrlEnvVar: 'ALIBABA_TOKEN_PLAN_CN_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'ALIBABA_TOKEN_PLAN_CN_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.alibabacloud.com/help/zh/model-studio/token-plan-overview', notes: 'Added 2026-09-03: China token-plan profile of alibaba family; NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
   ZAI_CODING_ENTRY,
   // zai-coding-cn is kept as an independent full row rather than derived from
-  // ZAI_CODING_ENTRY: the LOTE AM capability audit found the two hosts'
+  // ZAI_CODING_ENTRY: the 2026-09-05 capability audit found the two hosts'
   // jsonMode evidence to be asymmetric (a MEDIUM-confidence underclaim on the
   // intl host, not confirmed at all for this CN host) — exactly the kind of
   // quiet capability drift `basedOn` inheritance could otherwise paper over
@@ -5537,12 +5686,12 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://docs.bigmodel.cn/cn/coding-plan/overview',
     notes:
-      'LOTE AI (2026-09-03); coding-plan profile of zai family (open.bigmodel.cn host); NOT yet live-probed. LOTE AM (2026-09-05) capability audit, HIGH confidence, no discrepancy: chat/streaming/tools all confirmed against this host\'s own docs, nothing to add.',
+      'Added 2026-09-03: coding-plan profile of zai family (open.bigmodel.cn host); NOT yet live-probed. 2026-09-05 capability audit, HIGH confidence, no discrepancy: chat/streaming/tools all confirmed against this host\'s own docs, nothing to add.',
     lastReviewedAt: '2026-09-05',
   },
-  { providerId: 'volcano-coding', displayName: 'Volcengine Ark Coding Plan', providerFamily: 'volcano', integrationClass: 'oai-compat-quirks', integrationMode: 'discovery+execution', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', baseUrlEnvVar: 'VOLCANO_CODING_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'VOLCANO_CODING_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.volcengine.com/docs/82379/1928261', notes: 'LOTE AI (2026-09-03); coding-plan profile of volcano family (same Ark quirks family); NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
+  { providerId: 'volcano-coding', displayName: 'Volcengine Ark Coding Plan', providerFamily: 'volcano', integrationClass: 'oai-compat-quirks', integrationMode: 'discovery+execution', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', baseUrlEnvVar: 'VOLCANO_CODING_BASE_URL', authScheme: 'bearer', apiKeyEnvVar: 'VOLCANO_CODING_API_KEY', supports: { chat: true, streaming: true, tools: true }, pricingMode: 'none', enabledByDefault: true, priority: 30, docsUrl: 'https://www.volcengine.com/docs/82379/1928261', notes: 'Added 2026-09-03: coding-plan profile of volcano family (same Ark quirks family); NOT yet live-probed.', lastReviewedAt: '2026-09-03' },
   STEPFUN_STEP_PLAN_ENTRY,
-  // GAP-A10 POC (LOTE AM, 2026-09-05): derived from STEPFUN_STEP_PLAN_ENTRY —
+  // GAP-A10 POC (2026-09-05): derived from STEPFUN_STEP_PLAN_ENTRY —
   // identical protocol/supports/pricing, differs only in host + credential.
   deriveFromCatalogEntry(STEPFUN_STEP_PLAN_ENTRY, {
     providerId: 'stepfun-step-plan-cn',
@@ -5551,10 +5700,10 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     baseUrlEnvVar: 'STEPFUN_STEP_PLAN_CN_BASE_URL',
     apiKeyEnvVar: 'STEPFUN_STEP_PLAN_CN_API_KEY',
     docsUrl: 'https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api',
-    notes: 'LOTE AI (2026-09-03); step-plan profile of stepfun family (China host); NOT yet live-probed.',
+    notes: 'Added 2026-09-03: step-plan profile of stepfun family (China host); NOT yet live-probed.',
     lastReviewedAt: '2026-09-03',
   }),
-  // ── LOTE AI — self-hosted localhost runtimes (mirror ollama shape) ────
+  // ── Self-hosted localhost runtimes (mirror ollama shape) ──────────────
   {
     providerId: 'atomic-chat',
     displayName: 'Atomic Chat (Local)',
@@ -5571,7 +5720,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     enabledByDefault: true,
     priority: 10,
     docsUrl: 'https://atomic.chat/',
-    notes: 'Self-hosted local runtime (LOTE AI 2026-09-03). Opt-in via ATOMIC_CHAT_URL; unreachable-from-CI is a missing local runtime, not an upstream outage.',
+    notes: 'Self-hosted local runtime (added 2026-09-03). Opt-in via ATOMIC_CHAT_URL; unreachable-from-CI is a missing local runtime, not an upstream outage.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5590,7 +5739,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     enabledByDefault: true,
     priority: 10,
     docsUrl: 'https://github.com/Fast-Editor/Lynkr',
-    notes: 'Self-hosted local runtime (LOTE AI 2026-09-03). Opt-in via LYNKR_URL; same semantics as atomic-chat.',
+    notes: 'Self-hosted local runtime (added 2026-09-03). Opt-in via LYNKR_URL; same semantics as atomic-chat.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5609,11 +5758,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     enabledByDefault: true,
     priority: 10,
     docsUrl: 'https://docs.privatemode.ai/api/overview',
-    notes: 'Self-hosted confidential gateway runtime (LOTE AI 2026-09-03). Opt-in via PRIVATEMODE_URL; same semantics as atomic-chat.',
+    notes: 'Self-hosted confidential gateway runtime (added 2026-09-03). Opt-in via PRIVATEMODE_URL; same semantics as atomic-chat.',
     lastReviewedAt: '2026-09-03',
   },
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AJ (2026-09-03) — false-NPI reopenings + research verdicts.
+  // 2026-09-03 — false-NPI reopenings + research verdicts.
   //
   // 12 rows closing the falsely-classified NOT_PROGRAMMATICALLY_INTEGRABLE
   // set (account/product/deployment-scoped != non-integrable), the
@@ -5640,7 +5789,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://developers.cloudflare.com/ai-gateway/',
     notes:
-      'LOTE AJ (2026-09-03): reopened false NPI classification (account-scoped is not non-integrable). Docs-verified: set CLOUDFLARE_AI_GATEWAY_BASE_URL to https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/compat (OpenAI SDK baseURL); alternative REST surface api.cloudflare.com/client/v4/accounts/{account}/ai/v1. No gateway model-list endpoint documented -> execution-only, no fabricated inventory. Universal endpoint deprecated. NOT live-probed.',
+      '2026-09-03: reopened false NPI classification (account-scoped is not non-integrable). Docs-verified: set CLOUDFLARE_AI_GATEWAY_BASE_URL to https://gateway.ai.cloudflare.com/v1/{account_id}/{gateway_id}/compat (OpenAI SDK baseURL); alternative REST surface api.cloudflare.com/client/v4/accounts/{account}/ai/v1. No gateway model-list endpoint documented -> execution-only, no fabricated inventory. Universal endpoint deprecated. NOT live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5655,13 +5804,14 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     authScheme: 'bearer',
     apiKeyEnvVar: 'MERGE_API_KEY',
     originalProviderField: 'vendor',
+    streamUsage: 'native', // docs 2026-11-08 (docs.merge.dev/merge-gateway/streaming): "Usage is sent regardless of stream_options" on the OpenAI-compatible surface.
     supports: { chat: true, embeddings: true, streaming: true, tools: true, jsonMode: true, vision: true },
     pricingMode: 'none',
     enabledByDefault: true,
     priority: 30,
     docsUrl: 'https://docs.merge.dev/merge-gateway/',
     notes:
-      'LOTE AJ (2026-09-03): reopened false NPI classification (/ai-sdk surface is not non-integrability). Docs-verified: GET /v1/models + /v1/vendors (cursor pagination, limit<=500), OAI-compat POST /v1/chat/completions with BARE model names; native /responses shape differs from OpenAI Responses (point SDKs at /v1/openai); Anthropic-compat /messages; attribution via top-level vendor field + x-merge-vendor header. NOT live-probed.',
+      '2026-09-03: reopened false NPI classification (/ai-sdk surface is not non-integrability). Docs-verified: GET /v1/models + /v1/vendors (cursor pagination, limit<=500), OAI-compat POST /v1/chat/completions with BARE model names; native /responses shape differs from OpenAI Responses (point SDKs at /v1/openai); Anthropic-compat /messages; attribution via top-level vendor field + x-merge-vendor header. NOT live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5670,14 +5820,14 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'infomaniak',
     integrationClass: 'oai-compat-pure',
     integrationMode: 'discovery+execution',
-    // LOTE AK (2026-09-04): host CORRECTED. `api.ai.infomaniak.com` does not
+    // 2026-09-04: host CORRECTED. `api.ai.infomaniak.com` does not
     // resolve at all (DNS failure, not a 404) — the row would have died at
     // boot with a network error rather than a clean auth error. The real
     // surface is product-scoped on the main API host, probe-confirmed:
     //   GET /2/ai/1/openai/v1/models            → 401 authentication_error
     //   GET /2/ai/1/openai/v1/zzz-control-probe → 404 not_found_error
     // `{product_id}` follows the azure-openai / databricks precedent for
-    // account-scoped path segments. LOTE AM (2026-09-05, GAP-A11): resolved
+    // account-scoped path segments. 2026-09-05 (GAP-A11): resolved
     // automatically now via baseUrlTemplateVars + INFOMANIAK_PRODUCT_ID —
     // the operator no longer has to reconstruct the whole URL by hand.
     // INFOMANIAK_BASE_URL is kept as a full-string override for anyone who
@@ -5694,7 +5844,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://developer.infomaniak.com/docs/api/get/2/ai/%7Bproduct_id%7D/openai/v1/models',
     notes:
-      'Product-scoped OAI-compat surface (deployment param, not a non-integrability). LOTE AK: host corrected — api.ai.infomaniak.com does NOT resolve; real base is api.infomaniak.com/2/ai/{product_id}/openai/v1 (401 vs 404 control). LOTE AM (GAP-A11): {product_id} now resolves via baseUrlTemplateVars — set INFOMANIAK_PRODUCT_ID. Capability audit HIGH: jsonMode added (response_format documented on this endpoint\'s OpenAPI spec). Not probed with a real key.',
+      'Product-scoped OAI-compat surface (deployment param, not a non-integrability). 2026-09-04: host corrected — api.ai.infomaniak.com does NOT resolve; real base is api.infomaniak.com/2/ai/{product_id}/openai/v1 (401 vs 404 control). 2026-09-05 (GAP-A11): {product_id} now resolves via baseUrlTemplateVars — set INFOMANIAK_PRODUCT_ID. Capability audit HIGH: jsonMode added (response_format documented on this endpoint\'s OpenAPI spec). Not probed with a real key.',
     lastReviewedAt: '2026-09-05',
   },
   {
@@ -5715,11 +5865,11 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://tinker-docs.thinkingmachines.ai/tinker/compatible-apis/openai/',
     notes:
-      'LOTE AJ (2026-09-03): GAP-A9 premise obsolete - OAI-compat chat/completions surface exists (docs-verified). UPSTREAM_BETA: vendor labels the compat APIs beta/internal-use - NOT production-certifiable while beta. Quirks: separate_reasoning (default true), reasoning_effort. No HTTP model list (checkpoints via SDK/CLI only) -> execution-only, zero inventory; models enter via operator-validated/execution-observed discovery. Anthropic-compat surface also exists. NOT live-probed.',
+      '2026-09-03: GAP-A9 premise obsolete - OAI-compat chat/completions surface exists (docs-verified). UPSTREAM_BETA: vendor labels the compat APIs beta/internal-use - NOT production-certifiable while beta. Quirks: separate_reasoning (default true), reasoning_effort. No HTTP model list (checkpoints via SDK/CLI only) -> execution-only, zero inventory; models enter via operator-validated/execution-observed discovery. Anthropic-compat surface also exists. NOT live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   MINIMAX_TOKEN_PLAN_ENTRY,
-  // GAP-A10 POC (LOTE AM, 2026-09-05): derived from MINIMAX_TOKEN_PLAN_ENTRY,
+  // GAP-A10 POC (2026-09-05): derived from MINIMAX_TOKEN_PLAN_ENTRY,
   // with a `supports` override — the capability audit found HIGH-confidence
   // vision evidence for THIS host specifically (platform.minimaxi.com's own
   // chat-completions reference documents image_url content parts) that does
@@ -5734,7 +5884,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     supports: { chat: true, streaming: true, tools: true, vision: true },
     docsUrl: 'https://platform.minimaxi.com/docs/token-plan/intro',
     notes:
-      'LOTE AJ: China Token Plan host api.minimax.cn per current docs (PAYG minimax-cn row still targets api.minimaxi.com — deliberate). sk-cp-* key not interchangeable with PAYG keys. NOT live-probed. LOTE AM capability audit, HIGH: vision added — platform.minimaxi.com\'s own chat-completions reference documents image_url content parts (MiniMax-M3) for this host.',
+      'China Token Plan host api.minimax.cn per current docs (PAYG minimax-cn row still targets api.minimaxi.com — deliberate; onboarding 2026-09-03). sk-cp-* key not interchangeable with PAYG keys. NOT live-probed. 2026-09-05 capability audit, HIGH: vision added — platform.minimaxi.com\'s own chat-completions reference documents image_url content parts (MiniMax-M3) for this host.',
     lastReviewedAt: '2026-09-05',
   }),
   {
@@ -5744,7 +5894,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     providerFamily: 'llmgateway',
     integrationClass: 'gateway',
     integrationMode: 'discovery+execution',
-    // LOTE AK (2026-09-04): TLD CORRECTED, .net → .io. `api.llmgateway.net`
+    // 2026-09-04: TLD CORRECTED, .net → .io. `api.llmgateway.net`
     // does not resolve (DNS failure) — the row was dead on arrival. The
     // session's own evidence file already named api.llmgateway.io; the
     // catalog had drifted from it. Probe: GET https://api.llmgateway.io/v1/models
@@ -5760,7 +5910,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://llmgateway.io/',
     notes:
-      'OAI-compat gateway with multi-upstream routing. LOTE AK (2026-09-04): baseUrl TLD corrected .net→.io — api.llmgateway.net does not resolve, while GET api.llmgateway.io/v1/models answers 200 PUBLIC with a real OpenAI-shaped list, confirming host and discovery. Roster row DevPass LLM Gateway shares this endpoint: aliased provisionally pending confirmation of the billing-plan relationship; promote to its own profile row if credentials or base URL diverge.',
+      'OAI-compat gateway with multi-upstream routing. 2026-09-04: baseUrl TLD corrected .net→.io — api.llmgateway.net does not resolve, while GET api.llmgateway.io/v1/models answers 200 PUBLIC with a real OpenAI-shaped list, confirming host and discovery. Roster row DevPass LLM Gateway shares this endpoint: aliased provisionally pending confirmation of the billing-plan relationship; promote to its own profile row if credentials or base URL diverge.',
     lastReviewedAt: '2026-09-04',
   },
   {
@@ -5780,7 +5930,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://modal.com/docs/guide/endpoints',
     notes:
-      'LOTE AJ (2026-09-03): modelled as deployment-scoped inference, not a global model provider. Set MODAL_BASE_URL to a workspace endpoint https://{workspace}--{label}.modal.run serving /v1/chat/completions (modal endpoint create --model ...); auth via workspace proxy token (Bearer wk-*.ws-* or Modal-Key/Modal-Secret). No global model list; workspace endpoint enumeration is out of server runtime scope -> execution-only, no fabricated inventory. NOT live-probed.',
+      'Modelled as deployment-scoped inference, not a global model provider (onboarding 2026-09-03). Set MODAL_BASE_URL to a workspace endpoint https://{workspace}--{label}.modal.run serving /v1/chat/completions (modal endpoint create --model ...); auth via workspace proxy token (Bearer wk-*.ws-* or Modal-Key/Modal-Secret). No global model list; workspace endpoint enumeration is out of server runtime scope -> execution-only, no fabricated inventory. NOT live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5799,7 +5949,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://docs.auriko.ai/',
     notes:
-      'LOTE AJ (2026-09-03): research verdict IMPLEMENT (docs fetched 2026-09-03). LLM router/gateway: OpenAI-compatible Chat Completions + Responses preview + model-directory API; Bearer key. NOT live-probed.',
+      '2026-09-03: research verdict IMPLEMENT (docs fetched 2026-09-03). LLM router/gateway: OpenAI-compatible Chat Completions + Responses preview + model-directory API; Bearer key. NOT live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5818,7 +5968,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://docs.salad.com/ai-gateway/tutorials/getting-started',
     notes:
-      'LOTE AJ (2026-09-03): research verdict IMPLEMENT (docs fetched, quickstart updated 2026-09-02). OpenAI-compatible /v1/chat/completions (streaming, tool calls) on distributed consumer-GPU capacity; live /v1/models; org-scoped Bearer key; UPSTREAM_BETA per vendor. NOT live-probed.',
+      '2026-09-03: research verdict IMPLEMENT (docs fetched, quickstart updated 2026-09-02). OpenAI-compatible /v1/chat/completions (streaming, tool calls) on distributed consumer-GPU capacity; live /v1/models; org-scoped Bearer key; UPSTREAM_BETA per vendor. NOT live-probed.',
     lastReviewedAt: '2026-09-03',
   },
   {
@@ -5837,17 +5987,17 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://docs.ebtech.com/ai/model-api.html',
     notes:
-      'OpenAI-compatible Model API (DeepSeek/GLM/Kimi/Qwen/MiniMax, per-token CNY billing). LOTE AL (2026-09-05): the LOTE AK host (api.ebcloud.com, DNS-dead) is now REPLACED — maas-api.ebcloud.com resolves and probe-confirms a real route (401 vs 404 control). docs.ebtech.com does not print the literal hostname in text, so EBCLOUD_BASE_URL stays available as an override if this differs from what an account is actually issued.',
+      'OpenAI-compatible Model API (DeepSeek/GLM/Kimi/Qwen/MiniMax, per-token CNY billing). 2026-09-05: the earlier api.ebcloud.com host (DNS-dead) is now REPLACED — maas-api.ebcloud.com resolves and probe-confirms a real route (401 vs 404 control). docs.ebtech.com does not print the literal hostname in text, so EBCLOUD_BASE_URL stays available as an override if this differs from what an account is actually issued.',
     lastReviewedAt: '2026-09-05',
   },
-  // LOTE AK (2026-09-04): the `meta` row that LOTE AJ appended here was a
+  // 2026-09-04: the `meta` row that had been appended on 2026-09-03 was a
   // DUPLICATE of `llama` above — same displayName, same providerFamily, and a
   // baseUrl (llama.developer.meta.com/v1) that is the vendor's docs host, not
   // an API host: it 302s every path to ai.developer.meta.com. Its aliases
   // (llama-api, meta, meta-ai) now live on `llama`, whose api.llama.com base
   // is probe-confirmed. See the evidence block in that row.
   // ──────────────────────────────────────────────────────────────────────
-  // LOTE AL (2026-09-04/05) — reopened false NPI classifications, round 2.
+  // 2026-09-04/05 — reopened false NPI classifications, round 2.
   //
   // 4 rows closing NOT_PROGRAMMATICALLY_INTEGRABLE verdicts that were built
   // on wrong-company evidence (a same-named-but-different product, or a
@@ -5870,7 +6020,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://ambient.xyz/',
     notes:
-      'LOTE AL (2026-09-05): reopened false NPI — the prior verdict (LOTE AJ) evidenced the WRONG company (Ambient.ai, physical-security VMS), not ambient.xyz. This is a decentralized verifiable-inference network with an OpenAI/Anthropic-compatible REST API (Proof-of-Logits). GET /v1/models confirmed PUBLIC 200 (glm-5.2, gemma-4-26b-a4b-it, qwen3.6/3.8-27b). Do not re-conflate with the unrelated Ambient.ai.',
+      '2026-09-05: reopened false NPI — the prior 2026-09-03 verdict evidenced the WRONG company (Ambient.ai, physical-security VMS), not ambient.xyz. This is a decentralized verifiable-inference network with an OpenAI/Anthropic-compatible REST API (Proof-of-Logits). GET /v1/models confirmed PUBLIC 200 (glm-5.2, gemma-4-26b-a4b-it, qwen3.6/3.8-27b). Do not re-conflate with the unrelated Ambient.ai.',
     lastReviewedAt: '2026-09-05',
   },
   {
@@ -5888,7 +6038,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://amd-aim.github.io/radeon-cloud-docs/',
     notes:
-      "LOTE AL (2026-09-05): reopened false NPI — the prior verdict examined only the AI Developer Program landing page (GPU credits/self-hosted ROCm), missing this separate 'Token Factory' docs site: a hosted, OpenAI/Anthropic-compatible REST API (GET /v1/models, POST /v1/chat+messages), Bearer key format rc-<48hex>. 401 login-required vs 404 on an unmounted version segment confirms a real gateway. NOT live-probed (no key minted).",
+      "2026-09-05: reopened false NPI — the prior verdict examined only the AI Developer Program landing page (GPU credits/self-hosted ROCm), missing this separate 'Token Factory' docs site: a hosted, OpenAI/Anthropic-compatible REST API (GET /v1/models, POST /v1/chat+messages), Bearer key format rc-<48hex>. 401 login-required vs 404 on an unmounted version segment confirms a real gateway. NOT live-probed (no key minted).",
     lastReviewedAt: '2026-09-05',
   },
   {
@@ -5906,7 +6056,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://docs.anyapi.ai/',
     notes:
-      'LOTE AL (2026-09-05): reopened false NPI — the prior verdict examined the WRONG domain (any-api.com, an APILayer third-party marketplace). The real product is anyapi.ai: unified REST API for 400+ models, OpenAI-compatible /v1/chat/completions, Bearer key. Probe-confirmed: /v1/models 401 structured auth_error vs an unrelated /v1/nonexistent path 403 plain-text RBAC-deny (different code path, route is real).',
+      '2026-09-05: reopened false NPI — the prior verdict examined the WRONG domain (any-api.com, an APILayer third-party marketplace). The real product is anyapi.ai: unified REST API for 400+ models, OpenAI-compatible /v1/chat/completions, Bearer key. Probe-confirmed: /v1/models 401 structured auth_error vs an unrelated /v1/nonexistent path 403 plain-text RBAC-deny (different code path, route is real).',
     lastReviewedAt: '2026-09-05',
   },
   {
@@ -5925,7 +6075,7 @@ export const PROVIDER_CATALOG: readonly ProviderCatalogEntry[] = [
     priority: 30,
     docsUrl: 'https://developer.ant-ling.com/zh',
     notes:
-      "LOTE AL (2026-09-05): reopened false NPI — the original doc URL (alipaytbox.yuque.com) is STALE, migrated 2026-04-22 to developer.ant-ling.com, which documents a byte-for-byte OpenAI-compatible API (Ling/Ming/Ring models), Bearer key. api.tbox.cn (old guess) is a DIFFERENT product (Ant Toolbox, needs a proprietary SDK token) and stays non-integrable. Probe: api.ant-ling.com/v1/models 401 vs control 404.",
+      "2026-09-05: reopened false NPI — the original doc URL (alipaytbox.yuque.com) is STALE, migrated 2026-04-22 to developer.ant-ling.com, which documents a byte-for-byte OpenAI-compatible API (Ling/Ming/Ring models), Bearer key. api.tbox.cn (old guess) is a DIFFERENT product (Ant Toolbox, needs a proprietary SDK token) and stays non-integrable. Probe: api.ant-ling.com/v1/models 401 vs control 404.",
     lastReviewedAt: '2026-09-05',
   },
 ] as const satisfies readonly ProviderCatalogEntry[];

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * VideoOrchestrationService — LOTE AS (2026-09-06).
+ * VideoOrchestrationService (2026-09-06).
  *
  * Regression coverage for the three fixes in "video attribute plumbing":
  *
@@ -32,6 +32,25 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import type { Model, OrchestrationContext } from '@/types';
+
+// Provider-returned asset URLs are downloaded through the guarded egress client
+// (provider-asset-download.ts), which resolves DNS and refuses private targets. This suite tests
+// the adapter's wire shape against a stubbed global fetch, so the download is routed to that stub;
+// the egress guards have their own suite (src/network/__tests__/provider-asset-download.test.ts).
+vi.mock('@/network/provider-asset-download', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/network/provider-asset-download')>();
+  return {
+    ...actual,
+    downloadProviderAsset: async (url: string) => {
+      const res = await globalThis.fetch(url, { method: 'GET' });
+      if (!res.ok) throw new actual.ProviderAssetDownloadError(res.status, `HTTP ${res.status}`);
+      return {
+        body: Buffer.from(await res.arrayBuffer()),
+        contentType: res.headers?.get?.('content-type') ?? undefined,
+      };
+    },
+  };
+});
 
 const searchModelsComplete = vi.fn();
 const findModelsByIdOrName = vi.fn();
@@ -247,6 +266,88 @@ describe('VideoOrchestrationService', () => {
     });
   });
 
+  // 2026-11-07: a model tagged video_to_video/image_to_video is NOT proof
+  // it also accepts a bare text-only prompt - live-proven on runwayml/
+  // act-one and imagerouter/alibaba-happyhorse-1.1, both of which carry
+  // exactly this capability combination and both burn a real, billed API
+  // call on a bare-prompt request the model never actually supports.
+  describe('conditioning-aware selection (video_to_video / image_to_video gate)', () => {
+    it('excludes a video_to_video-only candidate from a bare text-to-video request (no video input supplied)', async () => {
+      const videoGenerate = vi.fn().mockResolvedValue(OK_VIDEO_RESPONSE);
+      const conditioned = makeModel({
+        id: 'act-one',
+        provider: 'runwayml',
+        capabilities: ['video_generation', 'video_to_video'],
+      });
+      wireSingle(conditioned, videoGenerate);
+
+      await expect(
+        service.generateVideo({
+          prompt: 'a red ball bouncing',
+          userContext: USER_CONTEXT,
+          requestId: 'req_cond_1',
+        })
+      ).rejects.toThrow(/No runnable models available/);
+      expect(videoGenerate).not.toHaveBeenCalled();
+    });
+
+    it('excludes an image_to_video-only candidate from a bare text-to-video request (no image input supplied)', async () => {
+      const videoGenerate = vi.fn().mockResolvedValue(OK_VIDEO_RESPONSE);
+      const conditioned = makeModel({
+        id: 'happyhorse-1.1',
+        provider: 'imagerouter',
+        capabilities: ['video_generation', 'image_to_video'],
+      });
+      wireSingle(conditioned, videoGenerate);
+
+      await expect(
+        service.generateVideo({
+          prompt: 'a red ball bouncing',
+          userContext: USER_CONTEXT,
+          requestId: 'req_cond_2',
+        })
+      ).rejects.toThrow(/No runnable models available/);
+      expect(videoGenerate).not.toHaveBeenCalled();
+    });
+
+    it('still includes a video_to_video candidate when the caller actually supplies a video input (regression guard)', async () => {
+      const videoGenerate = vi.fn().mockResolvedValue(OK_VIDEO_RESPONSE);
+      const conditioned = makeModel({
+        id: 'act-one',
+        provider: 'runwayml',
+        capabilities: ['video_generation', 'video_to_video'],
+      });
+      wireSingle(conditioned, videoGenerate);
+
+      await service.generateVideo({
+        prompt: 'restyle this clip',
+        video: 'https://example.com/source.mp4',
+        userContext: USER_CONTEXT,
+        requestId: 'req_cond_3',
+      });
+
+      expect(videoGenerate).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not exclude a plain video_generation candidate with no conditioning tag at all (no regression)', async () => {
+      const videoGenerate = vi.fn().mockResolvedValue(OK_VIDEO_RESPONSE);
+      const plain = makeModel({
+        id: 'kling-4-0',
+        provider: 'empiriolabs',
+        capabilities: ['video_generation'],
+      });
+      wireSingle(plain, videoGenerate);
+
+      await service.generateVideo({
+        prompt: 'a red ball bouncing',
+        userContext: USER_CONTEXT,
+        requestId: 'req_cond_4',
+      });
+
+      expect(videoGenerate).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('attribute-aware selection (item 4)', () => {
     it('excludes a candidate whose declared maxResolution cannot satisfy the request (siliconflow: 720p ceiling)', async () => {
       const videoGenerate = vi.fn().mockResolvedValue(OK_VIDEO_RESPONSE);
@@ -341,12 +442,40 @@ describe('VideoOrchestrationService', () => {
       ).rejects.toThrow(/No runnable models available/);
       expect(videoGenerate).not.toHaveBeenCalled();
     });
+
+    // 2026-11-07: the exhaustion message used to report candidates.length
+    // (the full declared pool) as if that many models had been tried.
+    // With 2 candidates in the pool and both failing at execute() time,
+    // the message must say 2 attempted / 2 in pool - never a larger,
+    // unattempted-candidate count borrowed from a bigger catalog.
+    it('reports the number of candidates ACTUALLY attempted, not the full declared pool size', async () => {
+      const videoGenerate = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('empiriolabs: insufficient credits'))
+        .mockRejectedValueOnce(new Error('cometapi: quota zero'));
+      const first = makeModel({ id: 'kling-4-0', provider: 'empiriolabs' });
+      const second = makeModel({ id: 'wan3.0', provider: 'cometapi' });
+      searchModelsComplete.mockResolvedValue([first, second]);
+      resolveAdapterForModel.mockImplementation((model: Model) => ({
+        adapter: { videoGenerate, getName: () => model.provider },
+        operability: {},
+      }));
+
+      await expect(
+        service.generateVideo({
+          prompt: 'a red ball bouncing',
+          userContext: USER_CONTEXT,
+          requestId: 'req_exhaustion_msg',
+        })
+      ).rejects.toThrow(/exhausted 2 attempted candidate\(s\) \(2 in pool\)/);
+      expect(videoGenerate).toHaveBeenCalledTimes(2);
+    });
   });
 
   /**
    * Package A (2026-09-09) — soundtrack COMPOSITION, the completion of the
    * `generateAudio` story for providers with no native soundtrack feature.
-   * `generateAudio`/`resolution` (LOTE AS) only reach a vendor's OWN native
+   * `generateAudio`/`resolution` only reach a vendor's OWN native
    * switch; a provider the catalog documents as having NO such feature
    * (runwayml, siliconflow: `nativeAudioSupport: false`) just silently ships
    * a mute video when audio is requested — UNLESS the caller also supplies

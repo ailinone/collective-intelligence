@@ -15,10 +15,28 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import bcrypt from 'bcrypt';
 import { LoginUserCommand } from '../commands/login-user.command';
 import { IUserRepository } from '@/domain/repositories/iuser-repository';
 import { Email } from '@/domain/value-objects/email';
 import { UserStatus } from '@/domain/entities/user.entity';
+import { getAuthAttemptGuard, ACCOUNT_LOCKED_MESSAGE } from '@/services/auth-attempt-guard';
+import { getAuthService } from '@/services/auth-service';
+
+export const INVALID_CREDENTIALS_MESSAGE = 'Invalid email or password';
+
+export type LoginFailureReason =
+  'invalid_credentials' | 'account_locked' | 'account_inactive' | 'password_login_disabled';
+
+// Equalizes the cost of an unknown-account attempt with a real bcrypt check
+// (same cost factor as stored hashes), removing the timing oracle.
+let dummyHashPromise: Promise<string> | null = null;
+function getDummyPasswordHash(): Promise<string> {
+  if (!dummyHashPromise) {
+    dummyHashPromise = bcrypt.hash('login-timing-equalizer', 12);
+  }
+  return dummyHashPromise;
+}
 
 export interface LoginUserResult {
   success: boolean;
@@ -38,6 +56,8 @@ export interface LoginUserResult {
    */
   role?: string;
   error?: string;
+  reason?: LoginFailureReason;
+  retryAfterSeconds?: number;
 }
 
 @injectable()
@@ -48,38 +68,63 @@ export class LoginUserHandler {
     try {
       // 1. Validate email format
       const email = Email.create(command.email);
+      const accountId = email.getValue();
+      const guard = getAuthAttemptGuard();
 
-      // 2. Find user by email
-      const user = await this.userRepository.findByEmail(email);
-
-      if (!user) {
+      // 2. Per-account lockout applies before any credential check, to real
+      //    and unknown accounts alike.
+      const lockState = await guard.getLockState(accountId);
+      if (lockState.locked) {
         return {
           success: false,
-          error: 'Invalid email or password',
+          error: ACCOUNT_LOCKED_MESSAGE,
+          reason: 'account_locked',
+          retryAfterSeconds: lockState.retryAfterSeconds,
         };
       }
 
-      // 3. Check status
+      // 3. Verify the password first; status and policy are only revealed to
+      //    a caller that already proved the password.
+      const user = await this.userRepository.findByEmail(email);
+      const passwordMatches = user
+        ? await user.verifyPassword(command.password)
+        : await bcrypt.compare(command.password, await getDummyPasswordHash()).then(() => false);
+
+      if (!user || !passwordMatches) {
+        const failure = await guard.recordFailure(accountId);
+        return failure.locked
+          ? {
+              success: false,
+              error: ACCOUNT_LOCKED_MESSAGE,
+              reason: 'account_locked',
+              retryAfterSeconds: failure.retryAfterSeconds,
+            }
+          : { success: false, error: INVALID_CREDENTIALS_MESSAGE, reason: 'invalid_credentials' };
+      }
+
+      // 4. Check status
       if (user.status !== UserStatus.ACTIVE) {
         const statusMessage =
           user.status === UserStatus.SUSPENDED ? 'Account is suspended' : 'Account is not active';
         return {
           success: false,
           error: statusMessage,
+          reason: 'account_inactive',
         };
       }
 
-      // 4. Verify password against stored hash
-      const passwordMatches = await user.verifyPassword(command.password);
-
-      if (!passwordMatches) {
+      // 5. Organization login policy (sso / email_code without fallback).
+      if (!(await getAuthService().isLoginFactorAllowed(user.organizationId, 'password'))) {
         return {
           success: false,
-          error: 'Invalid email or password',
+          error: 'Password authentication is disabled for this organization',
+          reason: 'password_login_disabled',
         };
       }
 
-      // 5. Return user data for JWT generation. NO `roles` — the caller resolves
+      await guard.recordSuccess(accountId);
+
+      // 6. Return user data for JWT generation. NO `roles` — the caller resolves
       //    effective roles from the RBAC join table (see LoginUserResult).
       return {
         success: true,

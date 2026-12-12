@@ -8,25 +8,48 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Creates a bootstrap API key for calling admin/discovery endpoints locally.
+ * Creates a short-lived bootstrap API key for calling admin/discovery
+ * endpoints locally.
  *
- * Writes plaintext key to `.bootstrap-key.tmp` (gitignored by .env pattern).
- * Reuses an existing admin user + org (set BOOTSTRAP_USER_ID / BOOTSTRAP_ORG_ID).
+ * Required env:
+ *   BOOTSTRAP_USER_ID, BOOTSTRAP_ORG_ID  principal that owns the key
+ *   CREDENTIALS_OUTPUT_FILE              absolute path; the plaintext key is
+ *                                        written there as JSON (mode 0600)
+ *   PROVISION_TARGET_ENV=development
+ * Optional env:
+ *   HCRA_BOOTSTRAP_TTL_HOURS             key lifetime (default 24)
+ *
+ * Refuses production databases (NODE_ENV=production or PROVISION_TARGET_ENV
+ * other than "development"). Revoke the key once the rollout check is done.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
 import bcrypt from 'bcrypt';
 import { prisma } from '../src/database/client';
+import {
+  ProvisioningConfigError,
+  assertProvisioningTarget,
+  requireCredentialOutputPath,
+  writeCredentialFile,
+} from './lib/provisioning-secrets';
 
-const USER_ID = process.env.BOOTSTRAP_USER_ID ?? '';
-const ORG_ID = process.env.BOOTSTRAP_ORG_ID ?? '';
-
-if (!USER_ID || !ORG_ID) {
-  console.error('ERROR: Set BOOTSTRAP_USER_ID and BOOTSTRAP_ORG_ID to an existing admin user/org id.');
-  process.exit(1);
+function requireEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    throw new ProvisioningConfigError(`${name} is required.`);
+  }
+  return value;
 }
 
 async function main(): Promise<void> {
+  const target = assertProvisioningTarget(process.env);
+  if (target.production) {
+    throw new ProvisioningConfigError('Bootstrap keys are for development databases only.');
+  }
+  const userId = requireEnv('BOOTSTRAP_USER_ID');
+  const organizationId = requireEnv('BOOTSTRAP_ORG_ID');
+  requireCredentialOutputPath(process.env);
+  const ttlHours = Number.parseInt(process.env.HCRA_BOOTSTRAP_TTL_HOURS ?? '', 10) || 24;
+
   const plaintext = `ai1sk_${randomBytes(24).toString('base64url')}`;
   const keyHash = await bcrypt.hash(plaintext, 10);
   const quickHash = createHash('sha256').update(plaintext).digest('hex');
@@ -38,26 +61,28 @@ async function main(): Promise<void> {
       keyHash,
       quickHash,
       keyPrefix,
-      userId: USER_ID,
-      organizationId: ORG_ID,
+      userId,
+      organizationId,
       status: 'active',
+      expiresAt: new Date(Date.now() + ttlHours * 60 * 60 * 1000),
       permissions: { admin: true, discovery: true },
       metadata: { createdBy: 'hcra-create-bootstrap-key.ts', purpose: 'rollout-validation' },
     },
-    select: { id: true, keyPrefix: true, createdAt: true },
+    select: { id: true, keyPrefix: true, createdAt: true, expiresAt: true },
   });
 
-  writeFileSync('.bootstrap-key.tmp', plaintext, { encoding: 'utf8' });
+  const file = writeCredentialFile(process.env, { id: row.id, apiKey: plaintext });
   console.log('[OK] api_key created');
   console.log(`     id          = ${row.id}`);
   console.log(`     key_prefix  = ${row.keyPrefix}`);
   console.log(`     created_at  = ${row.createdAt.toISOString()}`);
-  console.log(`     plaintext   = saved to .bootstrap-key.tmp (${plaintext.length} bytes)`);
+  console.log(`     expires_at  = ${row.expiresAt?.toISOString() ?? 'n/a'}`);
+  console.log(`     plaintext   = written to ${file} (mode 0600)`);
   await prisma.$disconnect();
 }
 
 main().catch(async (err) => {
-  console.error('[FAIL]', err);
+  console.error('[FAIL]', err instanceof ProvisioningConfigError ? err.message : err);
   await prisma.$disconnect().catch(() => undefined);
   process.exit(1);
 });

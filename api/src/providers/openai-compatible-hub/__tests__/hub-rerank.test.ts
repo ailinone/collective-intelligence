@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * OpenAICompatibleHubAdapter.rerank — LOTE AP.
+ * OpenAICompatibleHubAdapter.rerank.
  *
  * One hub implementation covers every catalog provider that offers rerank,
  * because they all speak the Cohere dialect. These tests pin the two things

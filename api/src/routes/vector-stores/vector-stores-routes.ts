@@ -26,6 +26,7 @@ import { authenticate as authenticateRequest } from '@/middleware/auth-middlewar
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { VectorStoresService } from '@/services/vector-stores-service';
+import { SEARCH_HIT_PROPERTIES, SEARCH_REQUEST_PROPERTIES } from './vector-store-search-schema';
 import type { RequestUserContext } from '@/types';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import type {
@@ -1106,11 +1107,13 @@ export async function registerVectorStoresRoutes(server: FastifyInstance): Promi
             description:
               'Optional: restrict the search to chunks from these file IDs within the store',
           },
+          ...SEARCH_REQUEST_PROPERTIES,
         },
       },
       response: {
         200: {
-          description: 'Search results ordered by descending similarity score',
+          description:
+            'Search results in fused order (hybrid) or by descending similarity (vector); score is always the cosine similarity',
           type: 'object',
           properties: {
             object: { type: 'string', enum: ['vector_store.search_results'] },
@@ -1139,13 +1142,11 @@ export async function registerVectorStoresRoutes(server: FastifyInstance): Promi
                     type: 'integer',
                     description: 'Zero-based position of the chunk within its file',
                   },
-                  metadata: {
-                    type: 'object',
-                    description: 'Chunk metadata (e.g. source filename)',
-                  },
+                  ...SEARCH_HIT_PROPERTIES,
                 },
               },
             },
+            search_mode: { type: 'string' },
             has_more: { type: 'boolean' },
             next_page: { type: ['string', 'null'] },
           },
@@ -1216,7 +1217,13 @@ export async function registerVectorStoresRoutes(server: FastifyInstance): Promi
     handler: async (
       request: FastifyRequest<{
         Params: { vector_store_id: string };
-        Body: { query: string; top_k?: number; file_ids?: string[] };
+        Body: {
+          query: string;
+          top_k?: number;
+          file_ids?: string[];
+          search_mode?: 'hybrid' | 'vector' | 'lexical';
+          ef_search?: number;
+        };
       }>,
       reply: FastifyReply
     ) => {
@@ -1227,6 +1234,8 @@ export async function registerVectorStoresRoutes(server: FastifyInstance): Promi
           query: request.body.query,
           top_k: request.body.top_k,
           file_ids: request.body.file_ids,
+          search_mode: request.body.search_mode,
+          ef_search: request.body.ef_search,
           userContext,
           requestId: request.id,
         };

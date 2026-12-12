@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Hub fetcher — model-list body-shape contract (LOTE AK, 2026-09-04).
+ * Hub fetcher — model-list body-shape contract (2026-09-04).
  *
  * WHY THIS EXISTS
  * ───────────────

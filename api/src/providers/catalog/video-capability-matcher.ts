@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Video capability attribute matcher — LOTE AS (2026-09-06).
+ * Video capability attribute matcher — added 2026-09-06.
  *
  * Pure, dependency-free predicate: does a provider's DECLARED
  * `VideoCapabilityAttributes` plausibly satisfy a video-generation request's

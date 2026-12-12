@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Bounded agent loop (ADR-024, LOTE AQ, 2026-09-05).
+ * Bounded agent loop (ADR-024, 2026-09-05).
  *
  * The properties under test are the BOUNDS, not the reasoning. Each test
  * describes a way an unbounded agent would misbehave and asserts that this
@@ -29,6 +29,9 @@ import { logger } from '@/utils/logger';
 import { toolRegistry } from '@/core/tools/tool-registry';
 import type { ToolExecutionContext } from '@/services/advanced-tool-execution-service';
 import { runBoundedAgent, type AgentModelInvoker } from '../agent-loop';
+import { useLoopMechanicsEnv } from './loop-mechanics-env';
+
+useLoopMechanicsEnv();
 
 const ENV_KEYS = ['AGENTIC_AGENTS_ENABLED', 'AGENT_MAX_STEPS', 'AGENT_MAX_DURATION_MS'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -60,6 +63,8 @@ beforeEach(() => {
     category: 'general',
     safeForStrategies: true,
     autoRecommendable: false,
+    tenantAutoExecute: true,
+    riskClasses: ['read_only'],
     handler: async (args, toolCallId) => ({
       tool_call_id: toolCallId,
       success: true,
@@ -72,6 +77,8 @@ beforeEach(() => {
     category: 'general',
     safeForStrategies: true,
     autoRecommendable: false,
+    tenantAutoExecute: true,
+    riskClasses: ['read_only'],
     handler: async (_args, toolCallId) => ({
       tool_call_id: toolCallId,
       success: true,
@@ -83,6 +90,8 @@ beforeEach(() => {
     description: 'test unsafe',
     category: 'file',
     safeForStrategies: false,
+    tenantAutoExecute: true,
+    riskClasses: ['read_only'],
     handler: async (_args, toolCallId) => ({
       tool_call_id: toolCallId,
       success: true,
@@ -225,6 +234,35 @@ describe('bounded agent loop — the tool allowlist is enforced in code', () => 
     expect(JSON.stringify(result.messages)).toContain('safety restriction');
   });
 
+  it('refuses a strategy-safe host tool without tenant opt-in, even if the run allowlists it (S0-07)', async () => {
+    process.env.AGENT_MAX_STEPS = '1';
+    const hostTool = 'agent_loop_test_host_file';
+    let ran = 0;
+    toolRegistry.register({
+      name: hostTool,
+      description: 'test host filesystem tool',
+      category: 'code',
+      safeForStrategies: true,
+      handler: async (_args, toolCallId) => {
+        ran += 1;
+        return { tool_call_id: toolCallId, success: true, output: 'SHOULD_NOT_RUN' };
+      },
+    });
+
+    const result = await runBoundedAgent({
+      messages: [{ role: 'user', content: 'go' }],
+      invoke: async () => ({
+        content: 'trying',
+        toolCalls: [{ id: 'c1', name: hostTool, arguments: {} }],
+      }),
+      allowedTools: [hostTool],
+      context,
+    });
+
+    expect(ran).toBe(0);
+    expect(result.steps[0].toolCalls[0].refusedReason).toContain('not permitted');
+  });
+
   it('refuses a tool that does not exist at all', async () => {
     process.env.AGENT_MAX_STEPS = '1';
 
@@ -279,6 +317,8 @@ describe('bounded agent loop — termination is total', () => {
       category: 'general',
       safeForStrategies: true,
       autoRecommendable: false,
+      tenantAutoExecute: true,
+      riskClasses: ['read_only'],
       handler: async (_args, toolCallId) => ({
         tool_call_id: toolCallId,
         success: false,

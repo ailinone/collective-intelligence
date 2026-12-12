@@ -27,6 +27,8 @@
  */
 
 import { logger } from '@/utils/logger';
+import { redactForEgress } from '@/utils/secret-redaction';
+import { contentCaptureDecisions, type CaptureSubject } from './privacy/content-capture-policy';
 import { ipPseudonymHash, type RequestLogData } from './request-logger';
 import type { SystemsPayload, SystemsStage, SystemsTrace } from './systems-trace';
 
@@ -82,7 +84,7 @@ function endpointToOperation(endpoint: string): string {
   return endpoint.replace(/^\/v1\//, '').replace(/^\//, '').replaceAll('/', '.') || 'unknown';
 }
 
-function toSystemsItem(entry: RequestLogData): SystemsOperationalItem | null {
+function toSystemsItem(entry: RequestLogData, captureContent: boolean): SystemsOperationalItem | null {
   if (!entry.requestId) return null;
   // The adapter that ACTUALLY served wins when the orchestrator recorded it.
   // The main chat path writes metadata.selectedProvider (verified live: a
@@ -115,17 +117,25 @@ function toSystemsItem(entry: RequestLogData): SystemsOperationalItem | null {
     ip_address: entry.ipAddress ? ipPseudonymHash(entry.ipAddress) : undefined,
     completed_at: entry.completedAt,
     environment: process.env.NODE_ENV,
-    ...traceFields(entry.systemsTrace),
+    ...traceFields(entry.systemsTrace, captureContent),
   };
 }
 
-/** Optional trace fields; omitted entirely when there is nothing to send (keeps the legacy wire shape). */
-function traceFields(trace: SystemsTrace | undefined): Partial<SystemsOperationalItem> {
+/**
+ * Optional trace fields; omitted entirely when there is nothing to send (keeps the legacy wire
+ * shape). The content plane (`trace_payloads`) leaves only when the tenant's content capture
+ * policy allows it (R1-39), and its text goes through the shared secret and PII redactor first.
+ */
+function traceFields(trace: SystemsTrace | undefined, captureContent: boolean): Partial<SystemsOperationalItem> {
   if (!trace) return {};
+  const payloads =
+    captureContent && trace.payloads && trace.payloads.length > 0
+      ? trace.payloads.map((p) => ({ ...p, text: redactForEgress(p.text) }))
+      : undefined;
   return {
     ...(trace.correlationId ? { correlation_id: trace.correlationId } : {}),
     ...(trace.stages.length > 0 ? { stages: trace.stages } : {}),
-    ...(trace.payloads && trace.payloads.length > 0 ? { trace_payloads: trace.payloads } : {}),
+    ...(payloads ? { trace_payloads: payloads } : {}),
   };
 }
 
@@ -143,6 +153,8 @@ export function pushOperationalTrace(item: {
   provider?: string;
   userId?: string;
   organizationId?: string;
+  /** The API key that made the request, when the caller knows it (see CaptureSubject). */
+  apiKeyId?: string;
   inputTokens?: number;
   outputTokens?: number;
   durationMs?: number;
@@ -155,6 +167,9 @@ export function pushOperationalTrace(item: {
       const apiKey = process.env.SYSTEMS_INGEST_API_KEY;
       if (!baseUrl || !apiKey || !item.requestId) return;
       const { provider, model } = splitProviderModel(item.modelId);
+      const [captureContent] = await contentCaptureDecisions([
+        { organizationId: item.organizationId, apiKeyId: item.apiKeyId, apiKeyUnknown: !item.apiKeyId },
+      ]);
       await postItems(baseUrl, apiKey, [
         {
           source_request_id: item.requestId,
@@ -171,7 +186,7 @@ export function pushOperationalTrace(item: {
           estimated_cost_usd: item.costUsd,
           completed_at: new Date().toISOString(),
           environment: process.env.NODE_ENV,
-          ...traceFields(item.trace),
+          ...traceFields(item.trace, captureContent === true),
         },
       ]);
     } catch (error) {
@@ -185,7 +200,15 @@ export async function pushOperationalRequestBatch(batch: RequestLogData[]): Prom
   const apiKey = process.env.SYSTEMS_INGEST_API_KEY;
   if (!baseUrl || !apiKey || batch.length === 0) return;
 
-  const items = batch.map(toSystemsItem).filter((item): item is SystemsOperationalItem => item !== null);
+  const subjects: CaptureSubject[] = batch.map((entry) => ({
+    organizationId: entry.organizationId,
+    apiKeyId: entry.apiKeyId,
+    apiKeyUnknown: !entry.apiKeyId,
+  }));
+  const capture = await contentCaptureDecisions(subjects);
+  const items = batch
+    .map((entry, i) => toSystemsItem(entry, capture[i] === true))
+    .filter((item): item is SystemsOperationalItem => item !== null);
   await postItems(baseUrl, apiKey, items);
 }
 

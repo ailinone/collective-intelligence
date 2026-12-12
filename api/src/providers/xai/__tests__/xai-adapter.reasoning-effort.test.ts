@@ -9,7 +9,7 @@
 
 /**
  * Regression tests for forwarding the canonical `reasoning_effort` signal
- * (LOTE AZ resolver, `utils/reasoning-effort.ts`) to xAI's real Grok wire
+ * (canonical resolver, `utils/reasoning-effort.ts`) to xAI's real Grok wire
  * parameter.
  *
  * xAI's own reasoning guide (https://docs.x.ai/docs/guides/reasoning)

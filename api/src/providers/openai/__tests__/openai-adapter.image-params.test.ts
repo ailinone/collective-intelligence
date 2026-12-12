@@ -10,7 +10,7 @@
 /**
  * Unit tests for OpenAI image-generation parameter negotiation.
  *
- * Live-traffic finding (LOTE AN). `POST /v1/images/generations` declares schema
+ * Live-traffic finding. `POST /v1/images/generations` declares schema
  * defaults for `response_format`, `quality` and `style`, so those fields reach
  * the adapter on essentially every request. The `gpt-image-*` family rejects
  * them, and the rejections arrive ONE AT A TIME:

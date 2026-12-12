@@ -49,7 +49,7 @@
  *      `assembleExecutors` to round out the executor list with quality-
  *      sorted fallbacks.
  *
- * Why a string-grep test (mirrors sublote-e1-runtime-wiring.test.ts and
+ * Why a string-grep test (mirrors e1-runtime-wiring.test.ts and
  * capabilities-search-routes-wiring.test.ts):
  *   - The classic regression mode is silent: someone refactors the engine
  *     and drops the `preferredModelFromRequest` capture, or refactors

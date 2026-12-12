@@ -151,11 +151,19 @@ function weightedConfidenceAggregate(
   let confidence: number;
 
   if (numericEntries.length > 0) {
+    // CFM2-F03: normalize by the weight of the entries that actually carry a
+    // numeric expectedDelta. Dividing by the weight of ALL entries (including
+    // categorical direction-only ones) biased the aggregate toward zero
+    // whenever both signal kinds mixed on the same variable.
+    const numericWeight = numericEntries.reduce(
+      (sum, e) => sum + e.sensitivity.confidence,
+      0
+    );
     value =
       numericEntries.reduce(
         (sum, e) => sum + e.sensitivity.expectedDelta! * e.sensitivity.confidence,
         0
-      ) / totalWeight;
+      ) / (numericWeight || totalWeight);
     confidence = entries.reduce((sum, e) => sum + e.sensitivity.confidence, 0) / entries.length;
   } else {
     // Non-numeric: use majority direction as value

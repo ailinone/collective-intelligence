@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * The container security contract, asserted on the argv (ADR-024, LOTE AQ).
+ * The container security contract, asserted on the argv (ADR-024).
  *
  * `container-sandbox-adversarial.integration.test.ts` proves containment
  * against a live daemon, but it needs Docker and is therefore outside the CI

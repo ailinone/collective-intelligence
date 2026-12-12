@@ -1,0 +1,133 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# promtool test rules api/monitoring/billing-alerts.test.yml
+rule_files:
+  - billing-alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # One organization with cost above revenue: alert after 5 minutes; none when zero.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_billing_margin_negative_orgs{job="ci_worker"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BillingMarginNegative
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: BillingMarginNegative
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "1 organizations had cost above revenue yesterday"
+              description: "The billing margin reconciliation found organizations with provider cost above revenue on the last UTC day. The worst are in the billing_margin.negative log event."
+
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_billing_margin_negative_orgs{job="ci_worker"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: BillingMarginNegative
+        exp_alerts: []
+
+  # Canary failure pages after one minute.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_billing_canary_success{job="ci_worker"}'
+        values: '1 1 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BillingCanaryFailed
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: BillingCanaryFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Billing canary failed"
+              description: "The billing canary cycle (credit, hold, settle, balance) failed on the canary organization. See the billing_canary.failed log event for the failing step."
+
+  # A canary that last ran at t=0 is stale once more than 2 hours pass. The gauge keeps
+  # reporting its last value every scrape (1m), as it does in production.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_billing_canary_last_run_timestamp_seconds{job="ci_worker"}'
+        values: '0x160'
+    alert_rule_test:
+      - eval_time: 1h
+        alertname: BillingCanaryStale
+        exp_alerts: []
+      - eval_time: 2h30m
+        alertname: BillingCanaryStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Billing canary has not run for over 2 hours"
+              description: "No billing canary run in 2 hours; a broken debit path would go unnoticed."
+
+  # Reconciliation that last succeeded at t=0 is stale after 26 hours.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_billing_reconciliation_last_success_timestamp_seconds{job="ci_worker"}'
+        values: '0x1650'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: BillingReconciliationStale
+        exp_alerts: []
+      - eval_time: 27h
+        alertname: BillingReconciliationStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "Billing margin reconciliation has not succeeded for over 26 hours"
+              description: "No successful billing-margin-reconciliation run in 26 hours; negative margins would go unnoticed."
+
+  # A fail-open event raises the alert for its gate.
+  - interval: 1m
+    input_series:
+      - series: 'ailin_dev_fail_open_events_total{gate="prepaid_wallet_reserve"}'
+        values: '0 0 0 1 1 1'
+      - series: 'ailin_dev_fail_open_events_total{gate="plan_quota_counter"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BillingFailOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              gate: prepaid_wallet_reserve
+            exp_annotations:
+              summary: "Billing gate prepaid_wallet_reserve failed open"
+              description: "prepaid_wallet_reserve allowed requests without its billing or quota check in the last 10 minutes."
+
+  # Breaker open for more than a minute pages.
+  - interval: 30s
+    input_series:
+      - series: 'ailin_dev_wallet_reserve_breaker_open{job="ci_api"}'
+        values: '0 0 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: WalletReserveBreakerOpen
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WalletReserveBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: "Wallet reserve circuit breaker is open"
+              description: "The wallet store has failed repeatedly; paid requests are being refused or run without a hold."

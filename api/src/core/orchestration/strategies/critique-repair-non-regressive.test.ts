@@ -75,18 +75,27 @@ const criticJson = (score: number): string =>
     ],
   });
 
+/** Strip the untrusted-data envelope added by wrapUntrustedModelOutput. */
+function unwrapBlock(text: string): string {
+  const lines = text.split('\n');
+  if (lines[0]?.includes('UNTRUSTED_DATA') && lines[lines.length - 1]?.includes('UNTRUSTED_DATA')) {
+    return lines.slice(1, -1).join('\n');
+  }
+  return text;
+}
+
 /** Pull the string the critic is scoring out of a critique request. */
 function evaluatedContent(request: ChatRequest): string {
   const user = request.messages.find((m) => m.role === 'user');
   const text = typeof user?.content === 'string' ? user.content : '';
-  return text.split('RESPONSE TO EVALUATE:\n')[1] ?? '';
+  return unwrapBlock(text.split('RESPONSE TO EVALUATE:\n')[1] ?? '');
 }
 
 /** Pull the current (pre-repair) content out of a repair request. */
 function currentContent(request: ChatRequest): string {
   const user = request.messages.find((m) => m.role === 'user');
   const text = typeof user?.content === 'string' ? user.content : '';
-  return (text.split('CURRENT RESPONSE:\n')[1] ?? '').split('\n\nISSUES TO FIX:')[0];
+  return unwrapBlock((text.split('CURRENT RESPONSE:\n')[1] ?? '').split('\n\nISSUES TO FIX:')[0]);
 }
 
 interface Script {

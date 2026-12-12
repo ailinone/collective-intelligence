@@ -22,7 +22,7 @@
  * candidate (see `media-deterministic-gate.ts` and `sampleFramesForCandidate`,
  * which treats the image bytes themselves as the single "sampled frame").
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import { MediaConsensusStrategy, type MediaCriticConfig } from '../media-consensus-strategy';
 import { MediaJudgeEvaluator } from '../evaluation/media-judge-evaluator';
@@ -37,6 +37,14 @@ import type { OrchestrationContext } from '@/types';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // These cases exercise multi-candidate generation and judging; the best-of-N guard
+  // (enforce by default, R0-09) would reduce them to one candidate and no judge. The guard
+  // has its own suite (media-consensus-strategy.bestofn-guard.test.ts).
+  vi.stubEnv('MEDIA_BESTOFN_GUARD_MODE', 'shadow');
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 const userContext = { requestId: 'r1', models: [] } as unknown as OrchestrationContext;

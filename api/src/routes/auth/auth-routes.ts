@@ -23,6 +23,7 @@ import { authenticate } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { createRouteRateLimit } from '@/api/middleware/route-rate-limit';
+import { rejectWhenSelfRegistrationDisabled } from '@/config/self-registration';
 import { logger } from '@/utils/logger';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 
@@ -74,6 +75,11 @@ export async function registerAuthRoutes(server: FastifyInstance): Promise<void>
   server.post(
     '/v1/auth/register',
     {
+      // Same gate as routes/auth/auth-routes-clean.ts: closed unless
+      // AUTH_SELF_REGISTRATION_ENABLED=true. This module is not mounted by
+      // index.ts, but it is exported and used by scripts/tests, so it must not
+      // be a way around the gate.
+      onRequest: [rejectWhenSelfRegistrationDisabled],
       schema: {
         tags: ['Auth'],
         description: 'Register new user',

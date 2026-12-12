@@ -77,6 +77,20 @@ export function isPerUserAutoBillingEnabled(): boolean {
   return process.env.AILIN_AUTO_PER_USER_BILLING_ENABLED === 'true';
 }
 
+/**
+ * Plans that must NEVER engage the billable_plan arm of the disposition —
+ * billing auto-assigns them to every new tenant, so treating them as "a
+ * subscriber consumes their plan" would preempt the user's real wallet for
+ * the entire lifetime of the tenant (see the SANDBOX EXCEPTION note at the
+ * entitlements check). Keys are compared lowercased against the
+ * entitlements' plan_id slug.
+ */
+const NON_BILLABLE_PLAN_IDS = new Set(['sandbox']);
+
+export function isNonBillablePlanId(planId: string | undefined): boolean {
+  return typeof planId === 'string' && NON_BILLABLE_PLAN_IDS.has(planId.trim().toLowerCase());
+}
+
 export type AutoBillingDisposition =
   | { kind: 'billable_wallet'; organizationId: string }
   | { kind: 'billable_plan'; organizationId: string }
@@ -110,6 +124,17 @@ export interface AutoBillingDispositionInput {
   getAvailableUsd?: (organizationId: string) => Promise<number>;
   /** Injectable for tests; defaults to getTenantEntitlements (never throws). */
   getEntitlements?: typeof getTenantEntitlements;
+  /**
+   * SELF-AUTHENTICATED SURFACE (PAT arm, #722): set when the authenticated
+   * principal IS the acting user — the owner of a personal API key. Skips
+   * the identity-swap guard below: for a PAT, `lookup(userId)` resolving to
+   * the key principal org is the EXPECTED resolution (apiKeyAuthMiddleware
+   * derives userId AND organizationId from the same api_keys→users row),
+   * not a missed identity swap. The guard exists solely for the designated
+   * chat key path, where userId is swapped per-request onto end users and a
+   * resolution landing on the principal org means the swap never happened.
+   */
+  principalIsActingUser?: boolean;
 }
 
 /**
@@ -142,7 +167,9 @@ export async function resolveAutoBillingDisposition(
   }
   // Identity-swap guard (module header): a resolution equal to the key
   // principal org means request.userId was never swapped to a real end user.
-  if (organizationId === input.principalOrganizationId) {
+  // NOT applied on the self-authenticated PAT arm — there the principal IS
+  // the user being billed (see `principalIsActingUser`).
+  if (!input.principalIsActingUser && organizationId === input.principalOrganizationId) {
     return { kind: 'free', reason: 'identity_not_swapped' };
   }
 
@@ -153,8 +180,19 @@ export async function resolveAutoBillingDisposition(
   // no-balance subscriber to the free quota rather than blocking them (a
   // subscriber WITH balance whose entitlements lookup fails falls through to
   // a legitimate wallet debit on money they own — never a lockout).
+  //
+  // SANDBOX EXCEPTION (#722, 2026-10-20): billing's referral/invite
+  // onboarding AUTO-CREATES an active sandbox Subscription for every new
+  // tenant (observed live: subscription row created 5s before the campaign's
+  // wallet grant), and billing reports source="subscription" for it — so
+  // without this check the plan-first rule made per-user wallet billing
+  // structurally DEAD for every federated user: a US$10 referral credit
+  // could never be spent on ailin-auto (billable_plan skips the wallet AND
+  // the free counter entirely). Only a NON-sandbox plan counts as a
+  // subscription here; a sandbox subscriber falls through to the wallet
+  // balance they actually own, then to the free daily quota.
   const entitlements = await getEntitlements(organizationId);
-  if (entitlements?.source === 'subscription') {
+  if (entitlements?.source === 'subscription' && !isNonBillablePlanId(entitlements.planId)) {
     return { kind: 'billable_plan', organizationId };
   }
 

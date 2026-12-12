@@ -27,12 +27,15 @@
  * - Context: Shared state across workflow steps
  */
 
-import type { OrchestrationContext } from '@/types';
+import type { Model, OrchestrationContext } from '@/types';
+import type { ProviderAdapter } from '@/providers/base/provider-adapter';
 import type { ToolExecutionContext, ToolResult } from '@/services/advanced-tool-execution-service';
 import { logger } from '@/utils/logger';
 import { getErrorMessage } from '@/utils/type-guards';
 import { safeResponseContent } from '@/core/orchestration/base-strategy';
+import { workflowOrphanBranchTotal } from '@/observability/ci-metrics';
 import { nanoid } from 'nanoid';
+import { randomUUID } from 'node:crypto';
 import { prisma } from '@/database/client';
 import { getToolsBaseDir } from '@/utils/tools-workspace-guard';
 import { CHAT_AUTO_EXECUTE_BLOCKED_TOOLS, isAutoRecommendable, toolRegistry } from '@/core/tools/tool-registry';
@@ -93,6 +96,8 @@ export interface WorkflowDefinition {
   initialContext?: Record<string, unknown>;
   maxDuration?: number; // Max execution time in ms
   maxSteps?: number; // Max steps to prevent infinite loops
+  /** Set by the creation route (V3-0006 follow-up) so registered workflows resolve org-scoped only. */
+  organizationId?: string;
 }
 
 /**
@@ -245,12 +250,135 @@ export interface WorkflowResult {
   totalDuration: number;
   totalCost: number;
   totalTokens: number;
+  /** Provider calls the run made (failed attempts included): 0 means nothing was spent. */
+  llmCalls: number;
   context: Record<string, unknown>;
 }
 
 /**
  * Workflow execution context
  */
+/**
+ * Server-side ceilings for a tenant-supplied workflow (S0-04). The workflow body
+ * is client-controlled, and `loop` / `parallel` / retries multiply provider
+ * calls, so every dimension that multiplies spend has a ceiling the client
+ * cannot raise. Each is an env override whose default is the safe value:
+ *   WORKFLOW_MAX_STEPS (50)       top-level steps executed per run
+ *   WORKFLOW_MAX_TOTAL_STEPS (100) every step of the definition, nested included
+ *   WORKFLOW_MAX_DEPTH (4)         composite nesting
+ *   WORKFLOW_MAX_PARALLEL (8)      branches of one `parallel` step
+ *   WORKFLOW_MAX_LOOP_ITEMS (25)   items a `loop` may iterate
+ *   WORKFLOW_MAX_RETRIES (3)       attempts per step
+ *   WORKFLOW_MAX_LLM_CALLS (60)    provider calls per run, retries included
+ *   WORKFLOW_MAX_DURATION_MS (300000) wall clock per run
+ */
+export interface WorkflowLimits {
+  maxSteps: number;
+  maxTotalSteps: number;
+  maxDepth: number;
+  maxParallel: number;
+  maxLoopItems: number;
+  maxRetries: number;
+  maxLlmCalls: number;
+  maxDurationMs: number;
+}
+
+function limitFromEnv(name: string, fallback: number): number {
+  const parsed = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function resolveWorkflowLimits(): WorkflowLimits {
+  return {
+    maxSteps: limitFromEnv('WORKFLOW_MAX_STEPS', 50),
+    maxTotalSteps: limitFromEnv('WORKFLOW_MAX_TOTAL_STEPS', 100),
+    maxDepth: limitFromEnv('WORKFLOW_MAX_DEPTH', 4),
+    maxParallel: limitFromEnv('WORKFLOW_MAX_PARALLEL', 8),
+    maxLoopItems: limitFromEnv('WORKFLOW_MAX_LOOP_ITEMS', 25),
+    maxRetries: limitFromEnv('WORKFLOW_MAX_RETRIES', 3),
+    maxLlmCalls: limitFromEnv('WORKFLOW_MAX_LLM_CALLS', 60),
+    maxDurationMs: limitFromEnv('WORKFLOW_MAX_DURATION_MS', 300_000),
+  };
+}
+
+export type WorkflowLimitCheck =
+  | { ok: true; maxLlmCalls: number }
+  | { ok: false; reason: string };
+
+/**
+ * Structural check of a definition against the ceilings above, plus the static
+ * upper bound of provider calls it can make (`maxLlmCalls`, retries excluded;
+ * it sizes the wallet hold). Fails closed on anything it cannot read.
+ */
+export function validateWorkflowLimits(workflow: unknown): WorkflowLimitCheck {
+  const limits = resolveWorkflowLimits();
+  if (workflow === null || typeof workflow !== 'object') {
+    return { ok: false, reason: 'workflow must be an object' };
+  }
+  const steps = (workflow as { steps?: unknown }).steps;
+  if (!Array.isArray(steps)) {
+    return { ok: false, reason: 'workflow.steps must be an array' };
+  }
+  if (steps.length > limits.maxSteps) {
+    return { ok: false, reason: `workflow has more than ${limits.maxSteps} top-level steps` };
+  }
+
+  let total = 0;
+  let failure: string | undefined;
+  const walk = (list: unknown[], depth: number): number => {
+    if (failure) return 0;
+    if (depth > limits.maxDepth) {
+      failure = `workflow nesting is deeper than ${limits.maxDepth} levels`;
+      return 0;
+    }
+    let calls = 0;
+    for (const step of list) {
+      total++;
+      if (total > limits.maxTotalSteps) {
+        failure = `workflow defines more than ${limits.maxTotalSteps} steps in total`;
+        return 0;
+      }
+      if (step === null || typeof step !== 'object') {
+        failure = 'every workflow step must be an object';
+        return 0;
+      }
+      const type = (step as { type?: unknown }).type;
+      const config = (step as { config?: unknown }).config;
+      const nested =
+        config && typeof config === 'object' ? (config as { steps?: unknown }).steps : undefined;
+      if (nested !== undefined && !Array.isArray(nested)) {
+        failure = 'step.config.steps must be an array';
+        return 0;
+      }
+      const nestedList: unknown[] = Array.isArray(nested) ? nested : [];
+      if (type === 'llm_call') {
+        calls += 1;
+      } else if (type === 'parallel') {
+        if (nestedList.length > limits.maxParallel) {
+          failure = `a parallel step has more than ${limits.maxParallel} branches`;
+          return 0;
+        }
+        calls += walk(nestedList, depth + 1);
+      } else if (type === 'loop') {
+        calls += limits.maxLoopItems * walk(nestedList, depth + 1);
+      } else if (nestedList.length > 0) {
+        calls += walk(nestedList, depth + 1);
+      }
+    }
+    return calls;
+  };
+  const staticCalls = walk(steps, 1);
+  if (failure) return { ok: false, reason: failure };
+  return { ok: true, maxLlmCalls: Math.min(staticCalls, limits.maxLlmCalls) };
+}
+
+/** Spend and call counters shared by every (sub-)context of one run. */
+interface WorkflowMeter {
+  costUsd: number;
+  tokens: number;
+  llmCalls: number;
+}
+
 interface ExecutionContext {
   workflowId: string;
   variables: Record<string, unknown>;
@@ -259,6 +387,9 @@ interface ExecutionContext {
   stepsExecuted: number;
   maxSteps: number;
   maxDuration: number;
+  /** Shared by reference: loop iterations copy the context, never the meter. */
+  meter: WorkflowMeter;
+  limits: WorkflowLimits;
   organizationId: string;
   userId?: string;
 }
@@ -751,17 +882,50 @@ export class AgenticWorkflowEngine {
     const registry = getProviderRegistry();
     const allModels = await registry.getAllModels();
 
-    // Select planning model (high quality)
-    const planningModel = allModels
-      .filter((m) => m.performance?.quality >= 0.85)
-      .sort((a, b) => b.performance.quality - a.performance.quality)[0];
+    // Select planning model (high quality). V3-0010 fix: the catalog's
+    // default-quality regime pins entries into the ~0.80–0.825 band, so the
+    // old `quality >= 0.85` filter matched NOTHING and made
+    // /v1/workflows/create a structural 503. The bar stays preferred; when
+    // empty we degrade deterministically to the best-quality catalog models
+    // instead of hard-failing, and walk the pool until findModel resolves an
+    // operational adapter (the top-quality id may only exist under dead
+    // providers — same pattern as the planner failover in agentic-strategy).
+    const PLANNING_QUALITY_BAR = 0.85;
+    const byQualityDesc = (a: Model, b: Model): number =>
+      (b.performance?.quality ?? 0) - (a.performance?.quality ?? 0) ||
+      a.id.localeCompare(b.id);
 
-    if (!planningModel) {
+    const aboveBar = allModels
+      .filter((m) => (m.performance?.quality ?? 0) >= PLANNING_QUALITY_BAR)
+      .sort(byQualityDesc);
+    const degradedPool = aboveBar.length === 0;
+    const pool = degradedPool
+      ? allModels.filter((m) => typeof m.performance?.quality === 'number').sort(byQualityDesc)
+      : aboveBar;
+    if (degradedPool && pool.length > 0) {
+      log.warn(
+        { candidates: pool.length, topQuality: pool[0].performance?.quality },
+        'Workflow planner: no model above the 0.85 quality bar — degrading to best catalog quality'
+      );
+    }
+
+    if (pool.length === 0) {
       throw new Error('No suitable model for workflow planning');
     }
 
-    const result = await registry.findModel(planningModel.id);
-    if (!result) {
+    let planningModel: Model | undefined;
+    let result: { model: Model; adapter: ProviderAdapter } | null = null;
+    const maxAttempts = Math.min(pool.length, 10);
+    for (let i = 0; i < maxAttempts; i++) {
+      planningModel = pool[i];
+      result = await registry.findModel(planningModel.id);
+      if (result) break;
+      log.warn(
+        { modelId: planningModel.id, rank: i },
+        'Workflow planner: candidate has no operational adapter, walking pool'
+      );
+    }
+    if (!result || !planningModel) {
       throw new Error('Planning model not found');
     }
 
@@ -798,7 +962,9 @@ Output ONLY valid JSON.`,
   }): Promise<WorkflowResult> {
     const { workflow, input, organizationId, userId } = params;
 
-    const executionId = `wf_${nanoid(16)}`;
+    // The checkpoint row's id column is a UUID: a `wf_<nanoid>` id made every
+    // checkpoint INSERT fail on the cast, and the failure was only logged.
+    const executionId = randomUUID();
     const startTime = Date.now();
 
     log.info(
@@ -810,7 +976,9 @@ Output ONLY valid JSON.`,
       'Starting workflow execution'
     );
 
-    // Initialize execution context
+    // Initialize execution context. The definition is client-controlled: its own
+    // maxSteps/maxDuration can only LOWER the server ceilings, never raise them.
+    const limits = resolveWorkflowLimits();
     const context: ExecutionContext = {
       workflowId: executionId,
       variables: {
@@ -822,8 +990,10 @@ Output ONLY valid JSON.`,
       stepResults: new Map(),
       startTime,
       stepsExecuted: 0,
-      maxSteps: workflow.maxSteps || 100,
-      maxDuration: workflow.maxDuration || 300000, // 5 min default
+      maxSteps: Math.min(workflow.maxSteps || limits.maxSteps, limits.maxSteps),
+      maxDuration: Math.min(workflow.maxDuration || limits.maxDurationMs, limits.maxDurationMs),
+      meter: { costUsd: 0, tokens: 0, llmCalls: 0 },
+      limits,
       organizationId,
       userId,
     };
@@ -881,10 +1051,14 @@ Output ONLY valid JSON.`,
         // Update context with step output
         context.variables[`${step.id}_output`] = stepResult.output;
 
-        // Checkpoint: persist state to DB after each step for crash recovery
-        this.checkpoint(executionId, workflow, context, stepResults).catch((err) =>
-          log.warn({ error: getErrorMessage(err), executionId }, 'Workflow checkpoint failed')
-        );
+        // Checkpoint: persist state to DB after each step. Awaited so the row
+        // exists, in step order, before the final status is written; a failure
+        // is logged and never fails work the providers already delivered.
+        try {
+          await this.checkpoint(executionId, workflow, context, stepResults);
+        } catch (err) {
+          log.warn({ error: getErrorMessage(err), executionId }, 'Workflow checkpoint failed');
+        }
 
         if (stepResult.status === 'failed') {
           status = 'failed';
@@ -907,8 +1081,11 @@ Output ONLY valid JSON.`,
       steps: stepResults,
       finalOutput,
       totalDuration: Date.now() - startTime,
-      totalCost: stepResults.reduce((sum, s) => sum + s.cost, 0),
-      totalTokens: stepResults.reduce((sum, s) => sum + s.tokensUsed, 0),
+      // The meter, not the per-step sum: it also counts provider calls made by
+      // attempts that failed, which the platform paid for all the same.
+      totalCost: context.meter.costUsd,
+      totalTokens: context.meter.tokens,
+      llmCalls: context.meter.llmCalls,
       context: context.variables,
     };
 
@@ -923,8 +1100,8 @@ Output ONLY valid JSON.`,
       'Workflow execution completed'
     );
 
-    // Finalize checkpoint in DB (non-blocking)
-    this.finalizeCheckpoint(executionId, status).catch(() => {});
+    // Finalize checkpoint in DB (never throws)
+    await this.finalizeCheckpoint(executionId, status);
 
     return result;
   }
@@ -966,7 +1143,15 @@ Output ONLY valid JSON.`,
   private async executeStep(step: WorkflowStep, context: ExecutionContext): Promise<StepResult> {
     const startTime = Date.now();
     let retries = 0;
-    const maxRetries = step.config.maxRetries || 3;
+    const maxRetries = Math.min(
+      Math.max(1, Math.floor(step.config.maxRetries || 3)),
+      context.limits.maxRetries
+    );
+    const meterBefore = { costUsd: context.meter.costUsd, tokens: context.meter.tokens };
+    const spent = (): { cost: number; tokensUsed: number } => ({
+      cost: context.meter.costUsd - meterBefore.costUsd,
+      tokensUsed: context.meter.tokens - meterBefore.tokens,
+    });
 
     while (retries < maxRetries) {
       try {
@@ -977,8 +1162,7 @@ Output ONLY valid JSON.`,
           status: 'success',
           output,
           durationMs: Date.now() - startTime,
-          cost: 0, // Would be calculated from actual API calls
-          tokensUsed: 0,
+          ...spent(),
           retries,
         };
       } catch (error) {
@@ -999,8 +1183,7 @@ Output ONLY valid JSON.`,
             output: null,
             error: getErrorMessage(error),
             durationMs: Date.now() - startTime,
-            cost: 0,
-            tokensUsed: 0,
+            ...spent(),
             retries,
           };
         }
@@ -1017,8 +1200,7 @@ Output ONLY valid JSON.`,
       output: null,
       error: 'Max retries exceeded',
       durationMs: Date.now() - startTime,
-      cost: 0,
-      tokensUsed: 0,
+      ...spent(),
       retries,
     };
   }
@@ -1028,11 +1210,12 @@ Output ONLY valid JSON.`,
    */
   private async executeStepInternal(
     step: WorkflowStep,
-    context: ExecutionContext
+    context: ExecutionContext,
+    signal?: AbortSignal
   ): Promise<unknown> {
     switch (step.type) {
       case 'llm_call':
-        return this.executeLLMStep(step, context);
+        return this.executeLLMStep(step, context, signal);
 
       case 'tool_call':
         return this.executeToolStep(step, context);
@@ -1044,7 +1227,7 @@ Output ONLY valid JSON.`,
         return this.executeLoopStep(step, context);
 
       case 'parallel':
-        return this.executeParallelStep(step, context);
+        return this.executeParallelStep(step, context, signal);
 
       case 'sub_workflow':
         return this.executeSubWorkflow(step, context);
@@ -1145,7 +1328,20 @@ Output ONLY valid JSON.`,
   /**
    * Execute LLM call step
    */
-  private async executeLLMStep(step: WorkflowStep, context: ExecutionContext): Promise<string> {
+  private async executeLLMStep(
+    step: WorkflowStep,
+    context: ExecutionContext,
+    signal?: AbortSignal
+  ): Promise<string> {
+    // Budgets are checked BEFORE the provider is called: loop x parallel x retry
+    // multiplies calls dynamically, so the static structure check is not enough.
+    if (context.meter.llmCalls >= context.limits.maxLlmCalls) {
+      throw new Error(`Workflow exceeded its budget of ${context.limits.maxLlmCalls} model calls`);
+    }
+    if (Date.now() - context.startTime > context.maxDuration) {
+      throw new Error('Workflow exceeded its maximum duration');
+    }
+
     const { getProviderRegistry } = await import('@/providers/provider-registry.js');
     const registry = getProviderRegistry();
 
@@ -1168,12 +1364,30 @@ Output ONLY valid JSON.`,
       throw new Error(`Model ${model.id} not in registry`);
     }
 
-    const response = await result.adapter.chatCompletion({
-      model: model.id,
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.7,
-      max_tokens: 2000,
-    });
+    // Counted before the await: a call that fails after the provider accepted it
+    // was still paid for, and it must still use up the run's budget.
+    context.meter.llmCalls += 1;
+    const response = await result.adapter.chatCompletion(
+      {
+        model: model.id,
+        messages: [{ role: 'user', content: prompt }],
+        temperature: 0.7,
+        max_tokens: 2000,
+      },
+      { signal }
+    );
+
+    const promptTokens = response.usage?.prompt_tokens ?? 0;
+    const completionTokens = response.usage?.completion_tokens ?? 0;
+    context.meter.tokens += response.usage?.total_tokens ?? promptTokens + completionTokens;
+    try {
+      const callCost = result.adapter.calculateCost(model, promptTokens, completionTokens);
+      context.meter.costUsd += Number.isFinite(callCost) && callCost > 0 ? callCost : 0;
+    } catch (error) {
+      // A pricing failure must not fail work the provider already delivered; the
+      // tokens above still let the settlement price the call at the base tier.
+      log.warn({ stepId: step.id, error: getErrorMessage(error) }, 'Workflow step cost not priced');
+    }
 
     return safeResponseContent(response);
   }
@@ -1354,6 +1568,11 @@ Output ONLY valid JSON.`,
 
     // Type guard: ensure items is an array
     const items: unknown[] = Array.isArray(itemsValue) ? itemsValue : [];
+    if (items.length > context.limits.maxLoopItems) {
+      throw new Error(
+        `Loop step '${step.id}' has ${items.length} items; the maximum is ${context.limits.maxLoopItems}`
+      );
+    }
     const results: unknown[] = [];
 
     for (const item of items) {
@@ -1371,18 +1590,84 @@ Output ONLY valid JSON.`,
 
   /**
    * Execute parallel step
+   *
+   * ci#937: a bare Promise.all rejects on the first branch failure but the
+   * siblings keep running server-side — invisible in the run result, and
+   * executeStep's retry re-spawns the whole fan-out each attempt on top of
+   * the orphans still in flight. Each attempt therefore owns an
+   * AbortController: the first branch rejection aborts it (LLM adapters
+   * honor the signal via fetch), the abort is counted/logged, and the step
+   * still fails with the FIRST branch's error so the retry/backoff contract
+   * is unchanged. A parent signal (an enclosing parallel step today, the
+   * V3-0006 durable-run cancel when this engine gets wired to it) aborts
+   * this controller as well.
    */
   private async executeParallelStep(
     step: WorkflowStep,
-    context: ExecutionContext
+    context: ExecutionContext,
+    signal?: AbortSignal
   ): Promise<unknown[]> {
     const subSteps = step.config.steps || [];
+    if (subSteps.length > context.limits.maxParallel) {
+      throw new Error(
+        `Parallel step '${step.id}' has ${subSteps.length} branches; the maximum is ${context.limits.maxParallel}`
+      );
+    }
 
-    const results = await Promise.all(
-      subSteps.map((subStep) => this.executeStepInternal(subStep, context))
-    );
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort();
+    signal?.addEventListener('abort', onParentAbort, { once: true });
 
-    return results;
+    try {
+      const firstFailure: { stepId: string; error: unknown; recorded: boolean } = {
+        stepId: '',
+        error: null,
+        recorded: false,
+      };
+      const inFlight = new Set<Promise<unknown>>();
+
+      const tracked = subSteps.map((subStep) => {
+        const p = this.executeStepInternal(subStep, context, controller.signal);
+        inFlight.add(p);
+        void p.catch((error) => {
+          if (firstFailure.recorded) return;
+          firstFailure.recorded = true;
+          firstFailure.error = error;
+          firstFailure.stepId = subStep.id;
+          const orphaned = Math.max(inFlight.size - 1, 0);
+          log.warn(
+            {
+              stepId: step.id,
+              failedBranch: subStep.id,
+              siblingsInFlight: orphaned,
+              error: getErrorMessage(error),
+            },
+            'Parallel branch failed — aborting in-flight siblings'
+          );
+          workflowOrphanBranchTotal.inc({ step_id: step.id }, orphaned);
+          controller.abort();
+        });
+        return p.finally(() => inFlight.delete(p));
+      });
+
+      let results: unknown[];
+      try {
+        results = await Promise.all(tracked);
+      } catch {
+        // A branch rejected — rethrown below as the FIRST failure so the
+        // reported error is deterministic, not whichever rejection
+        // Promise.all happened to surface first.
+        results = [];
+      }
+
+      if (firstFailure.recorded) {
+        throw firstFailure.error;
+      }
+
+      return results;
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort);
+    }
   }
 
   /**

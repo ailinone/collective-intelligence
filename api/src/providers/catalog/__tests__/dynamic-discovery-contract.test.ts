@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Dynamic-discovery contract tests (SOTA §40/§41, 2026-09-03 LOTE AI).
+ * Dynamic-discovery contract tests (SOTA §40/§41, 2026-09-03).
  *
  * These tests prove the discovery pipeline is genuinely DYNAMIC — that
  * model IDs originate from upstream responses, not from any value typed
@@ -56,8 +56,8 @@ function jsonResponse(payload: unknown, status = 200): Response {
 
 const STUB_BASE = 'https://upstream-stub.invalid/v1';
 
-/** Real LOTE AI catalog rows sampled across hosted integration classes. */
-function loteAiEntries(): ProviderCatalogEntry[] {
+/** Real catalog rows sampled across hosted integration classes. */
+function sampledCatalogEntries(): ProviderCatalogEntry[] {
   const wanted = ['abacus', 'clarifai', 'alibaba-coding', 'stepfun-step-plan'];
   return wanted
     .map((id) => PROVIDER_CATALOG.find((e) => e.providerId === id))
@@ -73,8 +73,8 @@ describe('dynamic-discovery contract: random upstream ids materialize through th
     vi.restoreAllMocks();
   });
 
-  it('sampled LOTE AI rows have no hidden inventory source (catalog sanity)', () => {
-    const entries = loteAiEntries();
+  it('sampled rows have no hidden inventory source (catalog sanity)', () => {
+    const entries = sampledCatalogEntries();
     expect(entries).toHaveLength(4);
     for (const entry of entries) {
       expect(entry.integrationMode).toBe('discovery+execution');
@@ -84,7 +84,7 @@ describe('dynamic-discovery contract: random upstream ids materialize through th
   });
 
   it('listModels() returns exactly the random ids the upstream mock served', async () => {
-    const entries = loteAiEntries();
+    const entries = sampledCatalogEntries();
     const randomIds = entries.map(() => randomModelId());
 
     const fetchSpy = vi.spyOn(globalThis, 'fetch');

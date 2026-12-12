@@ -26,6 +26,7 @@ import { prisma } from '@/database/client';
 import { logger } from '@/utils/logger';
 import { serializeError } from '@/utils/type-guards';
 import type { TriageStrategy, TaskType } from '@/types';
+import { captureCalibrationPair } from '@/core/decision/triage-calibration-capture';
 
 /**
  * Triage decision outcome for learning
@@ -105,6 +106,18 @@ class TriageLearningSystem {
       ...outcome,
       timestamp: Date.now(),
     };
+
+    // LY-TR-02 calibration capture (default off): the aggregates this class
+    // flushes drop the per-decision confidence, so the raw (confidence,
+    // outcome) pair is handed to the conformal-data store separately.
+    captureCalibrationPair({
+      confidence: fullOutcome.confidence,
+      outcomeSuccess: fullOutcome.executionSuccess,
+      outcomeQuality: fullOutcome.executionQuality,
+      taskType: String(fullOutcome.taskType || 'general'),
+      complexity: fullOutcome.complexity,
+      triageStrategy: fullOutcome.triageStrategy,
+    });
 
     this.outcomeBuffer.push(fullOutcome);
 

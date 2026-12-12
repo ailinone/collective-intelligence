@@ -24,7 +24,12 @@ export const STRATEGY_INPUT_VALUES: readonly StrategyInputName[] = [
   'cost-cascade',
   'adaptive',
   'contextual',
+  // 'hierarchical': real manager→worker delegation since SOTA wave 2
+  // (2026-10-22). Registered + policy-classified in strategy-auto-policy.ts
+  // (gated). 'compositor' joins it (explicit-only): pipeline/DAG composition
+  // of registered strategies.
   'hierarchical',
+  'compositor',
   'reinforcement',
   'debate',
   'consensus',
@@ -51,6 +56,8 @@ export const STRATEGY_INPUT_VALUES: readonly StrategyInputName[] = [
   // actually execute.
   'sensitivity-consensus',
   'tri-role-collective',
+  // Generate → execute → repair → select (execution-verified code).
+  'verified-code',
   'multi-hop',
   'personas',
   'clarify',
@@ -83,6 +90,7 @@ const aliasToCanonical: Record<string, CanonicalStrategyName> = {
   adaptive: 'adaptive',
   contextual: 'contextual',
   hierarchical: 'hierarchical',
+  compositor: 'compositor',
   reinforcement: 'reinforcement',
   debate: 'debate',
   consensus: 'consensus',
@@ -114,6 +122,7 @@ const aliasToCanonical: Record<string, CanonicalStrategyName> = {
   // requests for these two took the non-collective path.
   'sensitivity-consensus': 'sensitivity-consensus',
   'tri-role-collective': 'tri-role-collective',
+  'verified-code': 'verified-code',
   fast: 'sensitivity-consensus',
   dynamic: 'dynamic',
   auto: 'dynamic',
@@ -157,6 +166,7 @@ const canonicalToExecution: Record<CanonicalStrategyName, ExecutionStrategyName>
   compositor: 'compositor',
   'sensitivity-consensus': 'sensitivity-consensus',
   'tri-role-collective': 'tri-role-collective',
+  'verified-code': 'verified-code',
   dynamic: 'auto',
 };
 
@@ -194,9 +204,10 @@ const executionToCanonical: Record<ExecutionStrategyName, CanonicalStrategyName>
   compositor: 'compositor',
   'sensitivity-consensus': 'sensitivity-consensus',
   'tri-role-collective': 'tri-role-collective',
+  'verified-code': 'verified-code',
   cached: 'dynamic',
   auto: 'dynamic',
-  // LOTE AT (Part 2): not user-selectable via the `strategy` field (absent
+  // media-planner: not user-selectable via the `strategy` field (absent
   // from STRATEGY_INPUT_VALUES / aliasToCanonical). Reached via (a) the
   // resolveMediaPlanRouting gate (REST route / Section E safety net) and,
   // since 2026-10-02, (b) sold `media-planner:<tier>` composites — which

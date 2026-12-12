@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * RunwayML Tier 1 attribute source — LOTE AZ (2026-09-23).
+ * RunwayML Tier 1 attribute source — added 2026-09-23.
  *
  * RunwayML has no live-fetchable JSON-Schema/OpenAPI HTTP endpoint in this
  * codebase (confirmed against `runwayml-adapter.ts`, which hard-codes

@@ -247,7 +247,8 @@ describe('Organization Routes - Clean Architecture', () => {
     expect(body.organization.name).toBeDefined();
   });
 
-  it('PUT /v1/organizations/:id should update organization name and tier', async () => {
+  // S0-06: the tier is managed by billing; a tenant admin cannot self-promote.
+  it('PUT /v1/organizations/:id refuses a tenant-admin tier change with 403', async () => {
     const response = await server.inject({
       method: 'PUT',
       url: `/v1/organizations/${organizationId}`,
@@ -258,11 +259,45 @@ describe('Organization Routes - Clean Architecture', () => {
       },
     });
 
+    expect(response.statusCode).toBe(403);
+  });
+
+  it('PUT /v1/organizations/:id should update organization name (tier unchanged)', async () => {
+    const response = await server.inject({
+      method: 'PUT',
+      url: `/v1/organizations/${organizationId}`,
+      headers: withHeaders(),
+      payload: {
+        name: 'Enterprise Org',
+      },
+    });
+
     expect(response.statusCode).toBe(200);
     const body = JSON.parse(response.body);
     expect(body.success).toBe(true);
     expect(body.organization.name).toBe('Enterprise Org');
-    expect(body.organization.tier).toBe('enterprise');
+    expect(body.organization.tier).toBe('pro');
+  });
+
+  it('PUT /v1/organizations/:id refuses a tier change from a tenant owner (platform admin only)', async () => {
+    // The tier is a billing entitlement (rate limits, queue priority, features).
+    // A tenant's own owner/admin must not be able to grant it to themselves; only
+    // an admin of PLATFORM_ORGANIZATION_ID may. Platform-admin success is covered
+    // by src/routes/organization/__tests__/organization-routes-tier-authz.test.ts.
+    const response = await server.inject({
+      method: 'PUT',
+      url: `/v1/organizations/${organizationId}`,
+      headers: withHeaders(),
+      payload: {
+        tier: 'enterprise',
+      },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(JSON.parse(response.body).error.code).toBe('tier_change_requires_platform_admin');
+
+    const persisted = await prisma.organization.findUnique({ where: { id: organizationId } });
+    expect(persisted?.tier).toBe('pro');
   });
 
   describe('Organization Members', () => {

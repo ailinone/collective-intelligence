@@ -1,0 +1,64 @@
+# Copyright (C) 2026 Ailin One, Inc.
+#
+# This file is part of Collective Intelligence Engine (ci).
+# Licensed under the GNU Affero General Public License v3.0 or later.
+# See LICENSE in the repository root, or <https://www.gnu.org/licenses/>.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Source: https://github.com/ailinone/collective-intelligence
+
+# Tail sampling for the traces of ci-api and ci-worker (R4-05).
+#
+# WHERE IT RUNS: the OpenTelemetry collector the services export to is the systems-obs
+# collector (OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://systems-obs_otelcol:4318/v1/traces in
+# docker/docker-compose.production.yml), which lives in another repository. This file is the
+# processor configuration that collector must carry; it is merged there, not mounted here.
+#
+# WHY: today the services sample 10% of traces at the head (OTEL_TRACES_SAMPLER_ARG=0.1), so
+# 90% of the requests that fail or are slow have no trace at all. Tail sampling decides after
+# the whole trace is in: every trace with an error, every trace slower than the threshold and
+# every trace that spent more than the cost threshold is kept, plus 10% of the rest (the
+# volume of today).
+#
+# SWITCH, IN THIS ORDER (each step alone is safe):
+#   1. In systems-obs, add the processor below to the traces pipeline, before the exporters
+#      (receivers: [otlp] -> processors: [memory_limiter, tail_sampling, batch]). The
+#      collector must run as ONE replica (or behind a trace-id load balancer): tail sampling
+#      needs every span of a trace on the same instance.
+#   2. In docker-compose.production.yml, api and worker: OTEL_TRACES_SAMPLER_ARG "1.0" (keep
+#      parentbased_traceidratio). The volume reaching storage stays about 10% plus errors and
+#      slow traces; the volume reaching the collector grows 10x.
+#   Rollback: OTEL_TRACES_SAMPLER_ARG "0.1" first, then remove the processor.
+#
+# THRESHOLDS: 30 s is the current alert threshold of ci_api p95 (CiApiLatencyHigh, collective
+# strategies are slow by design); replace it with the measured p95 per class once the SLO
+# recordings (ci-slo in infra-alerts.yml) have a month of data. The cost threshold is the
+# span attribute gen_ai.usage.cost_usd that every provider call carries
+# (api/src/core/cost/provider-call-ledger.ts).
+#
+# NOT VERIFIED HERE: no collector binary in this environment; validate with
+# `otelcol-contrib validate --config=<merged config>` in systems-obs.
+processors:
+  tail_sampling:
+    decision_wait: 30s
+    num_traces: 100000
+    expected_new_traces_per_sec: 50
+    policies:
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: 30000
+      - name: expensive-provider-call
+        type: numeric_attribute
+        numeric_attribute:
+          key: gen_ai.usage.cost_usd
+          min_value: 1
+          max_value: 1000000
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: 10

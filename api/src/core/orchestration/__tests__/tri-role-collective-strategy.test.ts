@@ -21,12 +21,13 @@
  * is exercised by orchestration integration tests, not here.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import type { Model } from '@/types';
 import {
   parseAuditorVerdict,
   decideRoleForTurn,
   pickModelForTurn,
+  readTriRoleConfig,
   TriRoleCollectiveStrategy,
   TRI_ROLES,
 } from '@/core/orchestration/strategies/tri-role-collective-strategy';
@@ -50,6 +51,32 @@ function makeModel(overrides: Partial<Model> = {}): Model {
 }
 
 // ─── parseAuditorVerdict ───────────────────────────────────────────────
+
+describe('parseAuditorVerdict — explicit contract precedence', () => {
+  it('trusts first-line REVISE even when justification mentions ACCEPT', () => {
+    const v = parseAuditorVerdict(
+      'VERDICT: REVISE\nDo not ACCEPT: a required criterion is missing.',
+      'accept'
+    );
+    expect(v.status).toBe('revise');
+    expect(v.inferred).toBe(false);
+  });
+
+  it('trusts first-line ACCEPT even when justification discusses hypothetical revision', () => {
+    const v = parseAuditorVerdict(
+      'VERDICT: ACCEPT\nNo need to REVISE for style alone.',
+      'revise'
+    );
+    expect(v.status).toBe('accept');
+    expect(v.inferred).toBe(false);
+  });
+
+  it('fails closed on ambiguous unstructured verdict under revise policy', () => {
+    const v = parseAuditorVerdict('ACCEPT or REVISE?', 'revise');
+    expect(v.status).toBe('revise');
+    expect(v.inferred).toBe(true);
+  });
+});
 
 describe('parseAuditorVerdict', () => {
   it('detects clean ACCEPT', () => {
@@ -386,5 +413,38 @@ describe('TriRoleCollectiveStrategy.getMetadata', () => {
 
   it('declares the full TRI_ROLES tuple', () => {
     expect(TRI_ROLES).toEqual(['planner', 'solver', 'auditor']);
+  });
+});
+
+// ─── readTriRoleConfig — auditor threshold default (A09/I5 hardening) ──
+
+describe('readTriRoleConfig — CI_TRI_ROLE_AUDITOR_THRESHOLD default', () => {
+  const ENV_KEY = 'CI_TRI_ROLE_AUDITOR_THRESHOLD';
+
+  it('defaults ambiguity resolution to the conservative "revise" when unset', () => {
+    const previous = process.env[ENV_KEY];
+    delete process.env[ENV_KEY];
+    try {
+      expect(readTriRoleConfig().ambiguityResolution).toBe('revise');
+    } finally {
+      if (previous !== undefined) process.env[ENV_KEY] = previous;
+    }
+  });
+
+  it('restores the historical accept-bias via explicit env (rollback lever)', () => {
+    vi.stubEnv(ENV_KEY, 'accept');
+    expect(readTriRoleConfig().ambiguityResolution).toBe('accept');
+  });
+
+  it('maps explicit "revise" to revise', () => {
+    vi.stubEnv(ENV_KEY, 'revise');
+    expect(readTriRoleConfig().ambiguityResolution).toBe('revise');
+  });
+
+  it('fails closed to "revise" on malformed values', () => {
+    for (const bad of ['challenge', 'strict', 'yes', '']) {
+      vi.stubEnv(ENV_KEY, bad);
+      expect(readTriRoleConfig().ambiguityResolution).toBe('revise');
+    }
   });
 });

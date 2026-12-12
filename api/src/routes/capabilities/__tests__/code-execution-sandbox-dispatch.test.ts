@@ -33,6 +33,17 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+// R0-22: these suites exercise routing and billing, not moderation. With no
+// tenant policy and the platform floor classifying nothing, the gate allows.
+vi.mock('@/services/inline-moderation-service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/inline-moderation-service')>()),
+  inlineModerationService: {
+    resolvePolicy: async () => null,
+    evaluate: async () => ({ allowed: true, flaggedCategories: [] }),
+    screen: async () => ({ allowed: true, flaggedCategories: [] }),
+  },
+}));
+
 vi.mock('@/middleware/auth-middleware', () => ({
   authenticate: vi.fn().mockImplementation(async (request: Record<string, unknown>) => {
     request.userContext = {
@@ -41,6 +52,17 @@ vi.mock('@/middleware/auth-middleware', () => ({
       requestId: 'req-adr025-test',
     };
   }),
+}));
+vi.mock('@/services/paid-route-admission', () => ({
+  // These tests pin the dispatch/fallthrough logic of the capability route. Paid-route
+  // admission and settlement have their own suites (paid-route-admission.test.ts,
+  // paid-routes-billing.test.ts), so the guard is a pass-through here.
+  paidRouteGuard: () => ({
+    preHandler: async () => undefined,
+    onResponse: async () => undefined,
+    admit: async () => true,
+  }),
+  settlePaidRequest: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@/services/anonymous-quota-gate', () => ({
   rejectAnonymousGuestKeyPreHandler: vi.fn().mockResolvedValue(undefined),

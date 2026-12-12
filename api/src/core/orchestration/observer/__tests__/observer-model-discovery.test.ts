@@ -16,7 +16,11 @@
  * sidecar exposes no model, we must NOT synthesize a literal default.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ObserverService, __resetObserverBackendCacheForTests } from '../observer-service';
+import {
+  ObserverService,
+  __resetObserverBackendCacheForTests,
+  rankNarrationCandidates,
+} from '../observer-service';
 import type { ObserverEvent } from '@/types';
 
 const OLLAMA_URL = 'http://ollama-test:11434/v1';
@@ -81,6 +85,53 @@ describe('ObserverService — dynamic Ollama model discovery (no hardcoded pin)'
     process.env = { ...savedEnv };
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('picks the semantically BEST discovered model, not just the first listed (owner directive 2026-10-20)', async () => {
+    const fetchMock = vi.fn(async (input: unknown) => {
+      const url = String(input);
+      if (url.endsWith('/models')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            object: 'list',
+            data: [{ id: 'nomic-embed-text' }, { id: 'codellama:7b' }, { id: 'qwen2.5:7b-instruct' }],
+          }),
+        } as unknown as Response;
+      }
+      if (url.endsWith('/chat/completions')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: 'narração ok' } }] }),
+        } as unknown as Response;
+      }
+      return { ok: false, status: 404, json: async () => ({}) } as unknown as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const observer = new ObserverService({ enabled: true, language: 'Portuguese' }, 'debate');
+    observer.emit(makeEvent());
+    await observer.flushPending(3000);
+
+    // The embedder and the code specialist are ranked below the generalist —
+    // the narration must use the generalist even though it was listed LAST.
+    expect(narrationModelOf(fetchMock)).toBe('qwen2.5:7b-instruct');
+  });
+
+  it('rankNarrationCandidates: wrong-modality ids sink, generalists rise, ties keep server order', () => {
+    expect(
+      rankNarrationCandidates([
+        'nomic-embed-text',
+        'codellama:7b',
+        'llama3.1:8b-instruct-q4',
+        'qwen2.5-vl',
+      ])
+    ).toEqual(['llama3.1:8b-instruct-q4', 'codellama:7b', 'nomic-embed-text', 'qwen2.5-vl']);
+    // Only wrong-modality options available: still returns them (never synthesizes).
+    expect(rankNarrationCandidates(['whisper-small'])).toEqual(['whisper-small']);
+    expect(rankNarrationCandidates([])).toEqual([]);
   });
 
   it('discovers the loaded model from /v1/models and narrates with it', async () => {

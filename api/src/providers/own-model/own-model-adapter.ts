@@ -20,11 +20,34 @@
  *   OWN_MODEL_API_KEY  - Optional API key for the serving endpoint
  *   OWN_MODEL_TIMEOUT  - Request timeout in ms (default 120000)
  *   OWN_MODEL_ENABLED  - Set to "true" to enable (default "false")
+ *   OWN_MODEL_HEALTH_FAILURE_THRESHOLD - Consecutive /health failures before
+ *                        marking the provider unhealthy (default 3, per
+ *                        model-stack/INTEGRATION_CONTRACT.md)
  */
 
 import { logger } from '@/utils/logger';
 
 const log = logger.child({ component: 'own-model-adapter' });
+
+// ---------------------------------------------------------------------------
+// Health-check hysteresis
+// ---------------------------------------------------------------------------
+
+/**
+ * Number of CONSECUTIVE failed health checks required before the adapter
+ * flips `healthy` to false. The model-stack integration contract
+ * (model-stack/INTEGRATION_CONTRACT.md, "Readiness contract") requires:
+ *   "Mark own-model as unavailable if health check fails 3 consecutive times"
+ * A single transient network blip must not take the provider out of
+ * rotation. Overridable via env for ops tuning without a redeploy.
+ */
+const DEFAULT_CONSECUTIVE_FAILURE_THRESHOLD = 3;
+
+function loadConsecutiveFailureThreshold(): number {
+  const raw = process.env.OWN_MODEL_HEALTH_FAILURE_THRESHOLD;
+  const parsed = raw ? parseInt(raw, 10) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CONSECUTIVE_FAILURE_THRESHOLD;
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -112,10 +135,14 @@ export class OwnModelAdapter {
   private lastHealthCheck = 0;
   private healthCheckIntervalMs = 30_000;
   private cachedModels: OwnModelInfo[] = [];
+  /** Consecutive failed health checks since the last success. Reset on any success. */
+  private consecutiveFailures = 0;
+  private readonly consecutiveFailureThreshold: number;
 
   constructor(config?: Partial<OwnModelConfig>) {
     const base = loadConfig();
     this.config = { ...base, ...config };
+    this.consecutiveFailureThreshold = loadConsecutiveFailureThreshold();
   }
 
   get isEnabled(): boolean {
@@ -142,18 +169,47 @@ export class OwnModelAdapter {
       });
       clearTimeout(timer);
 
-      this.healthy = res.ok;
       this.lastHealthCheck = Date.now();
 
-      if (!res.ok) {
+      if (res.ok) {
+        this.recordHealthSuccess();
+      } else {
         log.warn({ status: res.status }, 'Own-model health check failed');
+        this.recordHealthFailure();
       }
       return this.healthy;
     } catch (err) {
       log.warn({ err }, 'Own-model health check error');
-      this.healthy = false;
       this.lastHealthCheck = Date.now();
+      this.recordHealthFailure();
       return false;
+    }
+  }
+
+  /**
+   * On ANY successful health check: reset the consecutive-failure counter
+   * and mark the provider healthy again. The contract's recovery clause
+   * ("Resume routing when health check succeeds again") does not require
+   * 3 consecutive successes: one success is enough to resume routing,
+   * matching the asymmetric hysteresis (slow to mark down, fast to recover)
+   * most health-check designs use to avoid prolonging an outage.
+   */
+  private recordHealthSuccess(): void {
+    this.consecutiveFailures = 0;
+    this.healthy = true;
+  }
+
+  /**
+   * On failure: only flip `healthy` to false once `consecutiveFailures`
+   * reaches the configured threshold (default 3, per the integration
+   * contract). Failures below the threshold keep the last-known `healthy`
+   * state so a single transient blip doesn't take the provider out of
+   * rotation.
+   */
+  private recordHealthFailure(): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= this.consecutiveFailureThreshold) {
+      this.healthy = false;
     }
   }
 

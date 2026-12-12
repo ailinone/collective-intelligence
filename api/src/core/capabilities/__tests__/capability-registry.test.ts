@@ -19,7 +19,7 @@ describe('capability-registry', () => {
     expect(plan?.executionPath).toEqual(['native_adapter']);
   });
 
-  it('registers music_generation with a native-adapter-only path (LOTE AX)', () => {
+  it('registers music_generation with a native-adapter-only path (added 2026-09-06)', () => {
     const plan = getCapabilityExecutionPlan('music_generation');
 
     expect(plan).toBeDefined();

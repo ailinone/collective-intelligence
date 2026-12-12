@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Rerank + Retrieval routes (LOTE AP, 2026-09-05)
+ * Rerank + Retrieval routes (2026-09-05)
  *
  *   POST /v1/rerank     — Cohere/Voyage-compatible cross-encoder reranking
  *   POST /v1/retrieval  — two-stage retrieval over an ingested vector store
@@ -24,6 +24,7 @@ import { authenticate } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { requireTenantContext } from '@/api/middleware/tenant-isolation-middleware';
+import { paidRouteGuard } from '@/services/paid-route-admission';
 import { createOrchestrationContext } from '@/utils/orchestration-context';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
 import {
@@ -165,6 +166,16 @@ const rerankResponseSchema = {
 };
 
 export async function registerRerankRoutes(server: FastifyInstance): Promise<void> {
+  // Rerank and retrieval each run provider scoring (retrieval also embeds): the
+  // catalog has no per-call price for them, so each request is bounded by its max_cost.
+  const paidRerank = paidRouteGuard({
+    endpoint: '/v1/rerank',
+    family: 'rerank',
+  });
+  const paidRetrieval = paidRouteGuard({
+    endpoint: '/v1/retrieval',
+    family: 'rerank',
+  });
   server.post<{ Body: RerankBody }>(
     '/v1/rerank',
     {
@@ -181,6 +192,12 @@ export async function registerRerankRoutes(server: FastifyInstance): Promise<voi
           type: 'object',
           required: ['query', 'documents'],
           properties: {
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+            },
             query: { type: 'string', minLength: 1 },
             documents: {
               type: 'array',
@@ -209,7 +226,9 @@ export async function registerRerankRoutes(server: FastifyInstance): Promise<voi
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        paidRerank.preHandler,
       ],
+      onResponse: paidRerank.onResponse,
     },
     async (request, reply) => {
       const body = request.body || {};
@@ -274,6 +293,12 @@ export async function registerRerankRoutes(server: FastifyInstance): Promise<voi
           type: 'object',
           required: ['query', 'vector_store_ids'],
           properties: {
+            max_cost: {
+              type: 'number',
+              minimum: 0,
+              description:
+                'Most, in USD, this request may be charged. Required when the work has no catalog price (unless the deployment defines a default); a request whose catalog estimate already exceeds it is refused with 422 max_cost_exceeded.',
+            },
             query: { type: 'string', minLength: 1 },
             vector_store_ids: {
               type: 'array',
@@ -311,7 +336,9 @@ export async function registerRerankRoutes(server: FastifyInstance): Promise<voi
         rejectAnonymousGuestKeyPreHandler,
         rejectChatFreeTierKeyPreHandler,
         requireTenantContext(),
+        paidRetrieval.preHandler,
       ],
+      onResponse: paidRetrieval.onResponse,
     },
     async (request, reply) => {
       const body = request.body || {};

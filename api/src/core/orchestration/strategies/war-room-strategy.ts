@@ -34,7 +34,15 @@ import {
   type StrategyMetadata,
 } from '../base-strategy';
 import { resolvePreferredExecutor, assembleExecutors } from './preferred-model-helper';
+import { compareDeciders } from './decider-selection';
 import { PROMPTS } from '../prompts/sota-system-prompts';
+import {
+  executionToFamilySignal,
+  familyRunTotals,
+  persistFamilyRunIfEnabled,
+} from './family-persist';
+import { UnavailableStrategyOutputEvaluator } from './evaluation/unavailable-evaluator';
+import type { StrategyOutputEvaluator } from './evaluation/strategy-output-evaluator';
 import type {
   ChatRequest,
   ChatResponse,
@@ -44,8 +52,62 @@ import type {
   Model,
   ModelRole,
 } from '@/types';
+import { z } from 'zod/v3';
+import { guardRoundBudget, participantForRequest } from './round-budget-guard';
+import { buildFinalWriterMessages, collectiveTaskText } from '../task-context';
+import { renderPeerOutputs } from '../peer-output-blocks';
+
+/** A critic's feedback, delimited as another model's output (R1-31). */
+function critiqueBlock(critique: string): string {
+  return renderPeerOutputs([{ label: 'critic', content: critique }], () => critique);
+}
+
+/** Commander decomposition contract. Malformed output is repaired with one
+ *  follow-up LLM call (see decompose) rather than silently line-parsed. */
+const DecompositionSchema = z
+  .array(
+    z.object({
+      id: z.number().optional(),
+      task: z.string().min(1),
+      specialization: z.string().optional(),
+    })
+  )
+  .max(8);
+
+/** Returns parsed sub-task strings, [] for an explicit empty decomposition,
+ *  or null when the content does not match the contract at all. */
+function parseDecomposition(content: string): string[] | null {
+  const jsonMatch = content.match(/\[[\s\S]*\]/);
+  if (!jsonMatch) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonMatch[0]);
+  } catch {
+    return null;
+  }
+  const result = DecompositionSchema.safeParse(parsed);
+  if (!result.success) return null;
+  return result.data
+    .map((t) => t.task.trim())
+    .filter(Boolean)
+    .slice(0, 5);
+}
 
 export class WarRoomStrategy extends BaseStrategy {
+  private evaluator?: StrategyOutputEvaluator;
+
+  /** Inject a real evaluator (structural / task-specific / llm_judge /
+   *  composite). Called by the orchestration engine, mirroring the consensus
+   *  and safety-quorum wiring. Without it, qualityScore falls back to the
+   *  specialist completion ratio (recorded in metadata.qualitySource). */
+  setEvaluator(evaluator: StrategyOutputEvaluator): void {
+    this.evaluator = evaluator;
+  }
+
+  getEvaluator(): StrategyOutputEvaluator {
+    return this.evaluator ?? new UnavailableStrategyOutputEvaluator();
+  }
+
   getMetadata(): StrategyMetadata {
     return {
       id: 'war-room',
@@ -70,6 +132,7 @@ export class WarRoomStrategy extends BaseStrategy {
     request: ChatRequest,
     context: OrchestrationContext
   ): AsyncGenerator<ChatResponse, void, unknown> {
+    const startTime = Date.now();
     const models = this.getEligibleModels(context);
     if (models.length < this.getMetadata().minModels!) {
       throw new Error(`War Room requires at least ${this.getMetadata().minModels} models`);
@@ -83,7 +146,8 @@ export class WarRoomStrategy extends BaseStrategy {
     const sorted = assembleExecutors(
       preference,
       models.length,
-      (a, b) => (b.performance?.quality || 0.8) - (a.performance?.quality || 0.8)
+      // SOTA wave 4.2 decider-first (flag-gated; legacy parity when OFF).
+      (a, b) => compareDeciders(a, b, { legacyDefaultQuality: 0.8, fanInOutputs: 5 })
     );
     const commander = sorted[0];
     const synthesizer = sorted.length > 1 ? sorted[1] : sorted[0];
@@ -96,7 +160,9 @@ export class WarRoomStrategy extends BaseStrategy {
       models: sorted.slice(0, 4).map((m) => m.name || m.id),
       summary: `War room: commander + ${specialistPool.length} specialists + critic + synthesizer.`,
     });
-    yield this.progressChunk('Commander decomposing task into sub-tasks...', 1, 5);
+    yield this.progressChunk('Commander decomposing task into sub-tasks...', 1, 5, {
+      key: 'Commander decomposing task into sub-tasks...',
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const decomposition = await this.decompose(request, commander, context);
@@ -117,7 +183,10 @@ export class WarRoomStrategy extends BaseStrategy {
       totalRounds: 4,
       summary: `Commander decomposed into ${subTasks.length} sub-tasks.`,
     });
-    yield this.progressChunk(`Executing ${subTasks.length} specialists in parallel...`, 2, 5);
+    yield this.progressChunk(`Executing ${subTasks.length} specialists in parallel...`, 2, 5, {
+      key: 'Executing {{count}} specialists in parallel...',
+      params: { count: subTasks.length },
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     const specialistResults = await this.executeSpecialists(
@@ -134,7 +203,9 @@ export class WarRoomStrategy extends BaseStrategy {
       totalRounds: 4,
       summary: `${specialistResults.length} specialists done. Critic reviewing.`,
     });
-    yield this.progressChunk('Critic reviewing specialist outputs...', 3, 5);
+    yield this.progressChunk('Critic reviewing specialist outputs...', 3, 5, {
+      key: 'Critic reviewing specialist outputs...',
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     await this.critique(request, subTasks, specialistResults, critic, context);
@@ -150,7 +221,9 @@ export class WarRoomStrategy extends BaseStrategy {
       type: 'synthesis_start',
       summary: 'Synthesizer producing final response.',
     });
-    yield this.progressChunk('Synthesizing final response...', 4, 5);
+    yield this.progressChunk('Synthesizing final response...', 4, 5, {
+      key: 'Synthesizing final response...',
+    });
     for (const c of await this.drainObserverChunks(context)) yield c;
 
     if (!this.getAdapterForModel) {
@@ -161,27 +234,41 @@ export class WarRoomStrategy extends BaseStrategy {
       throw new Error(`No adapter for synthesizer: ${synthesizer.id}`);
     }
 
-    const specialistSummary = specialistResults
-      .map((r, i) => {
-        const text = safeResponseContent(r.execution.response);
-        return `## Sub-task ${i + 1}: ${r.subTask}\n${text.slice(0, 3000)}`;
-      })
-      .join('\n\n---\n\n');
+    // R1-31: specialist answers reach the next model as delimited data (peer-output-blocks.ts).
+    const specialistSummary = renderPeerOutputs(
+      specialistResults.map((r, i) => ({
+        label: `sub-task ${i + 1}: ${r.subTask}`,
+        content: safeResponseContent(r.execution.response).slice(0, 3000),
+      })),
+      () =>
+        specialistResults
+          .map((r, i) => {
+            const text = safeResponseContent(r.execution.response);
+            return `## Sub-task ${i + 1}: ${r.subTask}\n${text.slice(0, 3000)}`;
+          })
+          .join('\n\n---\n\n')
+    );
 
     const synthesisRequest: ChatRequest = {
       ...request,
       stream: true,
       model: synthesizer.id,
-      messages: [
+      // The synthesizer writes the answer the client receives: it gets the
+      // client's system prompt, history and media (task-context.ts).
+      messages: buildFinalWriterMessages(
         {
-          role: 'system' as const,
-          content: PROMPTS.warRoomSynthesizer,
+          request,
+          roleSystemPrompt: PROMPTS.warRoomSynthesizer,
+          instruction: `Specialist outputs:\n${specialistSummary}`,
         },
-        {
-          role: 'user' as const,
-          content: `Original request:\n${this.getLastUserMessage(request)}\n\nSpecialist outputs:\n${specialistSummary}`,
-        },
-      ],
+        () => [
+          { role: 'system' as const, content: PROMPTS.warRoomSynthesizer },
+          {
+            role: 'user' as const,
+            content: `Original request:\n${this.getLastUserMessage(request)}\n\nSpecialist outputs:\n${specialistSummary}`,
+          },
+        ]
+      ).messages,
     };
 
     // RESILIENT streaming: a bare for-await on a single adapter had NO deadline
@@ -217,6 +304,33 @@ export class WarRoomStrategy extends BaseStrategy {
       summary: 'War room synthesis complete.',
     });
     for (const c of await this.drainObserverChunks(context)) yield c;
+
+    // CI-CHAT-0018 — durable audit trail. Stream path: synthesis was
+    // streamed (no ModelExecution record) — decomposition, surviving
+    // specialist outputs and critique persist.
+    void persistFamilyRunIfEnabled(context, {
+      strategy: 'war-room',
+      rounds: 4,
+      stopReason: 'completed',
+      totalLatencyMs: Date.now() - startTime,
+      ...familyRunTotals([decomposition.execution, ...specialistResults.map((sr) => sr.execution)]),
+      metadata: { streamPath: true },
+      signals: [
+        executionToFamilySignal(decomposition.execution, {
+          round: 1,
+          role: 'coordinator',
+          decisionType: 'decomposition',
+        }),
+        ...specialistResults.map((sr, i) =>
+          executionToFamilySignal(sr.execution, {
+            round: 2,
+            role: 'secondary',
+            decisionType: 'specialist-output',
+            participantIndex: i,
+          })
+        ),
+      ],
+    });
   }
 
   async execute(request: ChatRequest, context: OrchestrationContext): Promise<OrchestrationResult> {
@@ -245,7 +359,8 @@ export class WarRoomStrategy extends BaseStrategy {
     const sorted = assembleExecutors(
       preference,
       models.length,
-      (a, b) => (b.performance?.quality || 0.8) - (a.performance?.quality || 0.8)
+      // SOTA wave 4.2 decider-first (flag-gated; legacy parity when OFF).
+      (a, b) => compareDeciders(a, b, { legacyDefaultQuality: 0.8, fanInOutputs: 5 })
     );
     const commander = sorted[0];
     const synthesizer = sorted.length > 1 ? sorted[1] : sorted[0];
@@ -264,6 +379,9 @@ export class WarRoomStrategy extends BaseStrategy {
     // === Phase 1: Commander decomposes the task ===
     const decomposition = await this.decompose(request, commander, context);
     allExecutions.push(decomposition.execution);
+    if (decomposition.repairExecution) {
+      allExecutions.push(decomposition.repairExecution);
+    }
     const subTasks = decomposition.subTasks;
 
     if (subTasks.length === 0) {
@@ -281,6 +399,7 @@ export class WarRoomStrategy extends BaseStrategy {
       // one pass, which is exactly what a short factual question is.
       const direct = await this.executeSingleModel(commander, request, 'primary', context);
       allExecutions.push(direct);
+      const singlePassQuality = await this.scoreFinalQuality(request, direct, context);
 
       return {
         strategyUsed: this.getMetadata().name,
@@ -288,9 +407,13 @@ export class WarRoomStrategy extends BaseStrategy {
         finalResponse: direct.response,
         totalCost: decomposition.execution.cost + direct.cost,
         totalDuration: Date.now() - startTime,
-        qualityScore: direct.success ? 0.7 : 0,
+        qualityScore: singlePassQuality.score,
         toolArtifacts: mergeArtifacts(allExecutions),
-        metadata: { phase: 'single_pass', subTasks: 0 },
+        metadata: {
+          phase: 'single_pass',
+          subTasks: 0,
+          qualitySource: singlePassQuality.source,
+        },
       };
     }
 
@@ -334,6 +457,14 @@ export class WarRoomStrategy extends BaseStrategy {
     // === Phase 3.5: Rework — specialists refine based on critique ===
     // Data insight: war-room scored 0.495 partly because specialists never see critique feedback.
     // This phase gives each specialist a chance to address the critic's issues.
+    // Best-effort by design (a failed rework keeps the original output) but
+    // NEVER silent: every outcome lands in metadata.rework.
+    const reworkStats = {
+      attempted: 0,
+      improved: 0,
+      keptOriginal: 0,
+      failures: [] as string[],
+    };
     if (process.env.WAR_ROOM_ENABLE_REWORK !== 'false' && critiqueExecution.success) {
       const critiqueContent = critiqueExecution.response?.choices?.[0]?.message?.content;
       const critiqueText = typeof critiqueContent === 'string' ? critiqueContent : '';
@@ -347,10 +478,17 @@ export class WarRoomStrategy extends BaseStrategy {
           const specialist = sr.execution.modelId
             ? specialistPool.find((m) => m.id === sr.execution.modelId)
             : specialistPool[i % specialistPool.length];
-          if (!specialist || !this.getAdapterForModel) return sr;
+          if (!specialist || !this.getAdapterForModel) {
+            reworkStats.keptOriginal += 1;
+            return sr;
+          }
+          reworkStats.attempted += 1;
           try {
             const adapter = await this.getAdapterForModel(specialist, context);
-            if (!adapter) return sr;
+            if (!adapter) {
+              reworkStats.keptOriginal += 1;
+              return sr;
+            }
             const originalContent = sr.execution.response?.choices?.[0]?.message?.content;
             const originalText = typeof originalContent === 'string' ? originalContent : '';
             // R3: specialist-rework prompt migrated to the SOTA catalog.
@@ -363,7 +501,7 @@ export class WarRoomStrategy extends BaseStrategy {
                 },
                 {
                   role: 'user' as const,
-                  content: `Your assigned sub-task: ${sr.subTask}\n\nYour previous response:\n${originalText.slice(0, 2000)}\n\nCritic's feedback:\n${critiqueText.slice(0, 1500)}\n\nProvide your improved response:`,
+                  content: `Your assigned sub-task: ${sr.subTask}\n\nYour previous response:\n${originalText.slice(0, 2000)}\n\nCritic's feedback:\n${critiqueBlock(critiqueText.slice(0, 1500))}\n\nProvide your improved response:`,
                 },
               ],
             };
@@ -375,10 +513,17 @@ export class WarRoomStrategy extends BaseStrategy {
             );
             allExecutions.push(reworkExec);
             if (reworkExec.success) {
+              reworkStats.improved += 1;
               return { subTask: sr.subTask, execution: reworkExec }; // Replace with improved version
             }
+            reworkStats.keptOriginal += 1;
+            reworkStats.failures.push(`${specialist.id}: ${reworkExec.error ?? 'failed rework'}`);
             return sr; // Keep original if rework failed
-          } catch {
+          } catch (err) {
+            reworkStats.keptOriginal += 1;
+            reworkStats.failures.push(
+              `${specialist.id}: ${err instanceof Error ? err.message : String(err)}`
+            );
             return sr;
           }
         });
@@ -386,6 +531,21 @@ export class WarRoomStrategy extends BaseStrategy {
         // Replace specialistResults with reworked versions where successful
         for (let i = 0; i < reworked.length && i < specialistResults.length; i++) {
           specialistResults[i] = reworked[i];
+        }
+        if (reworkStats.failures.length > 0) {
+          this.log.warn(
+            {
+              requestId: context.requestId,
+              failures: reworkStats.failures,
+            },
+            'War-room: rework failures (originals kept, surfaced in metadata)'
+          );
+          this.emitObserverEvent(context, {
+            type: 'round_complete',
+            round: 3,
+            totalRounds: 4,
+            summary: `Rework: ${reworkStats.improved} improved, ${reworkStats.keptOriginal} kept original (${reworkStats.failures.length} failures).`,
+          });
         }
       }
     }
@@ -421,6 +581,52 @@ export class WarRoomStrategy extends BaseStrategy {
 
     const totalCost = allExecutions.reduce((s, e) => s + e.cost, 0);
     const duration = Date.now() - startTime;
+    const finalQuality = await this.scoreFinalQuality(
+      request,
+      synthesisExecution,
+      context,
+      subTasks.length,
+      specialistResults.length
+    );
+
+    // CI-CHAT-0018 — durable audit trail (best-effort, fire-and-forget;
+    // gated by the org's persistAuditTrail flag inside the helper).
+    // Specialist signals use the SURVIVING execution (a successful rework
+    // replaced the original in specialistResults); repair/rework
+    // executions surface via run-level totals only.
+    void persistFamilyRunIfEnabled(context, {
+      strategy: 'war-room',
+      rounds: 4,
+      stopReason: 'completed',
+      totalLatencyMs: duration,
+      ...familyRunTotals(allExecutions),
+      metadata: { ...(reworkStats.attempted > 0 ? { rework: reworkStats } : {}) },
+      signals: [
+        executionToFamilySignal(decomposition.execution, {
+          round: 1,
+          role: 'coordinator',
+          decisionType: 'decomposition',
+        }),
+        ...specialistResults.map((sr, i) =>
+          executionToFamilySignal(sr.execution, {
+            round: 2,
+            role: 'secondary',
+            decisionType: 'specialist-output',
+            participantIndex: i,
+          })
+        ),
+        executionToFamilySignal(critiqueExecution, {
+          round: 3,
+          role: 'reviewer',
+          decisionType: 'critique',
+        }),
+        executionToFamilySignal(synthesisExecution, {
+          round: 4,
+          role: 'primary',
+          decisionType: 'synthesis',
+        }),
+      ],
+    });
 
     return {
       strategyUsed: this.getMetadata().name,
@@ -428,7 +634,7 @@ export class WarRoomStrategy extends BaseStrategy {
       finalResponse: synthesisExecution.response,
       totalCost,
       totalDuration: duration,
-      qualityScore: 0.9,
+      qualityScore: finalQuality.score,
       toolArtifacts: mergeArtifacts(allExecutions),
       metadata: {
         subTasks: subTasks.length,
@@ -437,6 +643,8 @@ export class WarRoomStrategy extends BaseStrategy {
         commanderModel: commander.id,
         criticModel: critic.id,
         synthesizerModel: synthesizer.id,
+        qualitySource: finalQuality.source,
+        ...(reworkStats.attempted > 0 ? { rework: reworkStats } : {}),
         ...(this.isReasoningEnabled(request)
           ? {
               reasoning_traces: allExecutions
@@ -456,11 +664,53 @@ export class WarRoomStrategy extends BaseStrategy {
 
   // ---- Internal phases ----
 
+  /**
+   * Score the strategy's FINAL output honestly. Evaluator score when one is
+   * wired (engine-injected); otherwise the specialist completion ratio — a
+   * measurable property of the run — instead of the previous hardcoded 0.9
+   * that reported top quality even for runs with failed specialists.
+   */
+  private async scoreFinalQuality(
+    request: ChatRequest,
+    synthesisExecution: ModelExecution,
+    context: OrchestrationContext,
+    subTaskCount = 0,
+    specialistCompleted = 0
+  ): Promise<{ score: number; source: string }> {
+    const finalText = safeResponseContent(synthesisExecution.response);
+    if (!synthesisExecution.success || !finalText.trim()) {
+      return { score: 0, source: 'synthesis-failed' };
+    }
+    const evaluator = this.getEvaluator();
+    if (evaluator.mode !== 'unavailable') {
+      try {
+        const result = await evaluator.evaluate({
+          task: { taskType: context.taskType ?? 'analysis' },
+          output: finalText,
+          modelId: synthesisExecution.modelId,
+          strategyName: 'war-room',
+          role: 'synthesis',
+        });
+        if (typeof result.score === 'number') {
+          return { score: result.score, source: `evaluator:${evaluator.id}` };
+        }
+      } catch {
+        // fall through to the measurable fallback
+      }
+    }
+    const ratio = subTaskCount > 0 ? specialistCompleted / subTaskCount : 1;
+    return { score: Number(ratio.toFixed(3)), source: 'specialist-completion-ratio' };
+  }
+
   private async decompose(
     request: ChatRequest,
     commander: Model,
     context: OrchestrationContext
-  ): Promise<{ execution: ModelExecution; subTasks: string[] }> {
+  ): Promise<{
+    execution: ModelExecution;
+    subTasks: string[];
+    repairExecution?: ModelExecution;
+  }> {
     const userContent = this.getLastUserMessage(request);
     const decomposeRequest: ChatRequest = {
       ...request,
@@ -485,21 +735,38 @@ export class WarRoomStrategy extends BaseStrategy {
       context
     );
 
-    // Parse sub-tasks from commander response
+    // Parse sub-tasks from commander response (Zod-validated contract).
     const contentStr = safeResponseContent(execution.response);
-    let subTasks: string[] = [];
+    let subTasks = parseDecomposition(contentStr);
+    let repairExecution: ModelExecution | undefined;
 
-    try {
-      const jsonMatch = contentStr.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]) as Array<{ task?: string; id?: number }>;
-        subTasks = parsed
-          .filter((t) => t && typeof t.task === 'string')
-          .map((t) => t.task!)
-          .slice(0, 5);
-      }
-    } catch {
-      // If JSON parsing fails, try line-based parsing
+    if (subTasks === null) {
+      // One LLM repair attempt. Malformed JSON is a formatting failure, not a
+      // decomposition verdict — the old silent line-parse fallback turned a
+      // commander formatting slip into garbage sub-tasks without any signal.
+      const repairRequest: ChatRequest = {
+        ...request,
+        messages: [
+          decomposeRequest.messages[0],
+          {
+            role: 'user' as const,
+            content: `${userContent}\n\nYour previous response was not the required JSON array:\n${contentStr.slice(0, 800)}\n\nRespond with ONLY the JSON array ([{"id": 1, "task": "...", "specialization": "..."}]), or [] if the task needs a single pass.`,
+          },
+        ],
+        max_tokens: 1000,
+      };
+      repairExecution = await this.executeSingleModel(
+        commander,
+        repairRequest,
+        'coordinator' as ModelRole,
+        context
+      );
+      subTasks = parseDecomposition(safeResponseContent(repairExecution.response));
+    }
+
+    if (subTasks === null) {
+      // Last resort after a failed repair: line-based extraction from the
+      // ORIGINAL content, so a recoverable numbered list is not discarded.
       subTasks = contentStr
         .split('\n')
         .filter((l) => /^\d+[\.\)]\s/.test(l.trim()))
@@ -508,7 +775,7 @@ export class WarRoomStrategy extends BaseStrategy {
         .slice(0, 5);
     }
 
-    return { execution, subTasks };
+    return { execution, subTasks, repairExecution };
   }
 
   private async executeSpecialists(
@@ -540,8 +807,19 @@ export class WarRoomStrategy extends BaseStrategy {
       return { subTask, specialist, request: specialistRequest };
     });
 
+    // Round budget guard (ROUND_BUDGET_GUARD_MODE): on both the buffered and
+    // streaming paths the specialist wave opens only with the specialists that
+    // fit the request ceiling (at least one). The commander's spend is not included.
+    const waveBudget = guardRoundBudget(
+      'war-room',
+      context,
+      () => ({ participants: tasks.map((t) => participantForRequest(t.specialist, t.request)) }),
+      { minParticipants: 1 }
+    );
+    const admitted = waveBudget.keep < tasks.length ? tasks.slice(0, waveBudget.keep) : tasks;
+
     const results = await Promise.allSettled(
-      tasks.map(async (t) => {
+      admitted.map(async (t) => {
         const execution = await this.executeSingleModel(
           t.specialist,
           t.request,
@@ -568,12 +846,20 @@ export class WarRoomStrategy extends BaseStrategy {
     critic: Model,
     context: OrchestrationContext
   ): Promise<ModelExecution> {
-    const specialistSummary = specialistResults
-      .map((r, i) => {
-        const text = safeResponseContent(r.execution.response);
-        return `## Sub-task ${i + 1}: ${r.subTask}\n${text.slice(0, 2000)}`;
-      })
-      .join('\n\n---\n\n');
+    // R1-31: specialist answers reach the next model as delimited data (peer-output-blocks.ts).
+    const specialistSummary = renderPeerOutputs(
+      specialistResults.map((r, i) => ({
+        label: `sub-task ${i + 1}: ${r.subTask}`,
+        content: safeResponseContent(r.execution.response).slice(0, 2000),
+      })),
+      () =>
+        specialistResults
+          .map((r, i) => {
+            const text = safeResponseContent(r.execution.response);
+            return `## Sub-task ${i + 1}: ${r.subTask}\n${text.slice(0, 2000)}`;
+          })
+          .join('\n\n---\n\n')
+    );
 
     const critiqueRequest: ChatRequest = {
       ...originalRequest,
@@ -584,7 +870,7 @@ export class WarRoomStrategy extends BaseStrategy {
         },
         {
           role: 'user' as const,
-          content: `Original task:\n${this.getLastUserMessage(originalRequest)}\n\nSub-tasks:\n${subTasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\nSpecialist outputs:\n${specialistSummary}`,
+          content: `Original task:\n${collectiveTaskText(originalRequest)}\n\nSub-tasks:\n${subTasks.map((t, i) => `${i + 1}. ${t}`).join('\n')}\n\nSpecialist outputs:\n${specialistSummary}`,
         },
       ],
       max_tokens: 1500,
@@ -601,33 +887,45 @@ export class WarRoomStrategy extends BaseStrategy {
     synthesizer: Model,
     context: OrchestrationContext
   ): Promise<ModelExecution> {
-    const specialistSummary = specialistResults
-      .map((r, i) => {
-        const text = safeResponseContent(r.execution.response);
-        return `## Sub-task ${i + 1}: ${r.subTask}\n${text.slice(0, 3000)}`;
-      })
-      .join('\n\n---\n\n');
+    // R1-31: specialist answers reach the next model as delimited data (peer-output-blocks.ts).
+    const specialistSummary = renderPeerOutputs(
+      specialistResults.map((r, i) => ({
+        label: `sub-task ${i + 1}: ${r.subTask}`,
+        content: safeResponseContent(r.execution.response).slice(0, 3000),
+      })),
+      () =>
+        specialistResults
+          .map((r, i) => {
+            const text = safeResponseContent(r.execution.response);
+            return `## Sub-task ${i + 1}: ${r.subTask}\n${text.slice(0, 3000)}`;
+          })
+          .join('\n\n---\n\n')
+    );
 
     const critiqueText = safeResponseContent(critiqueExecution.response);
 
     // Include reasoning traces from specialists so synthesizer can see HOW they reasoned
     const allSpecialistExecutions = specialistResults.map((r) => r.execution);
     const reasoningTraces = this.isReasoningEnabled(originalRequest)
-      ? this.formatReasoningForSynthesizer(allSpecialistExecutions)
+      ? this.formatReasoningForSynthesizer(allSpecialistExecutions, { anonymize: true })
       : '';
 
     const synthesisRequest: ChatRequest = {
       ...originalRequest,
-      messages: [
+      messages: buildFinalWriterMessages(
         {
-          role: 'system' as const,
-          content: PROMPTS.warRoomSynthesizer,
+          request: originalRequest,
+          roleSystemPrompt: PROMPTS.warRoomSynthesizer,
+          instruction: `Specialist outputs:\n${specialistSummary}\n\nCritique (address these issues):\n${critiqueBlock(critiqueText.slice(0, 2000))}${reasoningTraces}`,
         },
-        {
-          role: 'user' as const,
-          content: `Original request:\n${this.getLastUserMessage(originalRequest)}\n\nSpecialist outputs:\n${specialistSummary}\n\nCritique (address these issues):\n${critiqueText.slice(0, 2000)}${reasoningTraces}`,
-        },
-      ],
+        () => [
+          { role: 'system' as const, content: PROMPTS.warRoomSynthesizer },
+          {
+            role: 'user' as const,
+            content: `Original request:\n${this.getLastUserMessage(originalRequest)}\n\nSpecialist outputs:\n${specialistSummary}\n\nCritique (address these issues):\n${critiqueBlock(critiqueText.slice(0, 2000))}${reasoningTraces}`,
+          },
+        ]
+      ).messages,
     };
 
     return this.executeSingleModel(synthesizer, synthesisRequest, 'primary' as ModelRole, context);
@@ -660,6 +958,11 @@ export class WarRoomStrategy extends BaseStrategy {
     const userMessages = request.messages.filter((m) => m.role === 'user');
     const lastMessage = userMessages[userMessages.length - 1];
     const content = lastMessage?.content || '';
-    return typeof content === 'string' ? content : JSON.stringify(content);
+    if (typeof content === 'string') return content;
+    // Multipart content: its text, with media named rather than serialized
+    // (JSON.stringify used to inline base64 images into the prompt as text).
+    return content
+      .map((part) => (part.type === 'text' ? part.text : `[${part.type} attachment]`))
+      .join('\n');
   }
 }

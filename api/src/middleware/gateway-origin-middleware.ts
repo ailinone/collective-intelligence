@@ -28,6 +28,7 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { logger } from '@/utils/logger';
 import { getHeaderString } from '@/utils/type-guards';
+import { getClientIp } from '@/utils/client-ip';
 
 const log = logger.child({ component: 'gateway-origin-middleware' });
 
@@ -129,32 +130,22 @@ function isTrustedIP(ip: string): boolean {
 }
 
 /**
- * Extract client IP from request
+ * Caller IP as resolved by the shared trusted-proxy resolver. The previous
+ * implementations read the LEFTMOST X-Forwarded-For entry and `request.ip`
+ * (equal to it under `trustProxy: true`), both chosen by the caller, so
+ * `X-Forwarded-For: 10.0.0.1` made any remote caller look like an internal
+ * network host.
  */
 function getClientIP(request: FastifyRequest): string {
-  // X-Forwarded-For may contain multiple IPs (client, proxy1, proxy2, ...)
-  // The rightmost IP before the trusted proxy is the real client IP
-  // In our case, Cloudflare adds X-Forwarded-For, so we trust the last entry
-  const forwarded = getHeaderString(request.headers, 'x-forwarded-for');
-  if (forwarded) {
-    const ips = forwarded.split(',').map((ip) => ip.trim());
-    // Return the first IP (client IP)
-    return ips[0] || request.ip;
-  }
-
-  const realIP = getHeaderString(request.headers, 'x-real-ip');
-  if (realIP) {
-    return realIP;
-  }
-
-  return request.ip;
+  return getClientIp(request);
 }
 
 /**
- * Get the direct connection IP (not from forwarded headers)
+ * IP the trust decision is made on. Same trusted resolution as above: a
+ * caller can no longer select an address inside `GATEWAY_INTERNAL_NETWORKS`.
  */
 function getDirectIP(request: FastifyRequest): string {
-  return request.ip;
+  return getClientIp(request);
 }
 
 /**

@@ -8,7 +8,7 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Image capability attribute matcher — LOTE AZ (2026-09-23).
+ * Image capability attribute matcher — added 2026-09-23.
  *
  * Same fail-open/fail-closed contract as `video-capability-matcher.ts`: a
  * field the catalog doesn't declare is UNKNOWN, never "unsupported". Only a

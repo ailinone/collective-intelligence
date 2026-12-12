@@ -237,3 +237,93 @@ describe('GO/NO-GO Engine', () => {
     expect(q.q11_inconclusive).toBeDefined();
   });
 });
+
+/**
+ * q2 applies a Benjamini-Hochberg correction across its two paired t-tests.
+ * The fixtures use pairedTTest's zero-variance sign-test fallback (identical
+ * deltas on every shared task, so pValue = min(1, 2 * 0.5^n), no
+ * t-distribution approximation), which makes the raw-vs-corrected crossover
+ * exact and reproducible:
+ *   - collective vs single: 6 shared tasks, delta=+0.1 on each
+ *     raw p = 2*0.5^6 = 0.03125 (< 0.05)
+ *   - collective-tier1 vs single: 5 shared tasks, delta=+0.1 on each
+ *     raw p = 2*0.5^5 = 0.0625 (> 0.05)
+ * BH over [0.03125, 0.0625] (m=2) gives q = 0.0625 for both, so the smaller
+ * p-value no longer clears 0.05 and q2 must not answer "Yes". When only one
+ * test runs (m=1) q equals the raw p and the same 0.03125 still answers "Yes".
+ */
+function fdrRow(over: Partial<ExperimentExecutionResult>): ExperimentExecutionResult {
+  return {
+    experimentId: 'exp-fdr',
+    taskIndex: 0,
+    repetition: 1,
+    executionMode: 'single-model',
+    strategy: 'single',
+    model: 'fixture-model',
+    taskType: 'reasoning',
+    complexity: 'high',
+    domain: 'tech',
+    prompt: 'p',
+    qualityScore: 0.5,
+    costUsd: 0.01,
+    latencyMs: 1000,
+    totalTokens: 500,
+    success: true,
+    modelsUsed: ['fixture-model'],
+    judgeScore: 0.5,
+    judgeRubric: 'r',
+    faithfulnessScore: null,
+    instructionFollowingScore: null,
+    failureMode: null,
+    phase: 'frozen',
+    responseSummary: 'm',
+    ...over,
+  } as ExperimentExecutionResult;
+}
+
+/** `count` shared tasks starting at `firstTask`: single=0.5, `mode` arm=0.6. */
+function sharedTaskRows(
+  mode: 'collective' | 'collective-tier1',
+  firstTask: number,
+  count: number
+): ExperimentExecutionResult[] {
+  const rows: ExperimentExecutionResult[] = [];
+  for (let t = firstTask; t < firstTask + count; t++) {
+    rows.push(fdrRow({ taskIndex: t, executionMode: 'single-model', qualityScore: 0.5 }));
+    rows.push(
+      fdrRow({
+        taskIndex: t,
+        executionMode: mode,
+        strategy: 'debate',
+        model: null,
+        qualityScore: 0.6,
+      })
+    );
+  }
+  return rows;
+}
+
+describe('GO/NO-GO engine — q2 Benjamini-Hochberg FDR correction', () => {
+  it('does not report a win when the collective raw p is significant but the corrected q is not', () => {
+    const results = [
+      ...sharedTaskRows('collective', 0, 6), // raw p = 0.03125
+      ...sharedTaskRows('collective-tier1', 100, 5), // raw p = 0.0625
+    ];
+
+    const answer = generateGoNoGoReport('exp-fdr', results).mandatoryQuestions
+      .q2_collectiveBeatsTier1;
+
+    expect(answer).not.toMatch(/^Yes/);
+    expect(answer).toContain('No significant');
+  });
+
+  it('still reports a win when the single remaining test clears 0.05 (m=1, q equals raw p)', () => {
+    const results = sharedTaskRows('collective', 0, 6); // raw p = 0.03125, no tier1 test
+
+    const answer = generateGoNoGoReport('exp-fdr', results).mandatoryQuestions
+      .q2_collectiveBeatsTier1;
+
+    expect(answer).toMatch(/^Yes/);
+    expect(answer).toContain('FDR q=0.0313');
+  });
+});

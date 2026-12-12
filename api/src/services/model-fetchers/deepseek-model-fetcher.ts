@@ -22,6 +22,15 @@ import { logger } from '@/utils/logger';
  * DeepSeek Model Fetcher
  * Fetches models dynamically from DeepSeek API (uses OpenAI-compatible API)
  */
+/**
+ * The table this fetcher falls back to when DeepSeek's /models reports no price. The values were
+ * recorded as USD per 1K tokens in fields named per 1M (0.00014/0.00028), which priced every
+ * DeepSeek model 1000x too low (SO098-F01); these are the same figures in the unit of the field.
+ * They are an estimate: the source tag below keeps them unconfirmed.
+ */
+const DEEPSEEK_TABLE_PRICE = { inputCostPer1M: 0.14, outputCostPer1M: 0.28, currency: 'USD' } as const;
+const DEEPSEEK_TABLE_SOURCE = 'deepseek-tier-table' as const;
+
 export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
   protected providerName = 'deepseek';
   private client: OpenAI | null;
@@ -88,9 +97,14 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
 
   private convertDeepSeekModel(openAIModel: OpenAI.Models.Model): ProviderModel {
     const capabilities = this.extractCapabilitiesFromDeepSeek(openAIModel);
-    const { contextWindow, maxOutputTokens, pricing } = this.estimateModelSpecs(openAIModel.id);
+    const { contextWindow, maxOutputTokens, pricing, pricingSource } = this.estimateModelSpecs(
+      openAIModel.id
+    );
 
     const metadata = {
+      // An estimate, not a price the API reported: marked so the community index may
+      // replace it and selection treats it as unconfirmed (R1-07).
+      pricingSource,
       endpoint: this.determineEndpoint({ capabilities, metadata: {} } as ProviderModel),
       tools: this.extractTools({ capabilities, metadata: {} } as ProviderModel),
       family: this.extractFamily(openAIModel.id),
@@ -175,6 +189,7 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
     contextWindow: number;
     maxOutputTokens: number;
     pricing: { inputCostPer1M: number; outputCostPer1M: number; currency: string };
+    pricingSource: typeof DEEPSEEK_TABLE_SOURCE;
   } {
     const modelIdLower = modelId.toLowerCase();
 
@@ -183,7 +198,8 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
       return {
         contextWindow: 128_000,
         maxOutputTokens: 8_192,
-        pricing: { inputCostPer1M: 0.00014, outputCostPer1M: 0.00028, currency: 'USD' },
+        pricing: DEEPSEEK_TABLE_PRICE,
+        pricingSource: DEEPSEEK_TABLE_SOURCE,
       };
     }
 
@@ -192,7 +208,8 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
       return {
         contextWindow: 128_000,
         maxOutputTokens: 8_192,
-        pricing: { inputCostPer1M: 0.00014, outputCostPer1M: 0.00028, currency: 'USD' },
+        pricing: DEEPSEEK_TABLE_PRICE,
+        pricingSource: DEEPSEEK_TABLE_SOURCE,
       };
     }
 
@@ -201,7 +218,8 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
       return {
         contextWindow: 128_000,
         maxOutputTokens: 8_192,
-        pricing: { inputCostPer1M: 0.00014, outputCostPer1M: 0.00028, currency: 'USD' },
+        pricing: DEEPSEEK_TABLE_PRICE,
+        pricingSource: DEEPSEEK_TABLE_SOURCE,
       };
     }
 
@@ -210,7 +228,8 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
       return {
         contextWindow: 64_000,
         maxOutputTokens: 4_096,
-        pricing: { inputCostPer1M: 0.00014, outputCostPer1M: 0.00028, currency: 'USD' },
+        pricing: DEEPSEEK_TABLE_PRICE,
+        pricingSource: DEEPSEEK_TABLE_SOURCE,
       };
     }
 
@@ -219,7 +238,8 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
       return {
         contextWindow: 64_000,
         maxOutputTokens: 4_096,
-        pricing: { inputCostPer1M: 0.00014, outputCostPer1M: 0.00028, currency: 'USD' },
+        pricing: DEEPSEEK_TABLE_PRICE,
+        pricingSource: DEEPSEEK_TABLE_SOURCE,
       };
     }
 
@@ -227,7 +247,8 @@ export class DeepSeekModelFetcher extends BaseProviderModelFetcher {
     return {
       contextWindow: 32_000,
       maxOutputTokens: 4_096,
-      pricing: { inputCostPer1M: 0.00014, outputCostPer1M: 0.00028, currency: 'USD' },
+      pricing: DEEPSEEK_TABLE_PRICE,
+        pricingSource: DEEPSEEK_TABLE_SOURCE,
     };
   }
 }

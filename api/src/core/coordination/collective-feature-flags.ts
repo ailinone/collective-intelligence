@@ -46,7 +46,7 @@
  *   gates a feature with a 4× cost multiplier.
  */
 
-import type { Organization } from '@/generated/prisma/index.js';
+import type { Organization, Prisma } from '@/generated/prisma/index.js';
 import { prisma } from '@/database/client';
 import { logger } from '@/utils/logger';
 import {
@@ -131,6 +131,20 @@ export interface OrganizationCollectiveSettings {
 const AGGREGATION_METHOD_SET = new Set<string>(AGGREGATION_METHODS);
 const TOPOLOGY_KINDS = new Set<string>(['fully_connected', 'ring', 'small_world', 'sparse_random']);
 
+/**
+ * Sanity ceiling for a per-organization `maxCostUsd` override. Without it any
+ * positive finite number was accepted, so a fat-fingered or malicious value
+ * (`5000`, `999999`) made the pre-flight guard in collective-cost-guardrail.ts
+ * a no-op for any realistic round cost.
+ *
+ * $50 is roughly 100x the default coordination budget ($0.50,
+ * `CI_COORDINATION_MAX_COST_USD`; the tri-role default is $0.30), so a
+ * legitimately cost-tolerant tenant keeps plenty of headroom. A round fans out
+ * to at most 7 models over at most 5 rounds (see the `maxModelsPerRound` and
+ * `maxRounds` bounds below), which does not plausibly reach that figure.
+ */
+export const MAX_SANE_ORG_COST_USD = 50;
+
 // ─── Validation helpers ─────────────────────────────────────────────────
 
 function isFiniteNumber(value: unknown): value is number {
@@ -187,9 +201,20 @@ export function parseOrganizationCollectiveSettings(raw: unknown): OrganizationC
   if (isInRange01(obj.maxDissent)) out.maxDissent = obj.maxDissent;
   if (isInRange01(obj.requireQualityTarget)) out.requireQualityTarget = obj.requireQualityTarget;
 
-  // maxCostUsd is finite-positive but not bounded to [0,1] — costs
-  // can legitimately exceed $1.
-  if (isFiniteNumber(obj.maxCostUsd) && obj.maxCostUsd > 0) out.maxCostUsd = obj.maxCostUsd;
+  // maxCostUsd is finite-positive but not bounded to [0,1]: costs can
+  // legitimately exceed $1. It is clamped at MAX_SANE_ORG_COST_USD so an
+  // absurd override cannot disable the pre-flight cost guardrail.
+  if (isFiniteNumber(obj.maxCostUsd) && obj.maxCostUsd > 0) {
+    if (obj.maxCostUsd > MAX_SANE_ORG_COST_USD) {
+      log.warn(
+        { requestedMaxCostUsd: obj.maxCostUsd, clampedTo: MAX_SANE_ORG_COST_USD },
+        'maxCostUsd override exceeds sanity ceiling, clamping'
+      );
+      out.maxCostUsd = MAX_SANE_ORG_COST_USD;
+    } else {
+      out.maxCostUsd = obj.maxCostUsd;
+    }
+  }
 
   if (isAggregationMethod(obj.aggregationMethod)) out.aggregationMethod = obj.aggregationMethod;
 
@@ -227,6 +252,8 @@ export function mergeOrgSettingsIntoConfig(
     entropySeedEnabled: override.entropySeedEnabled ?? envDefault.entropySeedEnabled,
     perAgentStateEnabled: override.perAgentStateEnabled ?? envDefault.perAgentStateEnabled,
     topologyKind: override.topologyKind ?? envDefault.topologyKind,
+    // 0007a — env-only knob (no tenant override column); keep the env baseline.
+    branchEventsEnabled: envDefault.branchEventsEnabled,
   };
 }
 
@@ -317,13 +344,20 @@ export async function getCollectiveConfigForOrg(
  * `MEDIA_PLANNER_ENABLED` env flag.
  *
  * Example settings.mediaPlannerConfig payload: `{ "enabled": true }`
+ *
+ * F2/F3 (2026-10-19): `llmRouting` and `toolAccess` are SIBLING canary
+ * switches — `llmRouting` enables the LLM media-routing classifier for
+ * ambiguous gate results, `toolAccess` (F3) enables the `media_plan` tool
+ * for single-model strategies. Both default false.
  */
 export interface OrgMediaPlannerSettings {
   enabled?: boolean;
+  llmRouting?: boolean;
+  toolAccess?: boolean;
 }
 
 interface MediaPlannerCacheEntry {
-  value: boolean;
+  value: OrgMediaPlannerSettings;
   expiresAt: number;
 }
 
@@ -346,6 +380,8 @@ export function parseOrgMediaPlannerSettings(raw: unknown): OrgMediaPlannerSetti
   const obj = raw as Record<string, unknown>;
   const out: OrgMediaPlannerSettings = {};
   if (typeof obj.enabled === 'boolean') out.enabled = obj.enabled;
+  if (typeof obj.llmRouting === 'boolean') out.llmRouting = obj.llmRouting;
+  if (typeof obj.toolAccess === 'boolean') out.toolAccess = obj.toolAccess;
   return out;
 }
 
@@ -392,20 +428,66 @@ async function readOrgMediaPlannerSettings(
  */
 export async function getMediaPlannerConfigForOrg(
   organizationId: string
-): Promise<{ enabled: boolean }> {
-  if (!organizationId) return { enabled: false };
+): Promise<OrgMediaPlannerSettings> {
+  if (!organizationId) return {};
 
   const cached = mediaPlannerCache.get(organizationId);
   const now = Date.now();
   if (cached && cached.expiresAt > now) {
-    return { enabled: cached.value };
+    return cached.value;
   }
 
   const overrides = await readOrgMediaPlannerSettings(organizationId);
-  const enabled = overrides.enabled === true;
 
-  mediaPlannerCache.set(organizationId, { value: enabled, expiresAt: now + CACHE_TTL_MS });
+  mediaPlannerCache.set(organizationId, { value: overrides, expiresAt: now + CACHE_TTL_MS });
   evictOldestIfOverCap(mediaPlannerCache, MEDIA_PLANNER_CACHE_MAX_ENTRIES);
 
-  return { enabled };
+  return overrides;
+}
+
+/**
+ * F6 (2026-10-20): persist a PARTIAL media-planner canary patch for one org —
+ * deep merge (never shallow) into `Organization.settings.mediaPlannerConfig`
+ * so absent keys keep their current values, unrelated `settings` siblings are
+ * untouched, and unknown/absent patch fields are dropped by
+ * `parseOrgMediaPlannerSettings`'s tolerant shape. Returns the merged config,
+ * or `null` when the org does not exist (callers map this to 404).
+ *
+ * Unlike the read path this THROWS on DB failure — the caller is an admin
+ * route that must not report success on a failed write. The write invalidates
+ * the local cache entry immediately; OTHER nodes converge via the 60s TTL
+ * (documented rollback latency of the canary levers).
+ */
+export async function setOrgMediaPlannerConfig(
+  organizationId: string,
+  patch: OrgMediaPlannerSettings
+): Promise<OrgMediaPlannerSettings | null> {
+  const org = await prisma.organization.findUnique({
+    where: { id: organizationId },
+    select: { settings: true },
+  });
+  if (!org) return null;
+
+  const existingSettings: Record<string, unknown> =
+    org.settings && typeof org.settings === 'object' && !Array.isArray(org.settings)
+      ? { ...(org.settings as Record<string, unknown>) }
+      : {};
+
+  const merged: OrgMediaPlannerSettings = {
+    ...parseOrgMediaPlannerSettings(existingSettings.mediaPlannerConfig),
+  };
+  if (patch.enabled !== undefined) merged.enabled = patch.enabled;
+  if (patch.llmRouting !== undefined) merged.llmRouting = patch.llmRouting;
+  if (patch.toolAccess !== undefined) merged.toolAccess = patch.toolAccess;
+
+  existingSettings.mediaPlannerConfig = merged;
+
+  await prisma.organization.update({
+    where: { id: organizationId },
+    data: { settings: existingSettings as Prisma.InputJsonValue },
+  });
+
+  mediaPlannerCache.delete(organizationId);
+
+  return merged;
 }

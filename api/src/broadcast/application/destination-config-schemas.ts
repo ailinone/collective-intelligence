@@ -17,7 +17,7 @@
  * can't be smuggled via typos like `apiKEy`.
  */
 
-import { z } from 'zod';
+import { z } from 'zod/v3';
 
 import type { DestinationType } from '@/broadcast/infrastructure/destinations/destination-adapter';
 

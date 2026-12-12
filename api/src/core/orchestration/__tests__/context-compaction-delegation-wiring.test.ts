@@ -8,9 +8,10 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Long-context delegation wiring (2026-09-08 follow-up to LOTE AW).
+ * Long-context delegation wiring (2026-09-08 follow-up to the long-context
+ * compaction work).
  *
- * Audit finding: `pickDelegationModel()` (context-compaction-service.ts) was
+ * `pickDelegationModel()` (context-compaction-service.ts) was
  * fully implemented and unit-tested (context-compaction-service.test.ts —
  * "prefers a same-provider sibling with enough room", "falls back to any
  * operational model...", "returns null when nothing has enough room", "never

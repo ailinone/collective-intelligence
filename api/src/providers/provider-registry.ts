@@ -50,9 +50,32 @@ import { resolveModelOperability, type ModelOperability } from './provider-opera
 /**
  * Provider Registry - Manages all provider adapters
  */
+
+// GET /v1/providers took ~68s in production (2026-11-01) because
+// getAllProviders() awaited every adapter's getProvider() sequentially, and
+// each getProvider() performs live health-check network I/O (up to 5s timeout
+// × 35 adapters). The snapshot below is cached with stale-while-revalidate and
+// loaded in parallel, mirroring the model-catalog cache policy, so list
+// requests never block on upstream provider I/O.
+const PROVIDER_INFO_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROVIDER_INFO_CACHE_MAX_STALE_MS = 30 * 60 * 1000;
+
 export class ProviderRegistry {
   private providers: Map<string, ProviderAdapter> = new Map();
   private log = logger.child({ component: 'provider-registry' });
+  private providerInfoCache: { providers: Provider[]; loadedAt: number } | null = null;
+  private providerInfoRefresh: Promise<void> | null = null;
+  private providerInfoGeneration = 0;
+  private readonly providerInfoCacheTtlMs: number;
+  private readonly providerInfoCacheMaxStaleMs: number;
+
+  constructor(
+    providerInfoCacheTtlMs = PROVIDER_INFO_CACHE_TTL_MS,
+    providerInfoCacheMaxStaleMs = PROVIDER_INFO_CACHE_MAX_STALE_MS
+  ) {
+    this.providerInfoCacheTtlMs = providerInfoCacheTtlMs;
+    this.providerInfoCacheMaxStaleMs = providerInfoCacheMaxStaleMs;
+  }
 
   getModelOperability(model: Model): ModelOperability {
     return resolveModelOperability(model, (providerName) => this.providers.get(providerName));
@@ -95,6 +118,7 @@ export class ProviderRegistry {
     }
 
     this.providers.set(name, adapter);
+    this.invalidateProviderInfoCache();
     this.log.info({ provider: name }, 'Provider registered');
   }
 
@@ -133,27 +157,88 @@ export class ProviderRegistry {
     const existed = this.providers.has(name);
     if (existed) {
       this.providers.delete(name);
+      this.invalidateProviderInfoCache();
       this.log.info({ provider: name }, 'Provider unregistered');
     }
     return existed;
   }
 
   /**
-   * Get provider information for all providers
+   * Get provider information for all providers.
+   *
+   * Served from a stale-while-revalidate snapshot: fresh within the TTL,
+   * stale-but-served within the max-stale window (revalidated in background),
+   * fully reloaded in parallel only when there is nothing usable cached.
    */
   async getAllProviders(): Promise<Provider[]> {
-    const providers: Provider[] = [];
+    const now = Date.now();
+    const cached = this.providerInfoCache;
 
-    for (const adapter of this.providers.values()) {
-      try {
-        const provider = await adapter.getProvider();
-        providers.push(provider);
-      } catch (error) {
-        this.log.error({ provider: adapter.getName(), error }, 'Failed to get provider info');
-      }
+    if (cached && now - cached.loadedAt <= this.providerInfoCacheTtlMs) {
+      return cached.providers;
     }
 
+    if (cached && now - cached.loadedAt <= this.providerInfoCacheMaxStaleMs) {
+      void this.revalidateProviderInfo();
+      return cached.providers;
+    }
+
+    await this.revalidateProviderInfo();
+
+    const loaded = this.providerInfoCache;
+    if (loaded) {
+      return loaded.providers;
+    }
+
+    // The in-flight load raced an invalidation (register/unregister) and its
+    // result was discarded — reload with the current adapter set.
+    const providers = await this.loadProviderInfo();
+    this.providerInfoCache = { providers, loadedAt: Date.now() };
     return providers;
+  }
+
+  /**
+   * Kick off a background load of the provider info snapshot (fire-and-forget).
+   */
+  warmProviderInfoCache(): void {
+    void this.revalidateProviderInfo();
+  }
+
+  private async loadProviderInfo(): Promise<Provider[]> {
+    const adapters = Array.from(this.providers.values());
+    const settled = await Promise.all(
+      adapters.map(async (adapter) => {
+        try {
+          return await adapter.getProvider();
+        } catch (error) {
+          this.log.error({ provider: adapter.getName(), error }, 'Failed to get provider info');
+          return null;
+        }
+      })
+    );
+    return settled.filter((provider): provider is Provider => provider !== null);
+  }
+
+  private revalidateProviderInfo(): Promise<void> {
+    this.providerInfoRefresh ??= this.loadProviderInfoInFlight();
+    return this.providerInfoRefresh;
+  }
+
+  private async loadProviderInfoInFlight(): Promise<void> {
+    const generation = this.providerInfoGeneration;
+    try {
+      const providers = await this.loadProviderInfo();
+      if (generation === this.providerInfoGeneration) {
+        this.providerInfoCache = { providers, loadedAt: Date.now() };
+      }
+    } finally {
+      this.providerInfoRefresh = null;
+    }
+  }
+
+  private invalidateProviderInfoCache(): void {
+    this.providerInfoCache = null;
+    this.providerInfoGeneration += 1;
   }
 
   /**
@@ -535,7 +620,7 @@ export async function initializeProviderRegistry(
         //
         // History:
         //   • Lot B (2026-04-22) consolidated 17 duplicated cases into
-        //     `providers.catalog.ts` (LOTE E migration block).
+        //     `providers.catalog.ts` (catalog migration block).
         //   • Residue-closure pass A (2026-04-22) removed `302ai` by
         //     migrating it to the catalog as `ai302` with
         //     `['302ai','302-ai','302']` aliases — the env-var prefix
@@ -785,6 +870,8 @@ export async function initializeProviderRegistry(
       'Mismatch between initialized adapters and registered providers'
     );
   }
+
+  registry.warmProviderInfoCache();
 
   return registry;
 }

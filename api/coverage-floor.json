@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "metric": "lines",
+  "margin": 1.0,
+  "global": 55.5,
+  "packages": {
+    "(root)": 0.0,
+    "api": 59.4,
+    "application": 44.7,
+    "broadcast": 80.3,
+    "cache": 42.9,
+    "capability": 65.7,
+    "client": 0.0,
+    "config": 64.7,
+    "core": 54.0,
+    "database": 21.9,
+    "di": 79.8,
+    "domain": 52.6,
+    "infrastructure": 22.2,
+    "jobs": 52.5,
+    "middleware": 68.9,
+    "network": 34.6,
+    "observability": 78.1,
+    "providers": 63.0,
+    "queue": 49.0,
+    "routes": 48.3,
+    "runtime": 79.3,
+    "scoring": 40.0,
+    "services": 51.4,
+    "utils": 73.5,
+    "workers": 66.0
+  }
+}

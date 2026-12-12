@@ -8,14 +8,14 @@
 // Source: https://github.com/ailinone/collective-intelligence
 
 /**
- * Music Orchestration Service (LOTE AX, 2026-09-06)
+ * Music Orchestration Service (2026-09-06)
  *
  * Orchestrates music/soundtrack generation across providers with dynamic
  * capability routing — the same shape as AudioOrchestrationService and
  * VideoOrchestrationService, scoped to the `music_generation` capability.
  *
  * NO HARDCODED MODELS — model/provider selection is entirely dynamic via
- * the `music_generation` capability tag. As of this LOTE only ElevenLabs
+ * the `music_generation` capability tag. Currently only ElevenLabs
  * (`generateMusic`, backed by `POST /v1/music`) implements the adapter
  * method, but this service does not name that provider anywhere: a second
  * music provider becomes eligible purely by tagging a model
@@ -30,6 +30,7 @@ import {
   diversifyProviders,
 } from '@/services/modality/modality-execution-helpers';
 import { runModalityFallback } from '@/services/modality/modality-fallback-driver';
+import { resolveRaceDegree } from '@/services/modality/media-race-guard';
 import { getProviderRegistry } from '@/providers/provider-registry';
 import type { ProviderRegistry } from '@/providers/provider-registry';
 import type { Model, ModelCapability, OrchestrationContext } from '@/types';
@@ -288,7 +289,10 @@ export class MusicOrchestrationService {
       );
     }
 
-    const parallelDegree = allowFallback ? Math.min(3, candidates.length) : 1;
+    const parallelDegree = resolveRaceDegree(
+      'music',
+      allowFallback ? Math.min(3, candidates.length) : 1
+    );
 
     const result = await runModalityFallback<
       Awaited<ReturnType<ProviderAdapter['generateMusic']>>
@@ -302,6 +306,13 @@ export class MusicOrchestrationService {
       catalog: candidates,
       supportsCapability: (adapter) => isAdapterMethodImplemented(adapter, 'generateMusic'),
       parallelDegree,
+      modality: 'music',
+      // Requested length only: without `musicLengthMs` the provider picks the
+      // duration, so a second count would be a guess.
+      units: () =>
+        typeof musicLengthMs === 'number' && Number.isFinite(musicLengthMs) && musicLengthMs > 0
+          ? [{ unit: 'audio_second', quantity: musicLengthMs / 1000 }]
+          : [{ unit: 'request', quantity: 1 }],
       execute: async (selectedModel, adapter) => {
         // Music synthesis is minutes-long output — give it substantially
         // more headroom than TTS's 8s before treating a candidate as a lost

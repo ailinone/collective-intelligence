@@ -196,18 +196,31 @@ export class PalabraAIAdapter extends ProviderAdapter {
       throw new Error('Invalid session id');
     }
 
+    // A failed deletion is an error the caller must see: the session keeps
+    // running (and billing) on Palabra's side, and the caller decides whether to
+    // keep the ownership record so the delete can be retried. A 404 means it is
+    // already gone, which is what the caller wanted.
+    let response: Response;
     try {
-      await fetch(`${PALABRA_API}/session-storage/sessions/${encodeURIComponent(sessionId)}`, {
-        method: 'DELETE',
-        headers: this.authHeaders(),
-      });
-      log.info({ sessionId }, 'Palabra session deleted');
+      response = await fetch(
+        `${PALABRA_API}/session-storage/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          method: 'DELETE',
+          headers: this.authHeaders(),
+        }
+      );
     } catch (error) {
       log.warn(
         { sessionId, error: error instanceof Error ? error.message : String(error) },
         'Session deletion failed'
       );
+      throw new Error('Palabra session deletion failed: provider unreachable');
     }
+    if (!response.ok && response.status !== 404) {
+      log.warn({ sessionId, status: response.status }, 'Session deletion refused by Palabra');
+      throw new Error(`Palabra session deletion failed: HTTP ${response.status}`);
+    }
+    log.info({ sessionId }, 'Palabra session deleted');
   }
 
   // ── Provider Metadata ──────────────────

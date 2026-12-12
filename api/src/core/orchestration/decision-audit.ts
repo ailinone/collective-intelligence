@@ -20,8 +20,57 @@
 import { prisma } from '@/database/client';
 import { logger } from '@/utils/logger';
 import type { ExecutionStrategyName } from '@/types';
+import type { SelectionPropensity } from '@/core/learning/strategy-propensity';
 
 const log = logger.child({ component: 'decision-audit' });
+
+/** A strategy choice and where it came from; `propensity` is set when a randomized policy chose it. */
+export interface StrategySelection<S> {
+  strategy: S;
+  selectionSource: string;
+  propensity?: SelectionPropensity;
+}
+
+/**
+ * How the decision was logged for off-policy evaluation (R2-09). A randomized
+ * policy (the bandit) logs the propensity of the chosen action and of every
+ * candidate. Every other source is deterministic given its inputs: its
+ * propensity is 1 and it carries no support for alternative actions.
+ */
+export function loggedPropensityOf(propensity: SelectionPropensity | undefined): {
+  loggingPolicy: string;
+  propensity: number;
+  candidatePropensities: Record<string, number> | null;
+  rolloutId: string | null;
+  rolloutBucket: string | null;
+} {
+  if (!propensity) {
+    return { loggingPolicy: 'deterministic', propensity: 1, candidatePropensities: null, rolloutId: null, rolloutBucket: null };
+  }
+  return {
+    loggingPolicy: propensity.loggingPolicy,
+    propensity: propensity.propensity,
+    candidatePropensities: propensity.candidates,
+    rolloutId: propensity.rollout?.rolloutId ?? null,
+    rolloutBucket: propensity.rollout?.bucket ?? null,
+  };
+}
+
+const RECENT_PROPENSITY_LIMIT = 2_000;
+const recentPropensities = new Map<string, ReturnType<typeof loggedPropensityOf>>();
+
+/** The logged propensity of a recent decision of this process (the training trace reads it). */
+export function recentDecisionPropensity(requestId: string): ReturnType<typeof loggedPropensityOf> | undefined {
+  return recentPropensities.get(requestId);
+}
+
+function rememberPropensity(requestId: string, logged: ReturnType<typeof loggedPropensityOf>): void {
+  recentPropensities.set(requestId, logged);
+  if (recentPropensities.size > RECENT_PROPENSITY_LIMIT) {
+    const oldest = recentPropensities.keys().next().value;
+    if (oldest !== undefined) recentPropensities.delete(oldest);
+  }
+}
 
 export interface DecisionAuditRecord {
   requestId: string;
@@ -44,6 +93,8 @@ export interface DecisionAuditRecord {
   expectedQuality?: number;
   candidateDetails?: Array<{ strategy: string; source: string; score: number }>;
   inputHash?: string;
+  /** Set when a randomized policy chose the strategy (R2-09). */
+  propensity?: SelectionPropensity;
 }
 
 /**
@@ -51,6 +102,7 @@ export interface DecisionAuditRecord {
  * Never throws — failures are logged at warn level.
  */
 export function writeDecisionAudit(record: DecisionAuditRecord): void {
+  rememberPropensity(record.requestId, loggedPropensityOf(record.propensity));
   // Fire-and-forget; orchestration must not wait on this
   setImmediate(() => {
     _writeAudit(record).catch((err) => {
@@ -60,6 +112,7 @@ export function writeDecisionAudit(record: DecisionAuditRecord): void {
 }
 
 async function _writeAudit(record: DecisionAuditRecord): Promise<void> {
+  const logged = loggedPropensityOf(record.propensity);
   await prisma.$executeRaw`
     INSERT INTO decision_audit (
       request_id,
@@ -81,6 +134,11 @@ async function _writeAudit(record: DecisionAuditRecord): Promise<void> {
       expected_quality,
       candidate_details,
       input_hash,
+      logging_policy,
+      propensity,
+      candidate_propensities,
+      rollout_id,
+      rollout_bucket,
       created_at
     ) VALUES (
       ${record.requestId},
@@ -102,6 +160,11 @@ async function _writeAudit(record: DecisionAuditRecord): Promise<void> {
       ${record.expectedQuality ?? null},
       ${record.candidateDetails ? JSON.stringify(record.candidateDetails) : null}::jsonb,
       ${record.inputHash ?? null},
+      ${logged.loggingPolicy},
+      ${logged.propensity},
+      ${logged.candidatePropensities ? JSON.stringify(logged.candidatePropensities) : null}::jsonb,
+      ${logged.rolloutId}::uuid,
+      ${logged.rolloutBucket},
       NOW()
     )
     ON CONFLICT (request_id) DO NOTHING

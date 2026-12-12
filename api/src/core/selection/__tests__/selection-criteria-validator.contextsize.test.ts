@@ -46,7 +46,7 @@ describe('validateSelectionCriteria — contextSize (10M window)', () => {
     expect(validateSelectionCriteria({ ...base, contextSize: Number('x') }).valid).toBe(false);
   });
 
-  it('LOTE AW: a tool-heavy request feeds the hard gate a LARGER, now-correct contextSize (previously request.tools was never counted)', () => {
+  it('a tool-heavy request feeds the hard gate a LARGER, now-correct contextSize (previously request.tools was never counted)', () => {
     const bigTool: Tool = {
       type: 'function',
       function: {

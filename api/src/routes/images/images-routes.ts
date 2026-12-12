@@ -21,17 +21,115 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import { logger } from '@/utils/logger';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
 import { ImagesOrchestrationService } from '@/services/images-orchestration-service';
+import { FilesService } from '@/services/files-service';
+import { sniffMediaFileExtension } from '@/core/orchestration/artifact-delivery';
 import { createOrchestrationContext } from '@/utils/orchestration-context';
 import type { ExtendedFastifyRequest } from '@/types/fastify-extended';
+import type { RequestUserContext } from '@/types';
 import { executeRouteWithRetry } from '@/utils/route-retry';
+import { evaluateImageNCap } from '@/utils/media-n-cap';
+import { paidRouteGuard, settlePaidRequest } from '@/services/paid-route-admission';
+import {
+  clampInt,
+  estimateUnitWork,
+  parseMaxCostUsd,
+  readBodyNumber,
+  readBodyString,
+  readMaxCostUsd,
+  type PaidEstimate,
+} from '@/services/paid-route-estimates';
+import { moderationGuard } from '@/services/inference-moderation-gate';
 
 const log = logger.child({ module: 'images-routes' });
+
+// Matches capability-invoker's ARTIFACT_SIGNED_URL_TTL_MS (chat-path parity).
+const IMAGE_DELIVERY_SIGNED_URL_TTL_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * PR #696 follow-up (2026-10-21 incident): the generation mapper is
+ * deliberately honest — bytes-only providers (the whole gpt-image-* family)
+ * return {b64_json} with NO url, and #696 stopped fabricating data: URIs.
+ * These OpenAI-compatible routes still projected strictly by the REQUESTED
+ * response_format, so a url-requesting client (the ailin-chat image button,
+ * default response_format='url') got `data:[{}]` — bytes were generated and
+ * silently dropped. Deliver what exists: a real http(s) URL passes through;
+ * bytes-only uploads to files storage (GCS + signed URL, same policy as the
+ * chat path's ensureArtifactDeliveryUrl) when the caller asked for a url,
+ * degrading to inline b64_json ONLY if storage is unavailable. An empty item
+ * is never the answer for a succeeded image.
+ */
+async function deliverImageItem(
+  img: { url?: string; b64_json?: string; revised_prompt?: string },
+  responseFormat: 'url' | 'b64_json',
+  deps: { filesService: FilesService; userContext: RequestUserContext; requestId: string }
+): Promise<{ url?: string; b64_json?: string; revised_prompt?: string }> {
+  const revised = img.revised_prompt ? { revised_prompt: img.revised_prompt } : {};
+  // Explicit b64_json callers get bytes when that's all that exists (and a
+  // real URL otherwise — the mapper never fabricates data URIs).
+  if (responseFormat === 'b64_json') {
+    if (img.b64_json) return { b64_json: img.b64_json, ...revised };
+    if (img.url) return { url: img.url, ...revised };
+    return { ...revised };
+  }
+  if (img.url && /^https?:\/\//i.test(img.url)) {
+    return { url: img.url, ...revised };
+  }
+  if (!img.b64_json) {
+    return { ...revised };
+  }
+  let uploadedFileId: string | undefined;
+  try {
+    const buffer = Buffer.from(img.b64_json, 'base64');
+    const filename = `generated-image-${Date.now()}${sniffMediaFileExtension(buffer)}`;
+    const uploaded = await deps.filesService.uploadFile({
+      fileBuffer: buffer,
+      filename,
+      purpose: 'media_generation',
+      userContext: deps.userContext,
+      requestId: deps.requestId,
+    });
+    uploadedFileId = uploaded.id;
+    const url = await deps.filesService.generateDownloadUrl({
+      fileId: uploaded.id,
+      userContext: deps.userContext,
+      expiresInMs: IMAGE_DELIVERY_SIGNED_URL_TTL_MS,
+    });
+    return { url, ...revised };
+  } catch (err) {
+    // Upload succeeded but signing failed: the GCS object + DB row would
+    // leak with every degraded image (nothing references the file — the
+    // caller is getting inline bytes). Best-effort cleanup.
+    if (uploadedFileId) {
+      try {
+        await deps.filesService.deleteFile({
+          fileId: uploadedFileId,
+          userContext: deps.userContext,
+          requestId: deps.requestId,
+        });
+      } catch (cleanupErr) {
+        log.warn(
+          {
+            requestId: deps.requestId,
+            fileId: uploadedFileId,
+            error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+          },
+          'Orphaned image upload cleanup failed'
+        );
+      }
+    }
+    log.warn(
+      { requestId: deps.requestId, error: err instanceof Error ? err.message : String(err) },
+      'Image bytes could not be delivered by URL — degrading to inline b64_json'
+    );
+    return { b64_json: img.b64_json, ...revised };
+  }
+}
 
 // ============================================
 // Request Schemas (OpenAI-compatible)
@@ -111,8 +209,65 @@ interface _ImagesUnusedShape {
 // Register Routes
 // ============================================
 
+/** Strategies that generate several candidates and judge them (images-orchestration-service BEST_OF_N). */
+const BEST_OF_N_IMAGE_STRATEGIES: ReadonlySet<string> = new Set([
+  'parallel',
+  'debate',
+  'quality_multipass',
+  'quality-multipass',
+  'quality-multi-pass',
+]);
+/** Upper bound of the service's best-of-N candidate count (MAX_BEST_OF_N). */
+const MAX_BEST_OF_N_CANDIDATES = 5;
+
+/**
+ * Images the provider is paid for (n deliverables, times the candidates a
+ * best-of-N run generates) at the model's catalog per-generation price.
+ * Unpriced (bounded by `max_cost` alone) when the catalog has no such price.
+ */
+function estimateImageWork(
+  n: number,
+  strategy: string | undefined,
+  model: string | undefined,
+  maxCostUsd: number | undefined
+): Promise<PaidEstimate> {
+  const images = clampInt(n, 1, 1000, 1);
+  const bestOfN =
+    strategy !== undefined &&
+    BEST_OF_N_IMAGE_STRATEGIES.has(strategy) &&
+    (model === undefined || model === 'auto');
+  return estimateUnitWork({
+    model,
+    units: images * (bestOfN ? MAX_BEST_OF_N_CANDIDATES : 1),
+    maxCostUsd,
+  });
+}
+
 export async function registerImagesRoutes(server: FastifyInstance): Promise<void> {
   const imagesService = new ImagesOrchestrationService();
+  const paidGenerations = paidRouteGuard({
+    endpoint: '/v1/images/generations',
+    family: 'images',
+    estimate: (request) =>
+      estimateImageWork(
+        readBodyNumber(request.body, 'n') ?? 1,
+        readBodyString(request.body, 'strategy'),
+        readBodyString(request.body, 'model'),
+        readMaxCostUsd(request.body)
+      ),
+    model: (request) => readBodyString(request.body, 'model'),
+    strategy: (request) => readBodyString(request.body, 'strategy'),
+  });
+  // Multipart routes: the body is not parsed before the handler, so the hold is
+  // taken in the handler (`admit`) once `n`, the strategy and `max_cost` have been read.
+  const paidEdits = paidRouteGuard({
+    endpoint: '/v1/images/edits',
+    family: 'images',
+  });
+  const paidVariations = paidRouteGuard({
+    endpoint: '/v1/images/variations',
+    family: 'images',
+  });
 
   // ==========================================
   // POST /v1/images/generations
@@ -352,7 +507,10 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
       authenticateRequest,
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
+      moderationGuard({ route: 'images' }),
+      paidGenerations.preHandler,
     ],
+    onResponse: paidGenerations.onResponse,
     handler: async (
       request: FastifyRequest<{ Body: ImageGenerationRequest }>,
       reply: FastifyReply
@@ -364,7 +522,9 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
         n = 1,
         size = '1024x1024',
         quality = 'standard',
-        response_format = 'url',
+        // NOTE: response_format intentionally NOT destructured here — the
+        // validated value (validated.response_format, zod default 'url')
+        // is what deliverImageItem receives below.
         style: _style = 'vivid',
         user: _user,
       } = request.body;
@@ -434,19 +594,28 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
             requestId,
             log,
             isIdempotent: true,
+            paidAsyncSubmit: true,
             maxAttempts: 3,
             baseDelayMs: 250,
             maxDelayMs: 1500,
           }
         );
 
+        await settlePaidRequest(request, {
+          costUsd: result.cost,
+          units: Math.max(result.images.length, result.candidatesEvaluated ?? 0),
+          model: result.modelUsed,
+        });
+
         // Return OpenAI-compatible response
+        const filesService = new FilesService();
         return reply.send({
           created: Math.floor(Date.now() / 1000),
-          data: result.images.map((img) => ({
-            ...(response_format === 'url' ? { url: img.url } : { b64_json: img.b64_json }),
-            revised_prompt: img.revised_prompt,
-          })),
+          data: await Promise.all(
+            result.images.map((img) =>
+              deliverImageItem(img, responseFormat, { filesService, userContext, requestId })
+            )
+          ),
           _ailin: {
             model_used: result.modelUsed,
             provider: result.provider,
@@ -505,6 +674,8 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
   // POST /v1/images/edits
   // ==========================================
   server.post('/v1/images/edits', {
+    // Paid gate (boot invariant, paid-route-gate-invariant.ts): multipart: paidEdits.admit once the upload is read.
+    config: { paidGate: 'paid-route-guard:handler' },
     // Skip body schema validation for multipart/form-data endpoints.
     // Fastify's JSON schema validator runs BEFORE the multipart parser and rejects
     // raw form-data bytes as invalid JSON objects. Validation is done in the handler.
@@ -706,10 +877,12 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
     ],
+    onResponse: paidEdits.onResponse,
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const requestId = request.id;
       const extendedRequest = request as ExtendedFastifyRequest;
       const userContext = extendedRequest.userContext || createOrchestrationContext(request);
+      const filesService = new FilesService();
 
       log.info({ requestId }, 'Image edit request received');
 
@@ -826,6 +999,19 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
           });
         }
 
+        const nRejection = evaluateImageNCap(n, { route: 'edits', requestId });
+        if (nRejection) return reply.code(400).send(nRejection);
+
+        if (
+          !(await paidEdits.admit(
+            request,
+            reply,
+            await estimateImageWork(n, strategy, model, parseMaxCostUsd(maxCostRaw))
+          ))
+        ) {
+          return reply;
+        }
+
         // Type guards for enum values
         const imageSize = size;
         if (imageSize !== '256x256' && imageSize !== '512x512' && imageSize !== '1024x1024') {
@@ -867,17 +1053,26 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
             requestId,
             log,
             isIdempotent: true,
+            paidAsyncSubmit: true,
             maxAttempts: 3,
             baseDelayMs: 250,
             maxDelayMs: 1500,
           }
         );
 
+        await settlePaidRequest(request, {
+          costUsd: result.cost,
+          units: Math.max(result.images.length, 1),
+          model: result.modelUsed,
+        });
+
         return reply.send({
           created: Math.floor(Date.now() / 1000),
-          data: result.images.map((img) => ({
-            ...(response_format === 'url' ? { url: img.url } : { b64_json: img.b64_json }),
-          })),
+          data: await Promise.all(
+            result.images.map((img) =>
+              deliverImageItem(img, responseFormat, { filesService, userContext, requestId })
+            )
+          ),
           _ailin: {
             model_used: result.modelUsed,
             provider: result.provider,
@@ -917,6 +1112,8 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
   // POST /v1/images/variations
   // ==========================================
   server.post('/v1/images/variations', {
+    // Paid gate (boot invariant, paid-route-gate-invariant.ts): multipart: paidVariations.admit once the upload is read.
+    config: { paidGate: 'paid-route-guard:handler' },
     // Skip body schema validation for multipart/form-data endpoints.
     // Fastify's JSON schema validator runs BEFORE the multipart parser and rejects
     // raw form-data bytes as invalid JSON objects. Validation is done in the handler.
@@ -1105,10 +1302,12 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
       rejectAnonymousGuestKeyPreHandler,
       rejectChatFreeTierKeyPreHandler,
     ],
+    onResponse: paidVariations.onResponse,
     handler: async (request: FastifyRequest, reply: FastifyReply) => {
       const requestId = request.id;
       const extendedRequest = request as ExtendedFastifyRequest;
       const userContext = extendedRequest.userContext || createOrchestrationContext(request);
+      const filesService = new FilesService();
 
       log.info({ requestId }, 'Image variation request received');
 
@@ -1199,6 +1398,19 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
             : undefined;
         const qualityTarget = qualityTargetRaw !== undefined ? Number(qualityTargetRaw) : undefined;
 
+        const nRejection = evaluateImageNCap(n, { route: 'variations', requestId });
+        if (nRejection) return reply.code(400).send(nRejection);
+
+        if (
+          !(await paidVariations.admit(
+            request,
+            reply,
+            await estimateImageWork(n, strategy, model, parseMaxCostUsd(maxCostRaw))
+          ))
+        ) {
+          return reply;
+        }
+
         // Type guards for enum values
         const imageSize = size;
         if (imageSize !== '256x256' && imageSize !== '512x512' && imageSize !== '1024x1024') {
@@ -1235,17 +1447,26 @@ export async function registerImagesRoutes(server: FastifyInstance): Promise<voi
             requestId,
             log,
             isIdempotent: true,
+            paidAsyncSubmit: true,
             maxAttempts: 3,
             baseDelayMs: 250,
             maxDelayMs: 1500,
           }
         );
 
+        await settlePaidRequest(request, {
+          costUsd: result.cost,
+          units: Math.max(result.images.length, 1),
+          model: result.modelUsed,
+        });
+
         return reply.send({
           created: Math.floor(Date.now() / 1000),
-          data: result.images.map((img) => ({
-            ...(response_format === 'url' ? { url: img.url } : { b64_json: img.b64_json }),
-          })),
+          data: await Promise.all(
+            result.images.map((img) =>
+              deliverImageItem(img, responseFormat, { filesService, userContext, requestId })
+            )
+          ),
           _ailin: {
             model_used: result.modelUsed,
             provider: result.provider,

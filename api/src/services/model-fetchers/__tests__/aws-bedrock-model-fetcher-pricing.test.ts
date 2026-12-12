@@ -29,7 +29,7 @@ import { AWSBedrockModelFetcher } from '@/services/model-fetchers/aws-bedrock-mo
  * `models.input_cost_per_1k` is indistinguishable downstream from a real one,
  * and the cost and selection layers read that column.
  *
- * LOTE AN (2026-09-05, GAP-AK-6) deleted the table. These tests now pin the
+ * The 2026-09-05 fix deleted the table. These tests now pin the
  * stronger property — Bedrock discovery emits "unknown", not a guess — which
  * subsumes every bound the old suite checked.
  */

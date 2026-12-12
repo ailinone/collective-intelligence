@@ -102,6 +102,11 @@ import {
   resolveMaxCodeExecutionBytes,
   type CodeExecutionLanguage,
 } from './sandbox-policy';
+import {
+  emitToolExecutionReceipt,
+  isToolExecutionReceiptsEnabled,
+  type ToolExecutionReceipt,
+} from '@/core/execution/tool-execution-receipt';
 
 const log = logger.child({ component: 'code-execution' });
 
@@ -138,7 +143,25 @@ export interface CodeExecutionRequest {
 }
 
 /** Identical contract to `SandboxExecResult`, plus the language actually run. */
-export type CodeExecutionResult = SandboxExecResult & { language: CodeExecutionLanguage };
+export type CodeExecutionResult = SandboxExecResult & {
+  language: CodeExecutionLanguage;
+  /**
+   * DF-T2/OS-T4 (2026-10-23) — signed execution receipt (hashes only, never
+   * content); present only when TOOL_EXECUTION_RECEIPTS=true AND
+   * TOOL_RECEIPT_SECRET is set (fail-closed — see
+   * core/execution/tool-execution-receipt.ts).
+   */
+  executionReceipt?: ToolExecutionReceipt;
+};
+
+/**
+ * DF-T2/OS-T4 — the isolation flags `container-sandbox.ts` ALWAYS enforces
+ * for this module's execs (its own regression tests pin each flag). Stated
+ * on receipts as the isolation profile; bump alongside any deliberate
+ * change to those flags.
+ */
+const CODE_EXECUTION_ISOLATION_PROFILE =
+  'container-sandbox:network=none,read-only,cap-drop=ALL,non-root,pids+memory+cpu-limits,rm';
 
 function assertValidRequest(
   request: CodeExecutionRequest
@@ -201,7 +224,28 @@ export async function executeCode(request: CodeExecutionRequest): Promise<CodeEx
       commandAllowlist,
       image,
     });
-    return { ...result, language };
+    // DF-T2/OS-T4 (2026-10-23): receipt at the execution conclusion — REAL
+    // exitCode and durationMs from the sandbox run, auditId as the execution
+    // id. Flag OFF (default) ⇒ no receipt work at all.
+    if (!isToolExecutionReceiptsEnabled()) {
+      return { ...result, language };
+    }
+    const { receipt } = emitToolExecutionReceipt({
+      executionId: result.auditId,
+      tenantId: request.organizationId,
+      runId: request.runId,
+      toolName: 'code_interpreter',
+      sandboxRuntime: 'container-sandbox',
+      isolationProfile: CODE_EXECUTION_ISOLATION_PROFILE,
+      input: { language, code: request.code },
+      output: { outcome: result.outcome, stdout: result.stdout, stderr: result.stderr, truncated: result.truncated },
+      exitCode: result.exitCode,
+      resources: { elapsedMs: result.durationMs },
+    });
+    if (receipt) {
+      log.info({ toolExecutionReceipt: receipt }, 'code-execution: receipt issued');
+    }
+    return { ...result, language, ...(receipt ? { executionReceipt: receipt } : {}) };
   } finally {
     // Always torn down, success or failure — the scope directory (and the
     // container, via `--rm`) never outlives this single call.

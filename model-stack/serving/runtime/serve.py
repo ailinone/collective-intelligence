@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import logging
+import os
 import signal
-import sys
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -29,7 +30,7 @@ from typing import Any
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     CollectorRegistry,
@@ -41,7 +42,53 @@ from prometheus_client import (
 from pydantic import BaseModel
 from starlette.responses import Response
 
+from alignment.chat_format import ChatFormatError, render_prompt
+from registry.hub_pins import resolve_revision, trust_remote_code_for
+
 logger = logging.getLogger("serve")
+
+AUTH_TOKEN_ENV = "SERVING_AUTH_TOKEN"
+ALLOW_UNAUTHENTICATED_ENV = "SERVING_ALLOW_UNAUTHENTICATED"
+ALLOWED_ORIGINS_ENV = "SERVING_ALLOWED_ORIGINS"
+# Liveness only. Everything else, including /ready, /metrics and unknown
+# paths, needs the bearer token.
+OPEN_PATHS = frozenset({"/health"})
+
+
+def resolve_auth_token() -> str:
+    """Bearer token for every route but /health; refuse to run without one.
+
+    The token is the value the gateway sends as OWN_MODEL_API_KEY. Running
+    without it requires SERVING_ALLOW_UNAUTHENTICATED=true (local only).
+    """
+    token = os.environ.get(AUTH_TOKEN_ENV, "").strip()
+    if token:
+        return token
+    if os.environ.get(ALLOW_UNAUTHENTICATED_ENV, "").strip().lower() == "true":
+        logger.warning("serving WITHOUT auth (%s=true); local use only", ALLOW_UNAUTHENTICATED_ENV)
+        return ""
+    raise RuntimeError(
+        f"{AUTH_TOKEN_ENV} is empty: refusing to start. Set it, or "
+        f"{ALLOW_UNAUTHENTICATED_ENV}=true for local use."
+    )
+
+
+def load_allowed_origins() -> list[str]:
+    """Browser origins allowed by CORS. Empty (closed) unless listed."""
+    raw = os.environ.get(ALLOWED_ORIGINS_ENV, "").strip()
+    return [o.strip() for o in raw.split(",") if o.strip()]
+
+
+def is_authorized(authorization: str | None, token: str) -> bool:
+    if not token:
+        return True
+    if not authorization:
+        return False
+    parts = authorization.split(maxsplit=1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    return hmac.compare_digest(parts[1].strip().encode(), token.encode())
+
 
 # ---------------------------------------------------------------------------
 # Prometheus metrics
@@ -156,6 +203,9 @@ class CompletionResponse(BaseModel):
 @dataclass
 class EngineConfig:
     model_path: str = ""
+    # Commit SHA for a Hub model id (None for a local checkpoint directory);
+    # resolved through registry.hub_pins so a moving branch is never served.
+    revision: str | None = None
     tensor_parallel_size: int = 1
     max_model_len: int = 4096
     gpu_memory_utilization: float = 0.90
@@ -206,6 +256,7 @@ class VLLMEngine:
 
         engine_args = EngineArgs(
             model=self.config.model_path,
+            revision=self.config.revision,
             tensor_parallel_size=self.config.tensor_parallel_size,
             max_model_len=self.config.max_model_len,
             gpu_memory_utilization=self.config.gpu_memory_utilization,
@@ -297,20 +348,17 @@ _shutdown_event = asyncio.Event()
 
 
 def _build_chat_prompt(messages: list[ChatMessage]) -> str:
-    """Simple chat template (override per-model via tokenizer chat template)."""
-    parts: list[str] = []
-    for m in messages:
-        if m.role == "system":
-            parts.append(f"<|system|>\n{m.content}")
-        elif m.role == "user":
-            parts.append(f"<|user|>\n{m.content}")
-        elif m.role == "assistant":
-            parts.append(f"<|assistant|>\n{m.content}")
-    parts.append("<|assistant|>\n")
-    return "\n".join(parts)
+    """The prompt in the stack's chat format (alignment/chat_format.py), the one SFT trains on.
+
+    An unknown role or a role marker inside a message raises ChatFormatError (answered as 400):
+    the old builder dropped unknown roles silently and let a message forge a turn.
+    """
+    return render_prompt([{"role": m.role, "content": m.content} for m in messages])
 
 
-def create_app(config: EngineConfig) -> FastAPI:
+def create_app(config: EngineConfig, *, auth_token: str | None = None) -> FastAPI:
+    token = resolve_auth_token() if auth_token is None else auth_token
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         global _engine
@@ -325,12 +373,25 @@ def create_app(config: EngineConfig) -> FastAPI:
 
     app = FastAPI(title="CI Model Serving", lifespan=lifespan)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    origins = load_allowed_origins()
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["authorization", "content-type"],
+        )
+
+    @app.middleware("http")
+    async def require_bearer(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.url.path not in OPEN_PATHS and not is_authorized(
+            request.headers.get("authorization"), token
+        ):
+            return JSONResponse({"detail": "unauthorized"}, status_code=401)
+        return await call_next(request)
 
     # --- request logging middleware ---
     @app.middleware("http")
@@ -360,14 +421,8 @@ def create_app(config: EngineConfig) -> FastAPI:
             raise HTTPException(503, detail="Model not ready")
         return {"status": "ready"}
 
-    # --- graceful shutdown via HTTP ---
-    @app.post("/shutdown")
-    async def shutdown() -> dict[str, str]:
-        """Graceful shutdown endpoint used by deploy/rollback scripts."""
-        logger.info("Received /shutdown request — initiating graceful shutdown")
-        # Signal uvicorn to stop after responding
-        asyncio.get_event_loop().call_later(1.0, lambda: sys.exit(0))
-        return {"status": "shutting_down"}
+    # No HTTP shutdown route: deploy and rollback stop an instance with
+    # SIGTERM through its pid file (serving.runtime.process_control).
 
     # --- Prometheus metrics ---
     @app.get("/metrics")
@@ -393,7 +448,7 @@ def create_app(config: EngineConfig) -> FastAPI:
         return {"object": "list", "data": models}
 
     # --- chat completions ---
-    @app.post("/v1/chat/completions")
+    @app.post("/v1/chat/completions", response_model=None)
     async def chat_completions(
         req: ChatCompletionRequest,
     ) -> ChatCompletionResponse | StreamingResponse:
@@ -401,7 +456,10 @@ def create_app(config: EngineConfig) -> FastAPI:
             raise HTTPException(503, detail="Engine not ready")
 
         request_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-        prompt = _build_chat_prompt(req.messages)
+        try:
+            prompt = _build_chat_prompt(req.messages)
+        except ChatFormatError as exc:
+            raise HTTPException(400, detail=str(exc)) from exc
 
         ACTIVE_REQUESTS.inc()
         start = time.perf_counter()
@@ -502,7 +560,7 @@ def create_app(config: EngineConfig) -> FastAPI:
             ACTIVE_REQUESTS.dec()
 
     # --- completions ---
-    @app.post("/v1/completions")
+    @app.post("/v1/completions", response_model=None)
     async def completions(
         req: CompletionRequest,
     ) -> CompletionResponse | StreamingResponse:
@@ -624,6 +682,11 @@ def create_app(config: EngineConfig) -> FastAPI:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="vLLM model serving runtime")
     parser.add_argument("--model-path", required=True, help="HF model id or local path")
+    parser.add_argument(
+        "--revision",
+        default=None,
+        help="Commit SHA for a Hub model id (or pin it in registry/hub_revisions.yaml)",
+    )
     parser.add_argument("--tensor-parallel", type=int, default=1)
     parser.add_argument("--max-model-len", type=int, default=4096)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.90)
@@ -634,12 +697,23 @@ def parse_args() -> argparse.Namespace:
     # purged). squeezellm is dead in vLLM since ~0.4 — removed.
     parser.add_argument("--quantization", default=None, choices=["fp8", "gptq", "awq", None])
     parser.add_argument("--max-num-seqs", type=int, default=256)
-    parser.add_argument("--host", default="0.0.0.0")
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--enforce-eager", action="store_true")
     parser.add_argument("--log-level", default="info")
+    parser.add_argument("--pid-file", default=None, help="Write the process id here")
     return parser.parse_args()
+
+
+def _checked_trust_remote_code(model_path: str, requested: bool) -> bool:
+    """--trust-remote-code only for models on the reviewed allowlist."""
+    if requested and not trust_remote_code_for(model_path):
+        raise SystemExit(
+            f"--trust-remote-code refused for {model_path!r}: not in "
+            "registry/trust_remote_code_allowlist.txt"
+        )
+    return requested
 
 
 def main() -> None:
@@ -650,19 +724,27 @@ def main() -> None:
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
 
+    auth_token = resolve_auth_token()
+
     config = EngineConfig(
         model_path=args.model_path,
+        revision=resolve_revision(args.model_path, args.revision),
         tensor_parallel_size=args.tensor_parallel,
         max_model_len=args.max_model_len,
         gpu_memory_utilization=args.gpu_memory_utilization,
         dtype=args.dtype,
-        trust_remote_code=args.trust_remote_code,
+        trust_remote_code=_checked_trust_remote_code(args.model_path, args.trust_remote_code),
         quantization=args.quantization,
         enforce_eager=args.enforce_eager,
         max_num_seqs=args.max_num_seqs,
     )
 
-    app = create_app(config)
+    app = create_app(config, auth_token=auth_token)
+
+    if args.pid_file:
+        from serving.runtime.process_control import write_pid_file
+
+        write_pid_file(args.pid_file)
 
     shutdown_event = asyncio.Event()
 

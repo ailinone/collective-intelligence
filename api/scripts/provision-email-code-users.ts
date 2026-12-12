@@ -20,11 +20,16 @@
  *   2. Organization auth settings -> defaultMode=email_code, allowPasswordFallback=false
  *   3. User owner is registered (or fetched) and assigned owner role
  *   4. Enterprise subscription is created if missing
- *   5. API key is generated
- *   6. JWT access/refresh tokens are issued
+ *   5. API key is generated, with an expiry (PROVISION_API_KEY_TTL_DAYS, default 30)
  *
- * Output: a JSON summary printed to stdout containing organization, user,
- * API key, and tokens. Store it in a secure vault immediately.
+ * No session tokens are minted here: the owner signs in by e-mail code. The
+ * owner password (random unless given in the file) is never output, since
+ * password login is disabled for these organizations.
+ *
+ * Output: API keys are written only to the file named by
+ * CREDENTIALS_OUTPUT_FILE (absolute path, mode 0600, never overwritten); stdout
+ * carries identifiers only. Move the file content to the secret manager
+ * immediately and delete the file.
  */
 
 import 'reflect-metadata';
@@ -33,12 +38,9 @@ import 'dotenv/config';
 import { randomBytes } from 'crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import jwt, { type Secret, type SignOptions } from 'jsonwebtoken';
 import { PrismaClient } from '@prisma/client';
 
 import { initializeDIContainer } from '@/di/container';
-import { config } from '@/config';
-import type { JWTPayload } from '@/services/auth-service';
 import { syncDefaultRoles } from '@/services/rbac-sync-service';
 import { assignRoleToUser, getUserRoles } from '@/services/rbac-service';
 import {
@@ -56,6 +58,7 @@ import {
   ensureOrganizationByName,
   ensureUserInOrganization,
 } from './lib/provision-principal';
+import { requireCredentialOutputPath, writeCredentialFile } from './lib/provisioning-secrets';
 
 interface OrganizationConfig {
   name: string;
@@ -79,79 +82,16 @@ interface ProvisionResult {
   email: string;
   loginMode: 'email_code';
   roles: string[];
-  accessToken: string;
-  refreshToken: string;
-  expiresInSeconds: number;
-  apiKey?: string;
-  temporaryPassword?: string;
+  apiKey: string;
+  apiKeyExpiresAt: string;
 }
+
+const API_KEY_TTL_DAYS = Number.parseInt(process.env.PROVISION_API_KEY_TTL_DAYS ?? '', 10) || 30;
 
 const prisma = new PrismaClient();
 
 function randomPassword(): string {
   return randomBytes(24).toString('base64url');
-}
-
-function parseDurationToSeconds(value: string): number {
-  const trimmed = value.trim();
-  const match = /^(\d+)(s|m|h|d)$/i.exec(trimmed);
-  if (!match) {
-    return 0;
-  }
-  const amount = parseInt(match[1], 10);
-  const unit = match[2].toLowerCase();
-  switch (unit) {
-    case 's':
-      return amount;
-    case 'm':
-      return amount * 60;
-    case 'h':
-      return amount * 3600;
-    case 'd':
-      return amount * 86400;
-    default:
-      return 0;
-  }
-}
-
-function generateJwtPair(payload: JWTPayload): {
-  accessToken: string;
-  refreshToken: string;
-  expiresInSeconds: number;
-} {
-  const secret = config.security.jwtSecret;
-  if (!secret || typeof secret !== 'string') {
-    throw new Error('JWT secret is not configured');
-  }
-
-  const accessDuration = config.security.jwtExpiresIn || '24h';
-  const accessExpiresInSeconds =
-    parseDurationToSeconds(accessDuration) || 24 * 60 * 60;
-
-  const refreshDuration =
-    process.env.JWT_REFRESH_EXPIRES_IN || '30d';
-  const refreshExpiresInSeconds =
-    parseDurationToSeconds(refreshDuration) || 30 * 24 * 60 * 60;
-
-  const nonce = randomBytes(8).toString('hex');
-  const accessOptions: SignOptions = {
-    expiresIn: accessExpiresInSeconds,
-    jwtid: `${nonce}-access`,
-  };
-  const refreshOptions: SignOptions = {
-    expiresIn: refreshExpiresInSeconds,
-    jwtid: `${nonce}-refresh`,
-  };
-
-  const signingSecret: Secret = secret;
-  const accessToken = jwt.sign(payload, signingSecret, accessOptions);
-  const refreshToken = jwt.sign(payload, signingSecret, refreshOptions);
-
-  return {
-    accessToken,
-    refreshToken,
-    expiresInSeconds: accessExpiresInSeconds,
-  };
 }
 
 async function loadConfig(pathArg: string): Promise<SetupFile> {
@@ -223,7 +163,7 @@ async function ensureEnterpriseSubscription(
 async function ensureUser(
   org: { id: string; name: string },
   configEntry: OrganizationConfig
-): Promise<{ userId: string; temporaryPassword?: string }> {
+): Promise<{ userId: string }> {
   const password = configEntry.ownerPassword ?? randomPassword();
   const result = await ensureUserInOrganization({
     email: configEntry.ownerEmail,
@@ -232,18 +172,20 @@ async function ensureUser(
     organizationId: org.id,
   });
 
-  return { userId: result.userId, temporaryPassword: result.temporaryPassword };
+  return { userId: result.userId };
 }
 
 async function createApiKeyForUser(
   userId: string,
   organizationId: string,
-  apiKeyName: string
+  apiKeyName: string,
+  expiresAt: Date
 ): Promise<string> {
   const options: ApiKeyGenerationOptions = {
     userId,
     organizationId,
     name: apiKeyName,
+    expiresAt,
   };
   const { plainKey } = await createApiKey(options);
   return plainKey;
@@ -259,7 +201,7 @@ async function provisionOrganization(
   await ensureEmailCodeAuth(organization.id);
 
   // 3. User
-  const { userId, temporaryPassword } = await ensureUser(organization, configEntry);
+  const { userId } = await ensureUser(organization, configEntry);
 
   // 4. Assign owner role
   // Operator-run provisioning script: explicit, deliberate owner grant.
@@ -274,20 +216,13 @@ async function provisionOrganization(
   // 6. API key
   const apiKeyName =
     configEntry.apiKeyName ?? `${configEntry.name} Root Key`;
+  const apiKeyExpiresAt = new Date(Date.now() + API_KEY_TTL_DAYS * 24 * 60 * 60 * 1000);
   const apiKey = await createApiKeyForUser(
     userId,
     organization.id,
-    apiKeyName
+    apiKeyName,
+    apiKeyExpiresAt
   );
-
-  // 7. Tokens
-  const jwtPayload: JWTPayload = {
-    userId,
-    organizationId: organization.id,
-    email: configEntry.ownerEmail,
-    roles,
-  };
-  const tokens = generateJwtPair(jwtPayload);
 
   return {
     organizationId: organization.id,
@@ -296,11 +231,8 @@ async function provisionOrganization(
     email: configEntry.ownerEmail,
     loginMode: 'email_code',
     roles,
-    accessToken: tokens.accessToken,
-    refreshToken: tokens.refreshToken,
-    expiresInSeconds: tokens.expiresInSeconds,
     apiKey,
-    temporaryPassword,
+    apiKeyExpiresAt: apiKeyExpiresAt.toISOString(),
   };
 }
 
@@ -314,6 +246,7 @@ async function main(): Promise<void> {
   }
 
   try {
+    requireCredentialOutputPath(process.env);
     const setup = await loadConfig(configPathArg);
 
     initializeDIContainer();
@@ -331,11 +264,14 @@ async function main(): Promise<void> {
       results[orgConfig.ownerEmail.toLowerCase()] = result;
     }
 
+    const credentialsFile = writeCredentialFile(process.env, results);
     console.log('========================================');
     console.log('Provisioning completed successfully.');
-    console.log('Store this output securely (never commit to git):');
-    console.log('========================================');
-    console.log(JSON.stringify(results, null, 2));
+    for (const [email, result] of Object.entries(results)) {
+      console.log(`${email}: organization ${result.organizationId}, user ${result.userId}`);
+    }
+    console.log(`API keys written to ${credentialsFile} (mode 0600).`);
+    console.log('Move them to the secret manager now and delete the file.');
     console.log('========================================');
   } catch (error) {
     console.error('Provisioning failed:', error);

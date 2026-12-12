@@ -30,7 +30,7 @@ Prompt caching is not one feature with one on/off switch in this codebase — it
 
 This ADR is that single place. It is a scope/inventory document, not a design proposal — each section below states what the code actually does today, cites the exact lines, and is explicit about the difference between "evaluated and intentionally out" versus "nobody has checked yet."
 
-A load-bearing piece of context for all provider-native caching (Anthropic, OpenAI, Bedrock): provider-side cache lineage is keyed to a **stable model + stable prefix** served turn-to-turn. Before session/conversation affinity shipped (LOTE AW), 'auto' routing could silently re-select a different model on turn 2 of the same conversation, which meant caching could never hit regardless of what any adapter sent — see `api/src/services/session-affinity-service.ts:1-14`. Every provider section below inherits this dependency; it is not repeated per-provider.
+A load-bearing piece of context for all provider-native caching (Anthropic, OpenAI, Bedrock): provider-side cache lineage is keyed to a **stable model + stable prefix** served turn-to-turn. Before session/conversation affinity shipped (pass AW), 'auto' routing could silently re-select a different model on turn 2 of the same conversation, which meant caching could never hit regardless of what any adapter sent — see `api/src/services/session-affinity-service.ts:1-14`. Every provider section below inherits this dependency; it is not repeated per-provider.
 
 ## Decision — current state, per provider
 

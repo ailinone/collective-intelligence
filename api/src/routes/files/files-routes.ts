@@ -22,9 +22,16 @@
  */
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { z } from 'zod/v3';
 import * as crypto from 'crypto';
 import { logger } from '@/utils/logger';
+import {
+  UPLOAD_PURPOSES,
+  contentDisposition,
+  isUploadPurpose,
+  normalizeUploadFilename,
+  validateUploadContent,
+} from '@/services/file-upload-policy';
 import { authenticate as authenticateRequest } from '@/middleware/auth-middleware';
 import { rejectAnonymousGuestKeyPreHandler } from '@/services/anonymous-quota-gate';
 import { rejectChatFreeTierKeyPreHandler } from '@/services/free-tier-quota-gate';
@@ -287,7 +294,8 @@ export async function registerFilesRoutes(server: FastifyInstance): Promise<void
         }
 
         const fileBuffer = await data.toBuffer();
-        const filename = data.filename;
+        // The client's name is display metadata only: normalized here, never part of the object key.
+        const filename = normalizeUploadFilename(data.filename);
         const fields = data.fields as Record<string, { value?: string }>;
         const purpose = fields.purpose?.value;
 
@@ -297,6 +305,28 @@ export async function registerFilesRoutes(server: FastifyInstance): Promise<void
               message: 'Purpose is required',
               type: 'invalid_request_error',
               code: 'missing_purpose',
+            },
+          });
+        }
+
+        // The route turns the body validator off (multipart), so the allowlist is enforced here.
+        if (!isUploadPurpose(purpose)) {
+          return reply.code(400).send({
+            error: {
+              message: `Invalid purpose. Allowed values: ${UPLOAD_PURPOSES.join(', ')}`,
+              type: 'invalid_request_error',
+              code: 'invalid_purpose',
+            },
+          });
+        }
+
+        const contentCheck = validateUploadContent(filename, fileBuffer);
+        if (!contentCheck.ok) {
+          return reply.code(400).send({
+            error: {
+              message: contentCheck.reason ?? 'The file content does not match its extension',
+              type: 'invalid_request_error',
+              code: 'invalid_file_format',
             },
           });
         }
@@ -964,7 +994,10 @@ export async function registerFilesRoutes(server: FastifyInstance): Promise<void
 
         // Set appropriate content type
         reply.header('Content-Type', result.contentType);
-        reply.header('Content-Disposition', `attachment; filename="${result.filename}"`);
+        // RFC 6266: an ASCII fallback plus filename*=UTF-8''..., so no name can add
+        // parameters or make the header invalid (non-Latin-1 names used to answer 500).
+        reply.header('Content-Disposition', contentDisposition(result.filename));
+        reply.header('X-Content-Type-Options', 'nosniff');
 
         return reply.send(result.content);
       } catch (error: unknown) {
