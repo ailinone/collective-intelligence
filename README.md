@@ -18,6 +18,10 @@ Source: https://github.com/ailinone/collective-intelligence
 </p>
 
 # Ailin¹ Collective Intelligence
+[![GitHub stars](https://img.shields.io/github/stars/ailinone/collective-intelligence?style=social)](https://github.com/ailinone/collective-intelligence/stargazers)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](https://github.com/ailinone/collective-intelligence/blob/main/LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/ailinone/collective-intelligence)](https://github.com/ailinone/collective-intelligence/commits/main)
+
 
 <p align="center">
   <a href="https://github.com/ailinone/collective-intelligence"><b>⭐ Star the repo and back a new, more collective and collaborative era of AI</b></a>
