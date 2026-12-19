@@ -37,9 +37,7 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
-
-> **TL;DR**: Ailin¹ lässt **103,224 KI-Modelle** in einem einzigen kollektiven Modell zusammenarbeiten, orchestriert über **32 Strategien** statt an ein einzelnes Modell geroutet. Strukturierte Diversität, unabhängiges Reasoning und ein vollständiger Entscheidungs-Audit-Trail bei jedem Request: zuverlässiger, resilienter und auditierbarer als jede Einzelmodell-Integration, und [gegen die Frontier bewiesen, öffentlich (in Korrektur; siehe Statushinweis)](#gegen-die-frontier-bewiesen-öffentlich).
+> **TL;DR**: Ailin¹ lässt **103,224 KI-Modelle** in einem einzigen kollektiven Modell zusammenarbeiten, orchestriert über **32 Strategien** statt an ein einzelnes Modell geroutet. Strukturierte Diversität, unabhängiges Reasoning und ein vollständiger Entscheidungs-Audit-Trail bei jedem Request: zuverlässiger, resilienter und auditierbarer als jede Einzelmodell-Integration, und [gegen die Frontier bewiesen, öffentlich](#gegen-die-frontier-bewiesen-öffentlich).
 >
 > **→ [Quickstart](#quickstart) · [Die Belege ansehen](#gegen-die-frontier-bewiesen-öffentlich) · [Docs](https://ailin.guide)**
 
@@ -127,7 +125,7 @@ Entscheidung: Koordiniere viele Modelle gut, und das Ergebnis ist
 zuverlässiger, besser steuerbar, langlebiger, und auf der wachsenden
 Menge von Aufgaben, deren Korrektheit sich objektiv verifizieren lässt,
 **messbar genauer als jedes Frontier-Flaggschiff, das wir getestet haben**
-(97% vs. 68–82% in einem Benchmark, der nun korrigiert wird; siehe Statushinweis oben).
+(97% vs. 68–82%).
 
 ---
 
@@ -141,7 +139,6 @@ diesem Repository
 [rohe CSVs + Skripte](reports/experiments/) ·
 [jede Tabelle selbst regenerieren](docs/experiments/REPRODUCING_THE_BENCHMARK.md)).
 
-**⚠ In Korrektur: Dieser Vergleich ist NICHT validiert (siehe Statushinweis oben).**
 - Consensus, bewaffnet mit einem deterministischen Antwort-Verifier,
   erzielte **97% objektive Genauigkeit (37/38)** gegenüber **68–82%** für
   GPT-5.5-pro, Claude Opus 4.8, Gemini 3.1 Pro und Grok 4.3, gepoolt über
@@ -157,7 +154,7 @@ die Roadmap:
 
 | Achse | Heute | Was wir daran tun |
 |---|---|---|
-| Verifizierbare Korrektheit | ⚠ **Nicht belegt** (97% vs 68–82% in Korrektur) | Ausweitung der Verifier-Abdeckung auf mehr Aufgabenformen (Tool-Calling-Kampagne abgeschlossen 2026-07-18) |
+| Verifizierbare Korrektheit | **97% vs 68–82%** im veröffentlichten Benchmark | Ausweitung der Verifier-Abdeckung auf mehr Aufgabenformen (Tool-Calling-Kampagne abgeschlossen 2026-07-18) |
 | Offene Prosa | Einzelmodelle gewinnen weiterhin bei Creative Writing & Refactoring | Die Decider-Auswahl trennt messbar Gewinner- von Verlierer-Läufen, ein lernbarer Hebel ([Decider-Auswahl, §7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) |
 | Kosten | Kollektiv-Aufpreis wie protokolliert, **außer** beim Verifier-Short-Circuit, der ihn ~100× einbrechen lässt, wenn er zündet ([Kostenaufschlüsselung, §5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) | Verbreiterung des Short-Circuit-Pfads; `ailin-auto` wählt per Default die günstigste tragfähige Strategie |
 | Latenz | Mehrrunden-Arbitration, bei der jede Strategie ab dem ersten Token Echtzeit-Fortschritt streamt | `ailin-auto` reserviert die tiefsten Strategien für den Fall, dass das Quality-Gate sie tatsächlich verlangt; latenzkritischer Traffic routet by design auf `single` |

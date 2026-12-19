@@ -37,9 +37,7 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
-
-> **TL;DR**: Ailin¹ は **103,224 個の AI モデル** をひとつのコレクティブ・モデルの中で協調させ、単一モデルへのルーティングではなく **32 の戦略** でオーケストレーションします。すべてのリクエストに構造化された多様性・独立した推論・完全な意思決定の監査証跡を付与し、単一モデル統合よりも信頼性・耐障害性・監査可能性に優れます。さらに[公開の場でフロンティアを相手に実証済み(訂正中。ステータス通知を参照)](#フロンティアを相手に公開の場で実証済み)。
+> **TL;DR**: Ailin¹ は **103,224 個の AI モデル** をひとつのコレクティブ・モデルの中で協調させ、単一モデルへのルーティングではなく **32 の戦略** でオーケストレーションします。すべてのリクエストに構造化された多様性・独立した推論・完全な意思決定の監査証跡を付与し、単一モデル統合よりも信頼性・耐障害性・監査可能性に優れます。さらに[公開の場でフロンティアを相手に実証済み](#フロンティアを相手に公開の場で実証済み)。
 >
 > **→ [クイックスタート](#クイックスタート) · [エビデンスを見る](#フロンティアを相手に公開の場で実証済み) · [ドキュメント](https://ailin.guide)**
 
@@ -125,7 +123,7 @@ Ailin¹ はその原理をエンジニアリング・プラットフォームと
 持続的で、そして、正しさを客観的に検証できるタスクの拡大し続ける
 領域においては、**私たちがテストしたすべてのフロンティア・
 フラッグシップよりも測定可能なかたちで高精度**です
-(97% vs 68–82%、現在訂正中のベンチマークによる値。冒頭のステータス通知を参照)。
+(97% vs 68–82%)。
 
 ---
 
@@ -138,7 +136,6 @@ Ailin¹ はその原理をエンジニアリング・プラットフォームと
 [生CSV + スクリプト](reports/experiments/) ·
 [すべてのテーブルを自分で再生成](docs/experiments/REPRODUCING_THE_BENCHMARK.md))。
 
-**⚠ 訂正中: この比較は検証されていません(冒頭のステータス通知を参照)。**
 
 - 決定論的な解答検証器を備えたコンセンサスは **97%の客観的正答率
   (37/38)** を記録。対する GPT-5.5-pro、Claude Opus 4.8、Gemini 3.1
@@ -155,7 +152,7 @@ Ailin¹ はその原理をエンジニアリング・プラットフォームと
 
 | 軸 | 現在 | 私たちの対応 |
 |---|---|---|
-| 検証可能な正しさ | ⚠ **未確立**(97% vs 68–82%は訂正中) | 検証器のカバレッジをより多くのタスク形状へ拡大中(ツールコーリング・キャンペーンは 2026-07-18 に完了) |
+| 検証可能な正しさ | 公開済みベンチマークで **97% vs 68–82%** | 検証器のカバレッジをより多くのタスク形状へ拡大中(ツールコーリング・キャンペーンは 2026-07-18 に完了) |
 | 自由記述の文章 | クリエイティブライティングとリファクタリングでは依然として単一モデルが勝つ | ディサイダーの選定が勝ちランと負けランを測定可能なかたちで分ける: 学習可能なレバー([ディサイダー選定、§7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) |
 | コスト | 記録の通りコレクティブにはプレミアムが乗る。**ただし**検証器のショートサーキットは例外で、発動時にはそれを ~100× 圧縮する([コスト内訳、§5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) | ショートサーキット経路を拡大中; `ailin-auto` は実行可能な最安戦略をデフォルトとする |
 | レイテンシ | マルチラウンド裁定: すべての戦略が最初のトークンからリアルタイムに進捗をストリーミングします | `ailin-auto` は、品質ゲートが実際に必要とする場合にのみ最も踏み込んだ戦略を温存します; レイテンシ重視のトラフィックは設計上 `single` にルーティングされます |

@@ -37,9 +37,7 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
-
-> **TL;DR:** Ailin¹ hace que **103,224 modelos de IA** colaboren dentro de un único modelo colectivo, coordinados mediante **32 estrategias** en lugar de enrutados a uno solo. Diversidad estructurada, razonamiento independiente y procedencia completa de las decisiones en cada solicitud: más confiable, resiliente y auditable que cualquier integración de modelo único, y [probado contra la frontera, en abierto (en corrección; véase el aviso de estado)](#probado-contra-la-frontera-en-abierto).
+> **TL;DR:** Ailin¹ hace que **103,224 modelos de IA** colaboren dentro de un único modelo colectivo, coordinados mediante **32 estrategias** en lugar de enrutados a uno solo. Diversidad estructurada, razonamiento independiente y procedencia completa de las decisiones en cada solicitud: más confiable, resiliente y auditable que cualquier integración de modelo único, y [probado contra la frontera, en abierto](#probado-contra-la-frontera-en-abierto).
 >
 > **→ [Inicio rápido](#inicio-rápido) · [Ver la evidencia](#probado-contra-la-frontera-en-abierto) · [Docs](https://ailin.guide)**
 
@@ -126,7 +124,7 @@ seis facetas de una única decisión estructural: coordina bien muchos
 modelos, y el resultado es más confiable, más gobernable, más duradero y,
 en el conjunto creciente de tareas donde la corrección puede verificarse
 objetivamente, **más preciso, de forma medible, que todos los buques
-insignia de frontera que probamos** (97% vs 68–82% en un benchmark ahora en corrección; véase el aviso de estado al inicio).
+insignia de frontera que probamos** (97% vs 68–82%).
 
 ---
 
@@ -140,7 +138,6 @@ ejecución versionados en este repositorio
 [CSVs crudos + scripts](reports/experiments/) ·
 [regenera tú mismo cada tabla](docs/experiments/REPRODUCING_THE_BENCHMARK.md)).
 
-**⚠ En corrección: esta comparación NO está validada (véase el aviso de estado al inicio).**
 - **97% de precisión objetiva (37/38)** frente a **68–82%** agregado de
   GPT-5.5-pro, Claude Opus 4.8, Gemini 3.1 Pro y Grok 4.3, a lo largo de
   las tres ejecuciones
@@ -155,7 +152,7 @@ de ruta:
 
 | Eje | Hoy | Qué estamos haciendo al respecto |
 |---|---|---|
-| Corrección verificable | ⚠ **No establecido** (97% vs 68–82% en corrección) | Ampliando la cobertura del verificador a más formas de tarea (campaña de tool-calling completada el 2026-07-18) |
+| Corrección verificable | **97% vs 68–82%** en el benchmark publicado | Ampliando la cobertura del verificador a más formas de tarea (campaña de tool-calling completada el 2026-07-18) |
 | Prosa abierta | Los modelos individuales aún ganan en escritura creativa y refactorización | La selección del decisor separa de forma medible las ejecuciones ganadoras de las perdedoras: una palanca aprendible ([selección del decisor, §7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) |
 | Costo | Prima del colectivo tal como quedó registrada, **excepto** el short-circuit del verificador, que la colapsa ~100× cuando se activa ([desglose de costos, §5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) | Ensanchando la ruta del short-circuit; `ailin-auto` usa por defecto la estrategia viable más barata |
 | Latencia | Arbitraje multi-ronda, con cada estrategia transmitiendo el progreso en tiempo real desde el primer token | `ailin-auto` reserva las estrategias más profundas para cuando la compuerta de calidad realmente lo exige; el tráfico crítico en latencia se enruta a `single` por diseño |

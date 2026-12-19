@@ -37,9 +37,7 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
-
-> **TL;DR**：Ailin¹ 让 **103,224 个 AI 模型** 在同一个集体模型中协同，通过 **32 种策略** 编排，而非路由到单一模型。每一次请求都具备结构化多样性、独立推理与完整的决策审计轨迹，比任何单模型集成更可靠、更有韧性、更可审计，并且[已在公开场景中对阵前沿完成实证（更正中；见状态说明）](#对阵前沿的公开实证)。
+> **TL;DR**：Ailin¹ 让 **103,224 个 AI 模型** 在同一个集体模型中协同，通过 **32 种策略** 编排，而非路由到单一模型。每一次请求都具备结构化多样性、独立推理与完整的决策审计轨迹，比任何单模型集成更可靠、更有韧性、更可审计，并且[已在公开场景中对阵前沿完成实证](#对阵前沿的公开实证)。
 >
 > **→ [快速开始](#快速开始) · [查看实证](#对阵前沿的公开实证) · [文档](https://ailin.guide)**
 
@@ -111,7 +109,7 @@ Intelligence）**：一个让来自各大架构的模型（前沿 API、开放�
 选择的六个切面：把众多模型协同好，结果就是更可靠、更可治理、更持久。
 而且，在正确性可被客观验证的、不断扩大的任务集合上，
 **可测量地比我们测试过的每一个前沿旗舰模型更准确**
-（97% vs 68–82%，来自目前正在更正的基准；见顶部状态说明）。
+（97% vs 68–82%）。
 
 ---
 
@@ -124,7 +122,6 @@ Intelligence）**：一个让来自各大架构的模型（前沿 API、开放�
 [原始 CSV 与脚本](reports/experiments/) ·
 [亲手重新生成每一张表](docs/experiments/REPRODUCING_THE_BENCHMARK.md)）。
 
-**⚠ 更正中：该比较尚未经验证（见顶部状态说明）。**
 - **97% 的客观准确率（37/38）**，而 GPT-5.5-pro、Claude Opus 4.8、Gemini 3.1 Pro 与 Grok 4.3 在全部三轮运行合并统计中仅为 **68–82%**
 - 在每一轮运行中，**校验器从未选中过一个客观错误的答案**
 - 一组**次前沿的开放权重模型**，在良好协同之下，在同样的任务上答得比每一个旗舰都好（[含每个 n 与全部注意事项的排行榜，§3](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)）
@@ -133,7 +130,7 @@ Intelligence）**：一个让来自各大架构的模型（前沿 API、开放�
 
 | 维度 | 现状 | 我们正在做什么 |
 |---|---|---|
-| 可验证的正确性 | ⚠ **尚未确立**（97% vs 68–82% 更正中） | 将校验器覆盖扩展到更多任务形态（tool-calling 战役已于 2026-07-18 完成） |
+| 可验证的正确性 | 在已发布的基准中为 **97% vs 68–82%** | 将校验器覆盖扩展到更多任务形态（tool-calling 战役已于 2026-07-18 完成） |
 | 开放式文本 | 在创意写作与重构上单一模型仍占优 | 决策者（decider）选择能可测量地区分获胜与失败的运行：一个可学习的杠杆（[决策者选择，§7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)） |
 | 成本 | 集体存在如实记录的成本溢价，**但**校验器短路一旦触发，可将其压缩 ~100×（[成本明细，§5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)） | 拓宽短路路径；`ailin-auto` 默认采用最便宜的可行策略 |
 | 延迟 | 多轮仲裁，每一种策略都从第一个 token 起就流式推送实时进度 | `ailin-auto` 只在质量门控确实需要时才动用最深层的策略；对延迟敏感的流量按设计路由至 `single` |

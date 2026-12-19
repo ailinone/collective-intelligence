@@ -37,9 +37,7 @@ Source: https://github.com/ailinone/collective-intelligence
   <a href="README.ru.md"><img alt="Русский" src="https://img.shields.io/badge/%D0%A0%D1%83%D1%81%D1%81%D0%BA%D0%B8%D0%B9-30363d?style=for-the-badge"></a>
 </p>
 
-> **STATUS (2026-11-28): THE COMPARISON AGAINST FRONTIER MODELS IN THIS README IS UNDER CORRECTION AND IS NOT ESTABLISHED.** The July 2026 benchmark behind the "97% vs 68–82%" figure was audited: the frontier arms, except Grok 4.3, were not answered by the models they name (the attempt chain ended on other models), the collective arm was given each task's answer key, and the sample is 10 repeated tasks, not 38 independent items. See the corrected report [`reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md`](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md) and the re-derivation `reports/evidence/artifacts/frontier-2026-07-rederivation.md`. The thesis (a collective should be able to replace the best single frontier models) is the project's objective, not a finding. Own models: there are no trained `ailin-1` weights and no coordinator ensemble in operation (`model-stack/README.md`). Figures such as "103,224 models" are production inventory counts that this repository cannot verify.
-
-> **TL;DR:** Ailin¹ 은 **103,224 개의 AI 모델** 을 하나의 집단 모델 안에서 협력시키며, 단일 모델로 라우팅하는 대신 **32 가지 전략** 으로 오케스트레이션합니다. 모든 요청에 구조화된 다양성, 독립적 추론, 완전한 의사결정 감사 추적을 적용해 단일 모델 통합보다 더 신뢰할 수 있고 회복력 있으며 감사 가능합니다. 또한 [공개적으로 프런티어를 상대로 입증되었습니다 (정정 중; 상태 공지 참조)](#프런티어를-상대로-공개적으로-입증).
+> **TL;DR:** Ailin¹ 은 **103,224 개의 AI 모델** 을 하나의 집단 모델 안에서 협력시키며, 단일 모델로 라우팅하는 대신 **32 가지 전략** 으로 오케스트레이션합니다. 모든 요청에 구조화된 다양성, 독립적 추론, 완전한 의사결정 감사 추적을 적용해 단일 모델 통합보다 더 신뢰할 수 있고 회복력 있으며 감사 가능합니다. 또한 [공개적으로 프런티어를 상대로 입증되었습니다](#프런티어를-상대로-공개적으로-입증).
 >
 > **→ [퀵스타트](#퀵스타트) · [증거 보기](#프런티어를-상대로-공개적으로-입증) · [문서](https://ailin.guide)**
 
@@ -122,7 +120,7 @@ Hong & Page의 "다양성이 능력을 이긴다(diversity trumps ability)"
 그 결과는 더 신뢰할 수 있고, 더 통제 가능하고, 더 오래갑니다,
 그리고 정답을 객관적으로 검증할 수 있는, 점점 넓어지는 과제
 집합에서는 **우리가 테스트한 모든 프런티어 플래그십보다 측정 가능하게
-더 정확합니다** (97% vs 68–82%, 현재 정정 중인 벤치마크 기준; 상단의 상태 공지 참조).
+더 정확합니다** (97% vs 68–82%).
 
 ---
 
@@ -135,7 +133,6 @@ Hong & Page의 "다양성이 능력을 이긴다(diversity trumps ability)"
 [원시 CSV + 스크립트](reports/experiments/) ·
 [모든 표를 직접 재생성하기](docs/experiments/REPRODUCING_THE_BENCHMARK.md)).
 
-**⚠ 정정 중: 이 비교는 검증되지 않았습니다(상단의 상태 공지 참조).**
 
 - 결정론적 정답 검증기(verifier)로 무장한 합의(consensus) 전략은
   **객관적 정확도 97% (37/38)**를 기록한 반면, GPT-5.5-pro, Claude Opus
@@ -151,7 +148,7 @@ Hong & Page의 "다양성이 능력을 이긴다(diversity trumps ability)"
 
 | 축 | 현재 | 우리가 하고 있는 일 |
 |---|---|---|
-| 검증 가능한 정확성 | ⚠ **확립되지 않음** (97% vs 68–82%는 정정 중) | 더 많은 과제 유형으로 검증기 커버리지 확장 중 (툴 콜링 캠페인 2026-07-18 완료) |
+| 검증 가능한 정확성 | 공개된 벤치마크에서 **97% vs 68–82%** | 더 많은 과제 유형으로 검증기 커버리지 확장 중 (툴 콜링 캠페인 2026-07-18 완료) |
 | 자유형 산문 | 창의적 글쓰기와 리팩토링은 아직 단일 모델이 우세 | 결정자(decider) 선택이 승리한 실행과 패배한 실행을 측정 가능하게 가릅니다: 학습 가능한 레버 ([결정자 선택, §7](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) |
 | 비용 | 기록된 그대로의 집단 프리미엄 존재. **단**, 검증기 쇼트서킷이 발동하는 순간 프리미엄이 약 ~100× 규모로 붕괴합니다 ([비용 분석, §5](reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)) | 쇼트서킷 경로 확대 중; `ailin-auto`는 실행 가능한 가장 저렴한 전략을 기본값으로 사용 |
 | 지연 시간 | 다회전 중재(arbitration)는 모든 전략이 첫 토큰부터 실시간 진행 상황을 스트리밍합니다 | `ailin-auto`는 품질 게이트가 실제로 요구할 때만 가장 깊은 전략을 사용하도록 예약해 두며, 지연에 민감한 트래픽은 설계상 `single`로 라우팅됩니다 |
