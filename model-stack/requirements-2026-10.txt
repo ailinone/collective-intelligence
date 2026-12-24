@@ -20,7 +20,7 @@ vllm==0.32.0
 peft==0.21.2
 accelerate==1.15.0
 deepspeed==0.19.7
-datasets==5.1.0
+datasets==5.2.0
 tokenizers==0.23.3
 # 2026-10-23 — promoted to direct dependency: the numerical-parity oracles
 # (evals/numerical_parity, K3-TR-01/TR-02) read checkpoints directly via
