@@ -11,30 +11,58 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Reproducing the collective-vs-frontier benchmark
 
-Every number in the [July 2026 benchmark report](../../reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)
-is regenerable from the raw per-execution CSVs committed in this repository.
-No trust required.
+The [July 2026 benchmark report](../../reports/experiments/AILIN-COLLECTIVE-FRONTIER-BENCHMARK-2026-07.md)
+opens with a November correction withdrawing its headline claim. The scripts
+below regenerate the **historical** results from committed CSVs. They run
+offline without an API key or model calls.
 
-## 1. Regenerate the published tables (2 minutes, Python 3.10+, stdlib only)
+## 1. Regenerate the historical tables (2 minutes, Python 3.10+, stdlib only)
 
 ```bash
 cd reports/experiments
-python3 c3-campaign-objective-ha-final.py   # THE definitive objective leaderboard (Leaderboard A)
+python3 c3-campaign-objective-ha-final.py   # original Leaderboard A (report §3)
 python3 c3-publication-tables.py            # cost / latency / win-loss / voter-pool tables
 python3 c3-frontier-audit-9590ff41.py       # round-1 audit (add --pooled for pooled view)
 python3 c3-frontier2-objective-ha-569ce880.py  # round-2 excerpt scoring
 ```
 
-The scripts read the committed artifacts
-(`c3-frontier*-executions-*.csv`, `c3-frontier*-answer-tails-*.csv`,
-`c3-frontier2-hardness-*.csv`) and print the tables that appear in the
-report. Diff what you get against what we published — that's the point.
+### What should match
 
-What to look for while auditing:
+Compare the first script's pooled output with **section 3, Leaderboard A**
+in the original report. The [independent reproduction](https://github.com/ailinone/collective-intelligence/issues/162#issuecomment-8248821299)
+at [`2230203`](https://github.com/ailinone/collective-intelligence/tree/2230203d0247ade4d772a4f79c992e9d5a228983)
+matched **66/66 numeric cells** across 11 arms. Each row has six values to
+check — correct, wrong, degraded, contaminated, pass rate and scored sample
+size (`n`). This verifies the historical calculation only. The original
+consensus arm used the answer key to select a response, so its 37/38 does
+not measure pass@1 without that key.
 
-- **Routing fidelity**: single-arm rows served by a fallback model are
-  excluded from single-arm scores (fidelity was 65–82%; the exclusions are
-  visible in the CSVs).
+### Why the correction differs
+
+Two pass counts differ between the historical scorer and the corrected
+table. Use these as a quick check of which result you are reading.
+
+| Arm | Historical (§3) | Corrected |
+| --- | ---: | ---: |
+| `blind-debate` | 27 | 28 |
+| `gpt-5.5-pro-2026-04-23` | 22 | 21 |
+
+The correction cites three files absent from the public checkout at
+`2230203`. Paths are relative to the repository root.
+
+- `scripts/evidence/rederive_frontier_2026_07.py`
+- `reports/evidence/artifacts/frontier-2026-07-rederivation.md`
+- `reports/audits/cfm-v6-2026-11-27-1f982b79/deep/CI4.md`
+
+The four commands above cannot regenerate the corrected table from that
+checkout. See [issue #162](https://github.com/ailinone/collective-intelligence/issues/162)
+for the status of the missing materials.
+
+### Auditing the historical output
+
+- **Routing fidelity**: the original scores can include fallback models.
+  The historical filter matched a name anywhere in the attempt chain. The
+  correction checks which model answered last.
 - **The judge-vs-checker split**: the pinned judge scores terse verified
   answers near zero (documented bias, §8 of the report). Objective claims
   come from the deterministic checker only.
