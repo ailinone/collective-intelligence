@@ -11,7 +11,7 @@ Source: https://github.com/ailinone/collective-intelligence
 
 # Strategy Selection Guide
 
-Ailin¹ offers multiple orchestration strategies to optimize for different goals: maximum quality, cost efficiency, latency, or specialized task requirements. This guide explains each strategy, when to use it, and how to choose.
+Ailin¹ offers multiple orchestration strategies to optimize for different goals: maximum quality, cost efficiency, latency, or specialized task requirements. The decision tree and worked examples cover seven common strategies. For all 34 registered IDs, see the [engine catalog](#engine-catalog).
 
 ---
 
@@ -38,6 +38,28 @@ flowchart TD
 ```
 
 ---
+
+## Engine catalog
+
+Use this table to check whether the router can choose a strategy on its own.
+It lists the 34 IDs in the [engine registry](../../api/src/core/orchestration/orchestration-engine.ts)
+by their default [unified policy](../../api/src/core/orchestration/strategy-governance.ts).
+Deployments using `STRATEGY_GOVERNANCE_MODE=legacy` can have different automatic selection rules.
+
+| Policy | When the router can choose it | Registered IDs |
+|---|---|---|
+| `auto` (11) | Eligible for automatic selection | `adaptive`, `collaborative`, `competitive`, `critique-repair`, `expert-panel`, `hybrid`, `parallel`, `quality-multipass`, `safety-quorum`, `sequential`, `single` |
+| `gated` (12) | After the budget pre-flight passes | `blind-debate`, `consensus`, `contextual`, `cost-cascade`, `devil-advocate-consensus`, `diversity-ensemble`, `hierarchical`, `multi-hop-qa`, `reinforcement`, `sensitivity-consensus`, `stigmergic-refinement`, `tri-role-collective` |
+| `explicit` (9) | Only when requested by name | `agentic`, `clarification-first`, `compositor`, `debate`, `double-diamond`, `massive-parallel`, `persona-exploration`, `swarm-explore`, `verified-code` |
+| `strong_gate` (2) | For complex tasks with an explicit quality or cost signal | `research-synthesize`, `war-room` |
+
+For example, `debate` requires an explicit request, while `blind-debate` can be
+selected automatically after a budget check. Naming a strategy does not bypass
+[product and deployment gates](pricing-billing-margin.md#1-two-orthogonal-axes-strategytier).
+
+Count each engine ID once. The alias `quality_multipass` selects `quality-multipass`.
+Product selectors such as `auto`, `best`, `fast` and `economy` do not add engine
+entries. The media planner is built separately and is outside these 34 registrations.
 
 ## Detailed Strategy Reference
 
@@ -269,7 +291,7 @@ Routes to single best-fit model based on capability match. No orchestration over
 
 If you don't specify a strategy, Ailin's 5-layer cascade decides:
 
-1. **Check explicit routing** — Did you specify one? Use it.
+1. **Check explicit routing** — A named strategy still has to pass admission checks.
 2. **Semantic triage** — Analyze request complexity + task type
 3. **MAP-Elites lookup** — Find historically best strategy for this problem class
 4. **Pareto frontier** — Optimize across quality/cost/latency trade-offs
