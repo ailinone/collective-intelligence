@@ -37,8 +37,17 @@ A collective product id composes two independent choices (`api/src/services/pric
   price. So `consensus:large` and `expert-panel:large` both bill the `large` rate.
 
 Each strategy has a valid tier range (a heavy mechanism needs budget); an out-of-range request is
-**clamped** (`war-room:tiny` → `war-room:large`). Shadow-wired strategies (`debate`, `war-room`, …) are
-recognised but **not** offered until they ship a distinct execution.
+**clamped** (`war-room:tiny` → `war-room:large`).
+
+A valid price cell does not guarantee that a request can run. Check three things:
+
+1. **Registration.** The [engine catalog](strategy-selection.md#engine-catalog) lists the
+   strategy IDs and when automatic routing may choose them.
+2. **Execution readiness.** [The pricing table](../../api/src/services/pricing-tiers.ts)
+   marks both `debate` and `war-room` as `executionReady: true`.
+3. **Runtime availability.** The family gate checks deployment settings and
+   organization rollout before a hold is placed. A family can be disabled even
+   when the implementation is ready and the requested tier is valid.
 
 `resolveAilinVirtualModelAlias('consensus:large')` returns the execution strategy + quality target + the
 tier rate. The legacy `ailin-*` preset aliases keep their exact prior behaviour — the composite scheme
